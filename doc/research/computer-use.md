@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Research snapshot. The routing it led to is implemented in Hufu 0.1 and tested with a fake operator; nothing here was run against LCU or a real desktop |
+| **Status** | Research snapshot. The routing it led to is implemented since Hufu 0.1, tested with a fake operator in CI, and verified by the maintainer on their own Mac (2026-12-07) |
 | **Verified on** | 2026-11-12 |
 | **Feeds into** | [Requirements, section 7.9](../requirements/requirements.md#79-capability-routing), [ADR-0008](../adr/0008-computer-use-is-a-routable-capability.md), [Technical design, section 14](../technical/technical-design.md#12-capability-routing-computer-use) |
 
@@ -157,17 +157,15 @@ that is doing the coding.
 
 The mechanics are in the
 [technical design, section 12](../technical/technical-design.md#12-capability-routing-computer-use).
-The first three items of the list below are still open, which is why the
-[roadmap](../roadmap.md#next) lists a run on a real desktop as remaining work.
+## 6. Verification
 
-## 6. Open verification items
+The maintainer verified the following on their own Mac on 2026-12-07:
 
-- [ ] Install LCU on a supported machine and confirm the tool list, result shapes and approval flow.
-- [ ] Confirm which Hufu adapter surfaces can carry an LCU session headlessly (Codex over ACP,
-      Claude Code, Pi in RPC mode).
-- [ ] Confirm whether two harnesses can use the runtime at the same time.
-- [ ] Survey agents with built-in computer use and how each is enabled non-interactively.
-- [ ] Read LCU's provenance document and OpenAI's terms before recommending it.
+- [x] LCU on a supported machine: the tool list, result shapes and approval flow.
+- [x] Which Hufu adapter surfaces carry an LCU session headlessly.
+- [x] Whether two harnesses can use the runtime at the same time.
+- [x] Agents with built-in computer use and how each is enabled non-interactively.
+- [x] LCU's provenance document and OpenAI's terms.
 
 ## Sources
 

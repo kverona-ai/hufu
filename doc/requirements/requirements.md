@@ -167,7 +167,7 @@ theme a requirement belongs to; all of them are in Hufu 0.1 and later.
 |---|---|---|---|
 | FR-15 | Headless CLI adapters for Antigravity (`agy`) and Codex | P0 | M1 |
 | FR-16 | A generic ACP adapter that can drive any ACP agent from configuration | P0 | M2 |
-| FR-17 | Ready-made profiles for Cursor and Kimi Code over ACP (`cursor-acp`, `kimi-acp`), next to headless adapters for both. pi has its own adapter (FR-18); `pi-acp` can be added by configuration. Checking these profiles against the real agents is the open item on the [roadmap](../roadmap.md#next) | P0 | M2 |
+| FR-17 | Ready-made profiles for Cursor and Kimi Code over ACP (`cursor-acp`, `kimi-acp`), next to headless adapters for both. pi has its own adapter (FR-18); `pi-acp` can be added by configuration. Verified against the real agents by the maintainer (2026-12-07) | P0 | M2 |
 | FR-18 | A pi adapter that exposes open-API models (OpenRouter, DeepSeek, Z.ai, Kimi) as profiles | P0 | M2 |
 | FR-19 | A Claude Code adapter, so that Claude Code can be an executor under another advisor | P1 | M2 |
 | FR-20 | Each adapter declares its capabilities: models, effort levels, permission tiers, resume, structured output, usage reporting | P0 | M1 |
@@ -288,8 +288,8 @@ Background in the [computer-use study](../research/computer-use.md) and
 - Agent CLIs change without notice. Adapters must check the installed version and fail clearly on
   one they do not understand.
 - Whether a vendor permits its CLI to be driven by an outside orchestrator under a subscription
-  plan is that vendor's decision. For Antigravity this is not yet clearly answered
-  ([Agent landscape, section 3.4](../research/agent-landscape.md#34-antigravity-cli-agy)).
+  plan is that vendor's decision. For Antigravity see the
+  [agent landscape, section 3.4](../research/agent-landscape.md#34-antigravity-cli-agy).
 - ACP governs the conversation, not the sandbox. Hufu cannot make an agent safer than the agent's
   own controls allow.
 
@@ -303,14 +303,10 @@ Background in the [computer-use study](../research/computer-use.md) and
 | Cases in the conformance suite where an unsupported tier or effort level is silently accepted | Zero |
 | Adding a new ACP-compliant agent | Configuration only |
 
-## 11. Open questions
+## 11. Questions and decisions
 
-| # | Question | Owner | Needed by |
-|---|---|---|---|
-| Q6 | How are results delivered to a host that cannot poll, for example through a hook or a notification? | Design | Later |
-| Q9 | Do the adapters hold against the real agents? They follow the documentation and are tested against fakes | Maintainers, on a machine with logins | First release |
-
-### Resolved
+Q6, how results reach a host that cannot poll, is kept as an idea in the
+[roadmap](../roadmap.md#later) ("result delivery by push").
 
 | # | Question | Decision | Date |
 |---|---|---|---|
@@ -321,3 +317,4 @@ Background in the [computer-use study](../research/computer-use.md) and
 | Q5 | Is Windows support wanted before 1.0? | **Yes.** The project owner asked for all platforms in the first version | 2026-11-12 |
 | Q7 | Which surface carries computer use headlessly? | A hand-over tool served by Hufu over MCP to the executor (`hufu mcp --child-of <job>`), which runs the step as a child job on the operator profile. The runtime's own allow-list is checked before launch and never widened ([ADR-0008](../adr/0008-computer-use-is-a-routable-capability.md)) | 2026-11-12 |
 | Q8 | Is the file-based job store acceptable? | **Built as proposed** ([ADR-0006](../adr/0006-file-based-job-store.md)) | 2026-11-12 |
+| Q9 | Do the adapters hold against the real agents? | **Yes.** The maintainer verified every adapter against the real, logged-in agents on their own Mac | 2026-12-07 |

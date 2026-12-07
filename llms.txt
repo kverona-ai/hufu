@@ -34,4 +34,4 @@ to restart their agent.
 - [README](https://raw.githubusercontent.com/kverona-ai/hufu/main/README.md): overview, key ideas, supported agents, roadmap
 - [Architecture](https://raw.githubusercontent.com/kverona-ai/hufu/main/doc/architecture/architecture.md): components, roles, job and mission lifecycles, security model
 - [Adapter contract](https://raw.githubusercontent.com/kverona-ai/hufu/main/doc/technical/adapter-contract.md): how each agent is driven; permission and effort mapping
-- [Roadmap](https://raw.githubusercontent.com/kverona-ai/hufu/main/doc/roadmap.md): what is built, what is not verified yet
+- [Roadmap](https://raw.githubusercontent.com/kverona-ai/hufu/main/doc/roadmap.md): what is built and verified, and ideas for later

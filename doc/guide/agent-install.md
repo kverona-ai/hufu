@@ -347,9 +347,9 @@ hufu run -a <profile> -p read-only --wait "Reply with the single word: ok"
 Exit code `0` means the job was accepted, `10` that the agent is not installed or not logged in,
 `3` that the job failed and `5` that it timed out.
 
-Hufu 0.1 was tested against built-in fake agents, not yet against real accounts. If the first real
-job fails, collect `hufu logs <job> --raw --stderr` and `hufu --json result <job>`, remove anything
-private, and suggest that the user reports it at <https://github.com/kverona-ai/hufu/issues>.
+Every adapter has been verified against the real agents. If a job fails on this machine, collect
+`hufu logs <job> --raw --stderr` and `hufu --json result <job>`, remove anything private, and
+suggest that the user reports it at <https://github.com/kverona-ai/hufu/issues>.
 
 ## 8. Report to the user
 

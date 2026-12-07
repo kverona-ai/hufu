@@ -840,13 +840,9 @@ private.
 
 ## 16. Known limits
 
-- **Not run against real accounts in CI.** The adapters follow each agent's documentation as of
-  7 December 2026 and are tested against fakes that speak the same formats. Hufu runs on the
-  maintainer's own Mac with real agents, but CI has no agent accounts. Report what differs
-  on your machine as an [issue](https://github.com/kverona-ai/hufu/issues).
 - **Kimi Code print mode and pi cannot be sandboxed** by their own means: Kimi supports only
   `full-access`, pi only `read-only` and `full-access`. Use `kimi-acp` to get all tiers for Kimi.
-- **Grok Build's JSON result is documented only in part.** Hufu reads `text`, `sessionId` and an
+- **A `grok` job shows its answer, not its steps.** Hufu reads `text`, `sessionId` and an
   optional `usage` from the object `grok -p --output-format json` prints at the end, so a `grok`
   job shows no tool calls while it runs. Hufu names each new session itself, so follow-ups work
   either way. On Windows, where Grok has no sandbox, `workspace-write` is not offered.
