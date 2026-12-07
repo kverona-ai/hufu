@@ -1,6 +1,6 @@
 ---
 name: hufu
-description: Delegate work to other coding agents (Codex, Antigravity, Cursor, Kimi, pi, another Claude Code account) through Hufu. Use when a task can run in the background, when a second opinion from a different model helps, when several independent tasks can run side by side, or when the user asks to "dispatch", "delegate" or "hand off" work.
+description: Delegate work to other coding agents (Codex, Antigravity, Grok Build, Cursor, Kimi, pi, another Claude Code account) through Hufu. Use when a task can run in the background, when a second opinion from a different model helps, when several independent tasks can run side by side, or when the user asks to "dispatch", "delegate" or "hand off" work.
 ---
 
 # Hufu: dispatch work to other agents

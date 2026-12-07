@@ -134,6 +134,17 @@ pub fn foreign_agent(version: &str) -> Option<&'static str> {
     if v.starts_with("grok") { Some("Grok") } else { None }
 }
 
+/// Whether `--version` names Grok Build's unified CLI: version 2 or later, which since
+/// 2026-11-30 also answers to `cursor-agent` and `agent` (it prints, for example,
+/// `grok 2.0.5 (d7d7ffad0170, public 1.0.96) [unified]`).
+pub fn grok_unified(version: &str) -> bool {
+    let v = version.trim().to_ascii_lowercase();
+    let Some(rest) = v.strip_prefix("grok") else { return false };
+    let number = rest.trim_start_matches([' ', 'v']);
+    let major = number.split(|c: char| !c.is_ascii_digit()).next().and_then(|m| m.parse::<u32>().ok());
+    v.contains("[unified]") || major.map(|m| m >= 2).unwrap_or(false)
+}
+
 /// Runs one of the agent's own listing commands (never a prompt) with the environment a job of
 /// this profile would get, and returns its standard output and the command line it ran.
 pub fn run_listing(
@@ -287,6 +298,10 @@ mod listing_tests {
     fn grok_is_told_apart() {
         assert_eq!(super::foreign_agent("grok 1.0.89 (28be5bb1bf65)"), Some("Grok"));
         assert_eq!(super::foreign_agent("2026.11.17-eacade1"), None);
+        assert!(super::grok_unified("grok 2.0.5 (d7d7ffad0170, public 1.0.96) [unified]"));
+        assert!(super::grok_unified("grok 2.1.0"));
+        assert!(!super::grok_unified("grok 1.0.89 (28be5bb1bf65)"));
+        assert!(!super::grok_unified("2026.11.30-6facbbb"));
     }
 }
 

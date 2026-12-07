@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | M0 to M5 are implemented, the adapters follow each agent's documentation as of 2026-11-20, and Hufu 1.0.0 is the first stable release. What remains open is live verification against real, logged-in agents |
-| **Last updated** | 2026-11-20 (1.0: adapters refreshed against each agent's latest release, `xhigh`, `hufu models`, first stable release) |
+| **Status** | M0 to M5 are implemented, the adapters follow each agent's documentation as of 2026-12-07, and Hufu 1.1.0 is the current stable release (1.0.0 was the first). What remains open is live verification against real, logged-in agents |
+| **Last updated** | 2026-12-07 (1.1: Grok Build adapter after Cursor's merge into it, Codex approvals pinned, Fable 5.2, ACP speed option) |
 | **Related** | [Requirements](requirements/requirements.md), [Architecture](architecture/architecture.md), [User guide](guide/user-guide.md) |
 
 The milestones were planned so that each would be useful on its own. The project owner then asked
@@ -20,7 +20,8 @@ flowchart LR
     M3 --> M4["M4<br/>Always on"]
     M4 --> M5["M5<br/>Beyond the workspace"]
     M5 --> R["1.0<br/>refresh and<br/>stable release"]
-    R --> N["Next<br/>real agents,<br/>channels"]
+    R --> G["1.1<br/>Grok Build,<br/>refresh"]
+    G --> N["Next<br/>real agents,<br/>channels"]
 ```
 
 ## How "implemented" was checked
@@ -28,7 +29,7 @@ flowchart LR
 | Check | Result |
 |---|---|
 | End-to-end tests that drive the built `hufu` binary against built-in fake agents, one per adapter | Pass on Linux, macOS and Windows in CI |
-| Adapter conformance suite, C1 to C12, for all eight adapters | Pass |
+| Adapter conformance suite, C1 to C12, for all nine adapters | Pass |
 | Unit tests for parsers, mappings, configuration, schema validation, routing | Pass |
 | `hufu doctor --self-test` on the built binary | Pass on the three platforms in CI |
 | Formatting, lints (also for the Windows and macOS targets), minimum Rust version | Clean |
@@ -109,7 +110,7 @@ them a model reached through pi.
 | MCP server with 22 tools (23 since 1.0, with `hufu_models`), including configuration tools | FR-45, FR-58, FR-59 |
 | Retry policies | FR-10 |
 | Several accounts per agent, pools with failover, round-robin and least-busy | FR-60 to FR-62 |
-| One-command setup: `hufu up`, `hufu init`, `hufu setup` for five hosts; install scripts; an [install guide written for agents](guide/agent-install.md), found through `AGENTS.md` and `llms.txt` | FR-63, FR-64, FR-66 |
+| One-command setup: `hufu up`, `hufu init`, `hufu setup` for five hosts (six since 1.1, with Grok Build); install scripts; an [install guide written for agents](guide/agent-install.md), found through `AGENTS.md` and `llms.txt` | FR-63, FR-64, FR-66 |
 | Windows support | NFR-07 |
 
 **Exit criteria.** An MCP client submits a job and reads its result; the tests do this with a
@@ -163,6 +164,19 @@ install scripts and `hufu update` now serve it.
 | Kimi Code print-mode jobs can be resumed; Kimi's effort is offered only where Kimi applies it | |
 | pi providers added: Google Vertex AI, MiniMax China, Qwen token plans, Xiaomi, OpenCode, Baseten, Radius, TypeSafe | |
 
+## 1.1. Grok Build and the 2026-12 refresh
+
+**State: implemented.**
+
+| Delivered | Notes |
+|---|---|
+| Every adapter checked again against its agent's documentation and changelog (2026-12-07) | [Agent landscape](research/agent-landscape.md) records what changed |
+| `grok-cli` adapter for Grok Build's unified CLI, with `grok` and `grok-acp` presets and `grok` as a setup host | Cursor merged into Grok Build on 2026-11-30. Tiers use `--permission-mode dontAsk` with allow rules and a sandbox profile; `workspace-write` is refused on Windows, where Grok has no sandbox |
+| `cursor-cli` recognises a `cursor-agent` that an update turned into Grok Build and says how to switch | `cursor-agent update --channel cursor` goes back to Cursor's own CLI |
+| Codex: `read-only` and `workspace-write` pin `approval_policy="never"`; a profile may not override approval or sandbox keys with `-c` | Since 0.174 `codex exec` honours the configured approval policy and reviewer |
+| Claude Code: Fable 5.2 in Hufu's copy of the model page; `best` is `opus`; `keep_alive` stream lines are skipped | |
+| ACP: `hufu models` names a `speed` option; an agent that needs a login is tried with each non-interactive method in turn | |
+
 ## Next
 
 In order:
@@ -176,7 +190,7 @@ In order:
    a name reserved by the maintainers.
 3. **Computer use on a real desktop.** With LCU on Apple silicon, and with one agent's native
    computer use.
-4. **More agents.** The Grok CLI (`grok`, with `agent agent stdio`) is a candidate adapter.
+4. **More agents.** ZCode's `dsh`, once its headless mode and ACP server are confirmed.
 
 ## Later
 

@@ -20,8 +20,9 @@ welcome as issues.
 | Images | `doc/assets/` |
 
 The repository root holds only the READMEs, the licence and repository metadata. That includes
-`.github/`, because GitHub reads workflows from nowhere else, and `AGENTS.md` and `llms.txt`,
-because agents look for them in the root. Both only point to documents under `doc/`; keep them in
+`.github/`, because GitHub reads workflows from nowhere else, `.claude/skills/`, because Claude
+Code reads a project's skills from there, and `AGENTS.md` and `llms.txt`, because agents look for
+them in the root. Both only point to documents under `doc/`; keep them in
 step with the [agent install guide](doc/guide/agent-install.md).
 
 ## Proposing a change
@@ -63,6 +64,11 @@ steps, and what the workflow checks before it publishes, are in the
 [deployment guide](doc/deployment/deployment.md#10-release-and-distribution-for-maintainers).
 A pull request that changes the workflow, the install scripts or the updater runs the whole
 release as a dry run.
+
+The regular refresh, checking every agent's newest release, models, effort levels and features and
+then releasing, is written down step by step in
+[.claude/skills/upgrade-hufu/SKILL.md](.claude/skills/upgrade-hufu/SKILL.md). Claude Code loads it
+as a skill in this repository; other agents and people can follow it as a checklist.
 
 ## Commit messages
 

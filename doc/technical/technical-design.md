@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Describes Hufu 1.0 as implemented |
-| **Last updated** | 2026-11-12 (rewritten after implementation: synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
+| **Status** | Describes Hufu 1.1 as implemented |
+| **Last updated** | 2026-12-07 (Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
 | **Related** | [Architecture](../architecture/architecture.md), [Adapter contract](adapter-contract.md), [Requirements](../requirements/requirements.md), [User guide](../guide/user-guide.md) |
 
 This document turns the [architecture](../architecture/architecture.md) into concrete formats and
@@ -44,7 +44,7 @@ src/
 │   │   └── src/            # types (Adapter trait, Profile, Capabilities, RunRequest, RunOutcome),
 │   │                       # event, proc (processes on three platforms), time, json
 │   ├── hufu-adapters/      # one module per adapter
-│   │   └── src/            # codex_cli, agy_cli, cursor_cli, claude_cli, kimi_cli, pi, acp,
+│   │   └── src/            # codex_cli, agy_cli, grok_cli, cursor_cli, claude_cli, kimi_cli, pi, acp,
 │   │                       # external, common
 │   ├── hufu-core/          # everything agent-agnostic
 │   │   └── src/
@@ -86,9 +86,9 @@ Two files, merged key by key with the project file winning:
 | `~/.hufu/config.yaml` (or `$HUFU_HOME/config.yaml`) | User-wide profiles and defaults |
 | `<project>/.hufu/config.yaml` | Project overrides; safe to commit because it holds no secrets. Found by walking up from the workspace |
 
-Under both lie the **presets**: one profile per supported agent (`codex`, `agy`, `cursor`,
-`claude`, `kimi`, `pi`, `cursor-acp`, `kimi-acp`), so that an installed agent works with an empty
-configuration. A profile of the same name in a file replaces the preset.
+Under both lie the **presets**: one profile per supported agent (`codex`, `agy`, `grok`, `cursor`,
+`claude`, `kimi`, `pi`, `agy-acp`, `grok-acp`, `cursor-acp`, `kimi-acp`), so that an installed
+agent works with an empty configuration. A profile of the same name in a file replaces the preset.
 
 A full, test-checked sample is [`doc/examples/config.yaml`](../examples/config.yaml); the key
 reference is in the [user guide](../guide/user-guide.md#11-configuration-reference). The top-level
@@ -100,14 +100,14 @@ Profile fields:
 | Field | Applies to | Meaning |
 |---|---|---|
 | `description` | all | One line shown in listings and given to a managed advisor as part of the roster |
-| `adapter` | all | `codex-cli`, `agy-cli`, `cursor-cli`, `claude-cli`, `kimi-cli`, `pi`, `acp`, `external` |
+| `adapter` | all | `codex-cli`, `agy-cli`, `grok-cli`, `cursor-cli`, `claude-cli`, `kimi-cli`, `pi`, `acp`, `external` |
 | `command` | `acp`, `external`; optional elsewhere | Argv that starts the agent. For CLI adapters, an override of the program |
 | `model` | all | Default model id, passed through verbatim |
 | `provider` | `pi` | Provider name as pi knows it |
 | `effort`, `effort_fallback` | all | Default effort; `error` (default) or `nearest`. See [adapter contract, section 4](adapter-contract.md#4-effort-mapping) |
 | `permission`, `allow_full_access` | all | Default tier for this profile. `full-access` as a default needs `allow_full_access: true` |
 | `account` | all | A label for the account, shown in listings and in results |
-| `home` | adapters with a home variable | The agent's own configuration and login directory. The adapter turns it into `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `CURSOR_CONFIG_DIR`, `KIMI_CODE_HOME` or `PI_CODING_AGENT_DIR` |
+| `home` | adapters with a home variable | The agent's own configuration and login directory. The adapter turns it into `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `CURSOR_CONFIG_DIR`, `KIMI_CODE_HOME` or `PI_CODING_AGENT_DIR` |
 | `env` | all | Names of environment variables the agent process may inherit |
 | `env_from` | all | `{AGENT_VAR: SHELL_VAR}`: the agent sees the first name with the value of the second |
 | `vars` | all | Literal variables. A key or value that looks like a secret is refused |
@@ -643,7 +643,7 @@ The daemon is optional and stateless: everything it knows is in the job store.
 
 - **`hufu init`** looks for each preset's program on `PATH`, writes a commented `config.yaml`
   naming what it found, and picks default roles: the advisor is the first agent found, looking in
-  the order `codex`, `claude`, `agy`, `cursor`, `kimi`, `pi`, and the executors are all the agents
+  the order `codex`, `claude`, `agy`, `grok`, `cursor`, `kimi`, `pi`, and the executors are all the agents
   found. With no agent found it writes nothing (`action: skipped`, exit code `10`), so that the
   next run, after an agent is installed, writes a complete file; an existing file is always kept,
   and a file naming no agent would otherwise need `--force` to be refreshed. `--force` writes the

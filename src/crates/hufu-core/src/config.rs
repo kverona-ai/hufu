@@ -530,7 +530,8 @@ pub fn presets() -> BTreeMap<String, Profile> {
     };
     add("codex", "codex-cli", "Codex CLI with its default model", &|_| {});
     add("agy", "agy-cli", "Antigravity CLI with its default model", &|_| {});
-    add("cursor", "cursor-cli", "Cursor agent, headless CLI", &|_| {});
+    add("cursor", "cursor-cli", "Cursor agent, headless CLI (Cursor's own CLI, before Grok Build)", &|_| {});
+    add("grok", "grok-cli", "Grok Build CLI (`grok`), which also runs Cursor's agent since 2026-11-30", &|_| {});
     add("claude", "claude-cli", "Claude Code, headless CLI", &|_| {});
     add("kimi", "kimi-cli", "Kimi Code print mode (full-access only)", &|_| {});
     add("pi", "pi", "pi with its default model (read-only or full-access)", &|_| {});
@@ -540,6 +541,15 @@ pub fn presets() -> BTreeMap<String, Profile> {
     add("agy-acp", "acp", "Antigravity over ACP (`agy acp`), so that Hufu answers permission requests", &|p| {
         p.command = vec!["agy".into(), "acp".into()];
     });
+    add(
+        "grok-acp",
+        "acp",
+        "Grok Build over ACP (`grok agent stdio`), so that Hufu answers permission requests",
+        &|p| {
+            p.command = vec!["grok".into(), "agent".into(), "stdio".into()];
+            p.env = vec!["XAI_API_KEY".into()];
+        },
+    );
     add("cursor-acp", "acp", "Cursor agent over ACP", &|p| {
         p.command = vec!["cursor-agent".into(), "acp".into()];
         p.auth_method = Some("cursor_login".into());
@@ -805,11 +815,12 @@ pub(crate) mod tests_support {
             unimplemented!()
         }
     }
-    const fn fakes(installed: bool) -> [Fake; 8] {
+    const fn fakes(installed: bool) -> [Fake; 9] {
         [
             Fake("codex-cli", Some("CODEX_HOME"), installed),
             Fake("agy-cli", None, installed),
             Fake("cursor-cli", Some("CURSOR_CONFIG_DIR"), installed),
+            Fake("grok-cli", Some("GROK_HOME"), installed),
             Fake("kimi-cli", Some("KIMI_CODE_HOME"), installed),
             Fake("pi", Some("PI_CODING_AGENT_DIR"), installed),
             Fake("claude-cli", Some("CLAUDE_CONFIG_DIR"), installed),
@@ -817,8 +828,8 @@ pub(crate) mod tests_support {
             Fake("external", None, installed),
         ]
     }
-    static FAKES: [Fake; 8] = fakes(false);
-    static INSTALLED: [Fake; 8] = fakes(true);
+    static FAKES: [Fake; 9] = fakes(false);
+    static INSTALLED: [Fake; 9] = fakes(true);
     impl AdapterRegistry for Kinds {
         fn get(&self, kind: &str) -> Option<&dyn Adapter> {
             FAKES.iter().find(|f| f.0 == kind).map(|f| f as &dyn Adapter)

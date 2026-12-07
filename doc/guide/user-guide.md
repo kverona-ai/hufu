@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Describes Hufu 1.0 as implemented. The examples in it are checked by the test suite where they are files under `doc/examples/` |
-| **Last updated** | 2026-11-20 (`xhigh`, `hufu models`, Cursor runs `cursor-agent`, `agy-acp`, Kimi follow-ups) |
+| **Status** | Describes Hufu 1.1 as implemented. The examples in it are checked by the test suite where they are files under `doc/examples/` |
+| **Last updated** | 2026-12-07 (Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
 | **Related** | [Agent install guide](agent-install.md), [Deployment](../deployment/deployment.md), [Technical design](../technical/technical-design.md), [Adapter contract](../technical/adapter-contract.md) |
 
 Everything you can do with Hufu, from the first command to missions and computer use.
@@ -133,8 +133,8 @@ went in but `hufu doctor` then reports a problem, the document says `"updated": 
 ## 2. The ideas in one minute
 
 - A **profile** is one agent configured one way: an adapter, perhaps a model, an effort level, an
-  account. Presets exist for every supported agent (`codex`, `agy`, `cursor`, `claude`, `kimi`,
-  `pi`, `cursor-acp`, `kimi-acp`, `agy-acp`), so an installed agent works without writing
+  account. Presets exist for every supported agent (`codex`, `agy`, `grok`, `cursor`, `claude`,
+  `kimi`, `pi`, `cursor-acp`, `kimi-acp`, `agy-acp`, `grok-acp`), so an installed agent works without writing
   anything.
 - A **pool** is a set of profiles that can stand in for each other, typically several accounts.
 - A **task** is what you ask for. Once submitted it is a **job**, which runs in the background and
@@ -242,6 +242,7 @@ $ hufu profile add or-team --adapter pi --provider openrouter --model vendor/mod
 |---|---|
 | `codex-cli` | `CODEX_HOME` |
 | `claude-cli` | `CLAUDE_CONFIG_DIR` |
+| `grok-cli` | `GROK_HOME` |
 | `cursor-cli` | `CURSOR_CONFIG_DIR` |
 | `kimi-cli` | `KIMI_CODE_HOME` |
 | `pi` | `PI_CODING_AGENT_DIR` |
@@ -361,13 +362,15 @@ through, for example `native:ultra` for Codex, which hands the work to subagents
 | Codex | `low` to `max` | `-c model_reasoning_effort="xhigh"` | `-m <id>`, for example `gpt-6.2-sol` |
 | Claude Code | `low` to `max` | `--effort xhigh` | `--model <alias or id>`, for example `opus` |
 | Antigravity | `low` to `max` | `--effort xhigh` | `--model <slug>`, as `agy models` lists it |
+| Grok Build | `off` to `max`; `off` is Grok's `none`, and `native:minimal` passes Grok's own value | `--effort xhigh` | `--model <id>`, as `grok models` lists it, for example `grok-4.7` |
 | Kimi Code | `low` to `max`, only when the profile defines its model with `KIMI_MODEL_NAME` | the variable `KIMI_MODEL_THINKING_EFFORT=xhigh` | `-m <alias>`, for example `kimi-code/k3` |
 | pi | `off` to `max` | `--thinking xhigh` | `--model <id>` |
-| Cursor | none | nothing: pick reasoning strength through the model id | `--model <id>` |
+| Cursor (its own CLI) | none | nothing: pick reasoning strength through the model id | `--model <id>` |
 | ACP agents | what the agent offers when the session opens | a session option | a session option |
 
-The levels a **model** accepts can be fewer than its agent's. Codex refuses a level the model
-lacks; Claude Code, Antigravity and pi use the next level the model has. A Kimi Code profile that
+The levels a **model** accepts can be fewer than its agent's. Codex and Grok Build accept only the
+levels a model advertises (Grok 4.7: `low` to `xhigh`); Claude Code, Antigravity and pi use the next
+level the model has. A Kimi Code profile that
 uses Kimi's logged-in models takes its level from `[thinking] effort` in Kimi's `config.toml`, or
 use the `kimi-acp` preset, which sets it per session.
 
@@ -383,7 +386,7 @@ gpt-6.2-astra    GPT-6.2-Astra  low, medium, high, xhigh, max, ultra    medium
 hufu effort for this profile: default, low, medium, high, xhigh, max, or native:<agent value>
 ```
 
-It runs only the agent's own listing command (`codex debug models`, `agy models`,
+It runs only the agent's own listing command (`codex debug models`, `agy models`, `grok models`,
 `cursor-agent models`, `pi --list-models`), reads Kimi's `config.toml`, or opens an ACP session
 without a prompt. Claude Code has no listing command, so for it Hufu shows its copy of Claude Code's
 model page and says so. From another agent the same list is `hufu_models`.
@@ -532,7 +535,7 @@ desktop runtime permits; a person does that.
 
 ```console
 $ hufu setup                     # every agent found on this machine
-$ hufu setup --agent codex       # one of: claude, codex, cursor, kimi, agy, generic
+$ hufu setup --agent codex       # one of: claude, codex, grok, cursor, kimi, agy, generic
 $ hufu setup --agent claude --project    # only for the current project
 $ hufu setup --print             # show what would be written, change nothing
 $ hufu setup --remove            # take the registration out again
@@ -542,7 +545,8 @@ $ hufu setup --remove            # take the registration out again
 |---|---|
 | Claude Code | Runs `claude mcp add --scope user hufu`, and installs a `hufu` skill. With `--project`: `.mcp.json` and `.claude/skills/hufu` in the project |
 | Codex | A marked block in `~/.codex/config.toml` |
-| Cursor | `~/.cursor/mcp.json` |
+| Grok Build | A marked block in `~/.grok/config.toml`. With `--project`: `.grok/config.toml` in the project |
+| Cursor | `~/.cursor/mcp.json`. With `--project`: `.cursor/mcp.json` |
 | Kimi Code | `~/.kimi-code/mcp.json` |
 | Antigravity | `~/.gemini/config/mcp_config.json` |
 | Any other | `--agent generic --print` prints the snippet: command `hufu`, argument `mcp` |
@@ -723,7 +727,7 @@ A profile:
 
 | Field | Meaning |
 |---|---|
-| `adapter` | `codex-cli`, `agy-cli`, `cursor-cli`, `claude-cli`, `kimi-cli`, `pi`, `acp`, `external` |
+| `adapter` | `codex-cli`, `agy-cli`, `grok-cli`, `cursor-cli`, `claude-cli`, `kimi-cli`, `pi`, `acp`, `external` |
 | `command` | The argv that starts the agent. Needed for `acp` and `external`; optional elsewhere |
 | `model`, `provider` | The default model, passed to the agent as it is; a task can override it. `provider` is for `pi` |
 | `effort`, `effort_fallback` | Default effort; `effort_fallback: nearest` uses the closest level the agent has instead of an error (`--effort-fallback`) |
@@ -819,7 +823,11 @@ private.
 | `cannot enforce permission ...` | That agent has no such tier. Pick another tier or another profile; `hufu agents` lists them |
 | `effort ... has no mapping` | Use a level `hufu agents` lists for that profile, or `hufu profile set <name> --effort-fallback nearest` |
 | The agent rejects a model id, or a level for that model | `hufu models <profile>` lists the ids the agent offers and each model's levels |
+| `cursor` reports `now runs Grok Build's unified CLI` | Since 2026-11-30 Cursor's CLI is Grok Build, and an update pointed `cursor-agent` at it. Use the `grok` profile (or `grok-acp`), or run `cursor-agent update --channel cursor` to get Cursor's own CLI back |
 | `cursor` reports `is the Grok CLI, not Cursor's agent` | Another program named `agent` is first on `PATH`. Install Cursor's CLI, which also installs `cursor-agent`; Hufu prefers that name |
+| A `grok` job ends without doing what was asked, and no error | In `read-only` and `workspace-write` Grok runs in `dontAsk` mode: tools the tier does not allow (shell commands in particular) are denied without a word. Hufu checks the workspace afterwards; use `full-access` for work that needs commands |
+| `grok` refuses `workspace-write` on Windows | Grok's sandbox exists on macOS and Linux only, so Hufu cannot keep writes inside the workspace there. Use `read-only`, or `full-access` with care |
+| A Codex profile is refused for `-c approval_policy` | Since 1.1 the lower tiers pin `approval_policy="never"`, so that an approval reviewer in `config.toml` cannot widen the sandbox; set `permission` instead |
 | A Codex job ignores the project's `.codex/config.toml` or its MCP servers | Codex 0.169 and later keep them off in a directory Codex does not trust. Run `codex exec --trust` there once, or add `--trust` to the profile's `args` |
 | `tier_violated` | A read-only job changed files. The changes are listed in the result |
 | A job stays `queued` | It waits for a free slot (`hufu status <job>` says so; see `limits`), for a job it depends on, or for the display |
@@ -833,10 +841,14 @@ private.
 ## 16. Known limits
 
 - **Not run against real accounts in CI.** The adapters follow each agent's documentation as of
-  20 November 2026 and are tested against fakes that speak the same formats. Report what differs
+  7 December 2026 and are tested against fakes that speak the same formats. Report what differs
   on your machine as an [issue](https://github.com/kverona-ai/hufu/issues).
 - **Kimi Code print mode and pi cannot be sandboxed** by their own means: Kimi supports only
   `full-access`, pi only `read-only` and `full-access`. Use `kimi-acp` to get all tiers for Kimi.
+- **Grok Build's JSON result is documented only in part.** Hufu reads `text`, `sessionId` and an
+  optional `usage` from the object `grok -p --output-format json` prints at the end, so a `grok`
+  job shows no tool calls while it runs. Hufu names each new session itself, so follow-ups work
+  either way. On Windows, where Grok has no sandbox, `workspace-write` is not offered.
 - **Timeouts are per attempt.** A job with `--retry 3` can run three times its timeout.
 - **A lost job's agent process is not killed automatically.** Hufu will not kill by a process id
   that may have been reused. `hufu cancel --force <job>` does it on request.

@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Describes Hufu 1.0 as implemented |
-| **Last updated** | 2026-11-12 (as built: optional daemon, MCP server in the core, accounts and pools, setup, three platforms) |
+| **Status** | Describes Hufu 1.1 as implemented |
+| **Last updated** | 2026-12-07 (Grok Build adapter; earlier: as built, with an optional daemon, MCP server in the core, accounts and pools, setup, three platforms) |
 | **Related** | [Requirements](../requirements/requirements.md), [Technical design](../technical/technical-design.md), [ADRs](../adr/README.md) |
 
 This document describes the shape of the system: its parts, how they talk to each other, what
@@ -49,6 +49,7 @@ flowchart LR
     subgraph Agents["Agents (subprocesses)"]
         CX["Codex"]
         AG["Antigravity"]
+        GB["Grok Build"]
         CU["Cursor"]
         KI["Kimi Code"]
         PI["pi"]
@@ -60,6 +61,7 @@ flowchart LR
     MH --> MCP
     CORE -->|"adapters"| CX
     CORE --> AG
+    CORE --> GB
     CORE --> CU
     CORE --> KI
     CORE --> PI
@@ -91,7 +93,7 @@ flowchart TB
 
     subgraph AdapterLayer["Adapter layer"]
         ACP["ACP adapter<br/>(generic)"]
-        CLIA["CLI adapters<br/>codex, agy, cursor, kimi, pi, claude"]
+        CLIA["CLI adapters<br/>codex, agy, grok, cursor, kimi, pi, claude"]
         EXT["External adapters<br/>(any program)"]
     end
 

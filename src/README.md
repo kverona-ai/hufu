@@ -31,7 +31,7 @@ src/
 ├── crates/
 │   ├── hufu-contract/      the Adapter trait and everything adapters share: types, events,
 │   │                       process handling, time, JSON helpers. Depends on nothing of Hufu's
-│   ├── hufu-adapters/      codex_cli, agy_cli, cursor_cli, claude_cli, kimi_cli, pi, acp, external
+│   ├── hufu-adapters/      codex_cli, agy_cli, grok_cli, cursor_cli, claude_cli, kimi_cli, pi, acp, external
 │   ├── hufu-core/          config, spec, submit, runner, slots, store, workspace, tally, schema,
 │   │                       capability (computer-use routing), mission, setup, doctor, ops,
 │   │                       update (`hufu update`: manifest, checksum, replacing the program)

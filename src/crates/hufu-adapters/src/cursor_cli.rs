@@ -5,6 +5,11 @@
 //! runs `cursor-agent` when it exists, as Cursor's staff recommend, and otherwise checks that
 //! `agent` really is Cursor's before it calls it installed.
 //!
+//! On 2026-11-30 Cursor became Grok Build, and an automatic update can point `cursor-agent` and
+//! `agent` at Grok Build's unified CLI (`grok 2.x`). Its flags and output differ from Cursor's,
+//! so this adapter then reports Cursor's CLI as not installed and points at the `grok` profile,
+//! or at `cursor-agent update --channel cursor`, which brings Cursor's own CLI back.
+//!
 //! Print mode without `--force` is Cursor's own `workspace-write` boundary, unless the user's
 //! `cli-config.json` sets `approvalMode: unrestricted`, which makes print mode run everything as
 //! `--force` does. Hufu reads that setting and then refuses `workspace-write`.
@@ -25,6 +30,7 @@ const PRIMARY: &[&str] = &["cursor-agent"];
 const SHARED_NAME: &[&str] = &["agent"];
 const INSTALL: &str = "install Cursor CLI: `curl https://cursor.com/install -fsS | bash` (Windows: `irm 'https://cursor.com/install?win32=true' | iex`), then run `cursor-agent login`";
 const LOGIN: &str = "run `cursor-agent login`, or pass CURSOR_API_KEY through the profile's `env`";
+const UNIFIED: &str = "use the `grok` profile (Grok Build's CLI) or `grok-acp` instead; to keep Cursor's own CLI, run `cursor-agent update --channel cursor`";
 
 /// The command to run when the profile names none: `cursor-agent` if it is on PATH, else `agent`.
 fn default_cmd() -> &'static [&'static str] {
@@ -75,6 +81,17 @@ impl Adapter for CursorCli {
 
     fn probe(&self, profile: &Profile) -> ProbeResult {
         let (mut probe, program) = common::probe_cli(profile, default_cmd(), INSTALL);
+        if let Some(version) = probe.version.as_deref().filter(|v| common::grok_unified(v)) {
+            return ProbeResult {
+                installed: false,
+                detail: Some(format!(
+                    "`{}` now runs Grok Build's unified CLI ({version}): Cursor's CLI became Grok Build on 2026-11-30",
+                    probe.path.as_deref().unwrap_or("cursor-agent")
+                )),
+                hint: Some(UNIFIED.into()),
+                ..ProbeResult::default()
+            };
+        }
         if let Some(other) = probe.version.as_deref().and_then(common::foreign_agent) {
             return ProbeResult {
                 installed: false,
@@ -182,6 +199,12 @@ impl Adapter for CursorCli {
             && let Some(version) = common::first_line(&program, &["--version"], Duration::from_secs(15))
             && let Some(other) = common::foreign_agent(&version)
         {
+            if common::grok_unified(&version) {
+                return Err(AdapterError(format!(
+                    "`{}` now runs Grok Build's unified CLI ({version}); {UNIFIED}",
+                    program.path.display()
+                )));
+            }
             return Err(AdapterError(format!(
                 "`{}` is the {other} CLI ({version}), not Cursor's agent; {INSTALL}",
                 program.path.display()

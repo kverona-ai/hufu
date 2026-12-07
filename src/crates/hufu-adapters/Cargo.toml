@@ -1,6 +1,6 @@
 [package]
 name = "hufu-adapters"
-description = "Agent adapters for Hufu: Codex, Antigravity, Cursor, Kimi Code, pi, Claude Code and any ACP agent"
+description = "Agent adapters for Hufu: Codex, Antigravity, Grok Build, Cursor, Kimi Code, pi, Claude Code and any ACP agent"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

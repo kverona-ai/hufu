@@ -9,7 +9,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-d9931f"></a>
   <a href="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="Release: 1.0.0" src="https://img.shields.io/badge/release-1.0.0-2e7d32"></a>
+  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="Release: 1.1.0" src="https://img.shields.io/badge/release-1.1.0-2e7d32"></a>
   <a href="doc/deployment/deployment.md"><img alt="Linux, macOS, Windows" src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-4b6bfb"></a>
   <a href="doc/adr/0007-implement-in-rust.md"><img alt="Written in Rust" src="https://img.shields.io/badge/built%20with-Rust-b7410e"></a>
   <a href="https://github.com/kverona-ai/hufu/issues"><img alt="Issues welcome" src="https://img.shields.io/badge/issues-welcome-8e44ad"></a>
@@ -21,8 +21,9 @@
 act as the advisor that plans and reviews; any other agent can be dispatched to do the work. One
 task spec, one set of commands and one result format, whichever agents are on either side.
 
-Hufu 1.0 drives Codex, Claude Code, Antigravity, Cursor, Kimi Code, pi (and through it OpenRouter,
-DeepSeek, Z.ai and other model APIs) and any agent that speaks the Agent Client Protocol. It runs
+Hufu 1.1 drives Codex, Claude Code, Antigravity, Grok Build (which Cursor's CLI became on 30 November
+2026), Cursor, Kimi Code, pi (and through it OpenRouter, DeepSeek, Z.ai and other model APIs) and
+any agent that speaks the Agent Client Protocol. It runs
 on Linux, macOS and Windows as one self-contained program, and every release comes with prebuilt
 binaries for six platforms.
 
@@ -46,7 +47,7 @@ anywhere except to the agents you already use.
 ### Let your agent install it
 
 This is the main way to install Hufu. Paste this into the coding agent you already use (Claude
-Code, Codex, Cursor, Kimi Code, Antigravity, or any other agent that can run commands):
+Code, Codex, Grok Build, Cursor, Kimi Code, Antigravity, or any other agent that can run commands):
 
 ```text
 Install and configure Hufu on this machine. Follow the guide at
@@ -121,7 +122,7 @@ have Hufu connected, so that they pick up the new version.
 ```mermaid
 flowchart LR
     subgraph Callers["Who holds the tally"]
-        A1["Any agent with MCP<br/>Claude Code, Codex, Cursor, ..."]
+        A1["Any agent with MCP<br/>Claude Code, Codex, Grok Build, ..."]
         A2["Any agent or model<br/>as managed advisor"]
         A3["Scripts and CI"]
     end
@@ -131,7 +132,7 @@ flowchart LR
     subgraph Executors["Who does the work"]
         E1["Codex"]
         E2["Antigravity"]
-        E3["Cursor"]
+        E3["Grok Build<br/>and Cursor"]
         E4["Kimi Code"]
         E5["Claude Code"]
         E6["pi → OpenRouter,<br/>DeepSeek, Z.ai, Kimi"]
@@ -164,7 +165,7 @@ flowchart LR
 | | |
 |---|---|
 | 🐯 **Pluggable commander** | Advisor and executor are roles set in configuration, not code. The same agent can plan one mission and execute in the next |
-| 📜 **One task spec** | The same YAML drives Codex, Antigravity, Cursor, Kimi Code, Claude Code, pi and any ACP agent |
+| 📜 **One task spec** | The same YAML drives Codex, Antigravity, Grok Build, Cursor, Kimi Code, Claude Code, pi and any ACP agent |
 | 👥 **Many executors, many accounts** | Any number of profiles, including several accounts of the same agent. Pools fail over or rotate between them. [Who gets the work](#who-gets-the-work) |
 | 💾 **Jobs outlive sessions** | State, logs and results live on disk. Lose the session, keep the work |
 | 🔒 **Explicit permissions** | Three tiers, `read-only`, `workspace-write`, `full-access`, translated per agent. A tier an agent cannot honour is refused, never widened, and a read-only job that changed files is failed |
@@ -239,26 +240,34 @@ More samples: [`doc/examples/`](doc/examples/). Every command and setting: [user
 | Codex (OpenAI) | `codex-cli` | `codex exec --json` | all three | `codex debug models` |
 | Claude Code (Anthropic) | `claude-cli` | `claude -p --output-format stream-json` | all three | Claude Code's model page, copied by Hufu |
 | Antigravity (Google) | `agy-cli` | `agy -p --output-format stream-json` | all three | `agy models` |
-| Cursor | `cursor-cli` | `cursor-agent -p --output-format stream-json` | all three | `cursor-agent models` |
+| Grok Build (xAI), which runs Cursor's agent since 30 November 2026 | `grok-cli` | `grok -p --output-format json`, in `dontAsk` mode with explicit allow rules and Grok's sandbox | all three (`read-only` and `full-access` on Windows) | `grok models` |
+| Cursor, while `cursor-agent` is still Cursor's own CLI | `cursor-cli` | `cursor-agent -p --output-format stream-json` | all three | `cursor-agent models` |
 | Kimi Code (Moonshot) | `kimi-cli` | print mode, resumable | `full-access` only | Kimi's `config.toml` |
 | pi, and through it OpenRouter, DeepSeek, Z.ai, Kimi, Qwen, MiniMax and more | `pi` | JSON mode | `read-only`, `full-access` | `pi --list-models` |
-| Kimi Code, Antigravity, Cursor, Gemini CLI, OpenCode, Goose, Qwen Code and other ACP agents | `acp` | Agent Client Protocol v1; Hufu answers every permission request | `full-access` until the agent is marked verified, then all three | the session's model option |
+| Kimi Code, Antigravity, Grok Build, Cursor, Gemini CLI, OpenCode, Goose, Qwen Code and other ACP agents | `acp` | Agent Client Protocol v1; Hufu answers every permission request | `full-access` until the agent is marked verified, then all three | the session's model option |
 | Anything else | `external` | your own adapter program, a small JSON protocol | what it declares | n/a |
 
-Presets exist for each of them (`codex`, `claude`, `agy`, `cursor`, `kimi`, `pi`, and `kimi-acp`,
-`agy-acp`, `cursor-acp` over ACP), so an installed agent works without configuration.
+Presets exist for each of them (`codex`, `claude`, `agy`, `grok`, `cursor`, `kimi`, `pi`, and
+`kimi-acp`, `agy-acp`, `grok-acp`, `cursor-acp` over ACP), so an installed agent works without
+configuration.
 `hufu agents` shows what your own profiles can do, `hufu agents --probe` checks installation and
 login, and `hufu models <profile>` shows the models and effort levels the agent itself offers.
 
-The adapters follow each agent's documentation and changelog as of 20 November 2026, and the
+The adapters follow each agent's documentation and changelog as of 7 December 2026, and the
 listing formats were checked against the installed Codex, Claude Code and Antigravity CLIs. What
 each agent supports, and how sure we are of it, is recorded in the
 [agent landscape](doc/research/agent-landscape.md).
 
+**Cursor became Grok Build.** Since 30 November 2026 an automatic update can point `cursor-agent`
+and `agent` at Grok Build's unified CLI (`grok --version` starts with `2.`). Hufu notices: the
+`cursor` profile then reports that Cursor's CLI is gone and points at the `grok` profile, which
+drives the same program with Grok Build's own flags. To keep Cursor's own CLI, run
+`cursor-agent update --channel cursor`.
+
 ## Use it from any agent
 
-`hufu setup` registers Hufu's MCP server with Claude Code, Codex, Cursor, Kimi Code and
-Antigravity (`hufu setup --agent generic --print` shows the snippet for any other host). The
+`hufu setup` registers Hufu's MCP server with Claude Code, Codex, Grok Build, Cursor, Kimi Code
+and Antigravity (`hufu setup --agent generic --print` shows the snippet for any other host). The
 connected agent then has 23 tools: dispatch and follow jobs, list each agent's models, run
 missions, and read and change Hufu's configuration, including adding profiles and pools. "Add my second Codex account to Hufu
 and make a pool of both" is a sentence you can type into any of them.
@@ -287,7 +296,7 @@ When none of them says anything, the agent uses its own default model and effort
 ### From inside your agent
 
 This is the usual way. Say what you want to any agent that has Hufu connected (Claude Code, Codex,
-Cursor, ...), and it makes the tool call for you.
+Grok Build, ...), and it makes the tool call for you.
 
 **Which models are there?**
 
@@ -360,9 +369,10 @@ through, for example `native:ultra` for Codex (which hands the work to subagents
 | Codex | `low` to `max` | `-c model_reasoning_effort="xhigh"` | `-m gpt-6.2-sol` |
 | Claude Code | `low` to `max` | `--effort xhigh` | `--model opus` |
 | Antigravity | `low` to `max` | `--effort xhigh` | `--model <slug from agy models>` |
+| Grok Build | `off` (Grok's `none`) to `max` | `--effort xhigh` | `--model grok-4.7` |
 | Kimi Code | `low` to `max`, when the profile defines its model with `KIMI_MODEL_NAME`; otherwise Kimi's own `config.toml` decides | `KIMI_MODEL_THINKING_EFFORT=xhigh` | `-m kimi-code/k3` |
 | pi | `off` to `max` | `--thinking xhigh` | `--model <provider model id>` |
-| Cursor | none | nothing: pick reasoning strength through the model id | `--model <id>` |
+| Cursor (its own CLI) | none | nothing: pick reasoning strength through the model id | `--model <id>` |
 | ACP agents | what the agent offers when the session opens | a session option | a session option |
 
 Three rules:
@@ -371,8 +381,9 @@ Three rules:
   `effort_fallback: nearest` on the profile, and Hufu uses the closest level the agent has and says
   so in the job's warnings. `defaults.effort` is milder: for an agent without that level, the
   agent's own default is used, with a warning.
-- **A model can have fewer levels than its agent.** Codex refuses a level the model lacks; Claude
-  Code, Antigravity and pi use the next level the model has. `hufu models` shows each model's
+- **A model can have fewer levels than its agent.** Codex and Grok Build accept only the levels a
+  model advertises (Grok 4.7: `low` to `xhigh`); Claude Code, Antigravity and pi use the next level
+  the model has. `hufu models` shows each model's
   levels where the agent lists them.
 - **A model id is passed on as it is.** Hufu keeps no model list of its own; the agent decides
   whether the id exists.
@@ -479,6 +490,7 @@ More in the user guide: [pools](doc/guide/user-guide.md#pools),
 | **M5** | Beyond the workspace: computer-use routing | ✅ Implemented |
 | **Since M5** | Self-update (`hufu update`) and releases with prebuilt binaries for six platforms | ✅ Implemented |
 | **1.0** | Every adapter refreshed against its agent's latest release, `xhigh`, `hufu models`, first stable release | ✅ Released |
+| **1.1** | Grok Build adapter (Cursor's CLI became Grok Build), Fable 5.2, Codex approvals pinned, ACP speed option | ✅ Released |
 | **Next** | Runs against real agent accounts in CI, distribution channels (crates.io, Homebrew), more agents | ⚪ Open |
 
 Details: [doc/roadmap.md](doc/roadmap.md).
@@ -531,7 +543,8 @@ are checked against each other before anything is accepted.
 
 ## Issues and contributions welcome
 
-Hufu 1.0 is the first stable release, and your reports make the next one better. Please
+Hufu 1.0 was the first stable release and 1.1 follows the agents' latest changes; your reports make
+the next one better. Please
 [open an issue](https://github.com/kverona-ai/hufu/issues) for anything: a bug, an agent that
 behaves differently from what Hufu expects, a model or effort level that is missing, a question, or
 an idea. The most helpful report says which agent and version you ran (`hufu agents --probe`), what

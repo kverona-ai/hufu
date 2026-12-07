@@ -203,7 +203,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "hufu_profile_set",
         title: "Add or change a profile",
-        description: "Creates or updates an agent profile. Fields: adapter (codex-cli, agy-cli, cursor-cli, claude-cli, kimi-cli, pi, acp, external), model, provider, effort (the profile's default level), effort_fallback (nearest: use the closest level the agent has instead of refusing), permission, account (a label), home (the agent's own login directory, which is how two accounts of one agent are kept apart), env (names of variables to pass through), env_from ({AGENT_VAR: SHELL_VAR}), vars, command, description, provides ({computer_use: {via: native|lcu}}). Never put a secret value here.",
+        description: "Creates or updates an agent profile. Fields: adapter (codex-cli, agy-cli, grok-cli, cursor-cli, claude-cli, kimi-cli, pi, acp, external), model, provider, effort (the profile's default level), effort_fallback (nearest: use the closest level the agent has instead of refusing), permission, account (a label), home (the agent's own login directory, which is how two accounts of one agent are kept apart), env (names of variables to pass through), env_from ({AGENT_VAR: SHELL_VAR}), vars, command, description, provides ({computer_use: {via: native|lcu}}). Never put a secret value here.",
         schema: || {
             obj(
                 json!({"name": {"type": "string"}, "profile": {"type": "object"}, "merge": {"type": "boolean", "description": "Keep fields that are not named. Default true."}, "project": {"type": "boolean"}}),
@@ -243,7 +243,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "hufu_setup",
         title: "Register Hufu with agents",
-        description: "Registers this MCP server with other agents (claude, codex, cursor, kimi, agy) so that they can dispatch through Hufu too. Without `agents`, every agent found on this machine. `print` shows what would be written.",
+        description: "Registers this MCP server with other agents (claude, codex, grok, cursor, kimi, agy) so that they can dispatch through Hufu too. Without `agents`, every agent found on this machine. `print` shows what would be written.",
         schema: || {
             obj(
                 json!({"agents": {"type": "array", "items": {"type": "string"}}, "remove": {"type": "boolean"}, "print": {"type": "boolean"}}),

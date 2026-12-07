@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Research snapshot, refreshed for Hufu 1.0; the flags each adapter passes are in the [adapter contract](../technical/adapter-contract.md) |
-| **Verified on** | 2026-11-20, against vendor documentation and changelogs. On one macOS machine the installed CLIs were asked for `--version`, `--help` and their model lists only: Codex 0.170.0, Claude Code 2.1.328, Antigravity 1.5.12. Kimi Code, pi and Cursor were not installed there. No job was run with a real account |
+| **Status** | Research snapshot, refreshed for Hufu 1.1; the flags each adapter passes are in the [adapter contract](../technical/adapter-contract.md) |
+| **Verified on** | 2026-12-07, against vendor documentation and changelogs (Codex 0.174.0, Claude Code 2.1.337, Antigravity 1.5.20, Kimi Code 2.9.0, pi 1.8.0, Grok Build 2.x). On 2026-11-20, on one macOS machine, the installed CLIs were asked for `--version`, `--help` and their model lists only: Codex 0.170.0, Claude Code 2.1.328, Antigravity 1.5.12. Kimi Code, pi, Cursor and Grok Build 2.x were not installed there. No job was run with a real account |
 | **Feeds into** | [Requirements](../requirements/requirements.md), [Adapter contract](../technical/adapter-contract.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md) |
 
 Hufu drives other coding agents as subprocesses. This document records what each target agent
@@ -42,7 +42,7 @@ All facts in this section are ✅ from `agentclientprotocol.com` (protocol v1 pa
 |---|---|
 | Transport | stdio is the only defined transport. The client launches the agent as a subprocess. A Streamable HTTP / WebSocket transport exists only as an RFD (draft). |
 | Framing | JSON-RPC 2.0, UTF-8, one message per line, no embedded newlines. The agent may log to stderr but must not write non-protocol data to stdout. |
-| Version | `protocolVersion` is an integer naming the major version. Stable is `1`. A v2 has been a draft since 2026-07-20 and "can, and will, change before stabilization": prompt responses return a message id instead of ending the turn, diffs become structured file changes, and permission requests gain a `title` and a `subject`. |
+| Version | `protocolVersion` is an integer naming the major version. Stable is `1`. A v2 has been a draft since 2026-07-20 and "can, and will, change before stabilization": prompt responses return a message id instead of ending the turn, diffs become structured file changes, and permission requests gain a `title` and a `subject`. Since 2026-11-20 v2 is in **Preview** (no longer a draft): background work, subagents in the baseline, and replay and retry rules were added. Hufu still speaks v1 and refuses another version. |
 | Governance | Jointly governed by Zed and JetBrains, with a stated goal of moving to an independent foundation. Apache-2.0. |
 | Baseline methods | `initialize`, `session/new`, `session/prompt`, `session/cancel` (notification), `session/update` (notification from the agent). |
 | Optional, capability-gated | `authenticate`, `session/load` (replays history), `session/resume` (no replay), `session/list`, `session/close`, `session/delete`, `fs/read_text_file`, `fs/write_text_file`, `terminal/*`, `elicitation/create`. |
@@ -51,7 +51,7 @@ All facts in this section are ✅ from `agentclientprotocol.com` (protocol v1 pa
 | Permissions | The agent calls `session/request_permission` with options of kind `allow_once`, `allow_always`, `reject_once`, `reject_always`. The client answers `selected` or `cancelled`. Clients may answer automatically from policy. |
 | Turn result | `session/prompt` returns a `stopReason`: `end_turn`, `max_tokens`, `max_turn_requests`, `refusal` or `cancelled`. |
 | Streaming | `session/update` variants include `agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, `usage_update`, `config_option_update`. `usage_update` carries `used` and `size` (tokens) and an optional `cost` (`amount`, `currency`). |
-| Recent stable additions | Boolean config options (2026-07-06), elicitation (2026-07-22), tool-call names (2026-09-17), client-provided system prompts (2026-11-06), several plans per session (2026-11-20). None changes what Hufu sends. |
+| Recent stable additions | Boolean config options (2026-07-06), elicitation (2026-07-22), tool-call names (2026-09-17), client-provided system prompts (2026-11-06), subagent sessions as child sessions and plan operations (2026-11-20, opt-in for v1 clients), and the `speed` config category for fast-mode switches and speed selectors (2026-11-26). Hufu names a `speed` option in `hufu models`; none of the others changes what Hufu sends. |
 | Tool kinds | `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `switch_mode`, `other`. |
 
 **SDKs** (✅ registries and library pages)
@@ -80,7 +80,8 @@ several, alongside workspace isolation (see [Architecture, section 8](../archite
 | Agent | Headless CLI | ACP | Model selection | Reasoning control | Permission default when headless |
 |---|---|---|---|---|---|
 | **Codex** (OpenAI) | `codex exec` ✅ 🖥 | Via `codex-acp` adapter ✅ | `-m/--model` ✅; `codex debug models` prints the catalog 🖥 | `-c model_reasoning_effort="low…max"`, plus `ultra` (subagents) ✅ | Read-only sandbox ✅ |
-| **Cursor** | `cursor-agent -p` (also installed as `agent`) ✅ | `cursor-agent acp` ✅ | `--model`; `cursor-agent models` lists ids ✅ | ❓ none in the CLI | Edits inside the workspace are applied; other actions rejected, unless `approvalMode: unrestricted` ✅ |
+| **Grok Build** (xAI; Cursor's CLI since 2026-11-30) | `grok -p` ✅ | `grok agent stdio` ✅ | `-m/--model`; `grok models` ✅ | `--effort none…max`, per model ✅ | `dontAsk` denies what no allow rule names; `--always-approve`; sandbox profiles on macOS and Linux ✅ |
+| **Cursor** (its own CLI, until an update replaces it with Grok Build) | `cursor-agent -p` (also installed as `agent`) ✅ | `cursor-agent acp` ✅ | `--model`; `cursor-agent models` lists ids ✅ | ❓ none in the CLI | Edits inside the workspace are applied; other actions rejected, unless `approvalMode: unrestricted` ✅ |
 | **Antigravity** (Google) | `agy -p` ✅ 🖥 | `agy acp` 🖥 | `--model <slug>`; `agy models` lists slugs ✅ 🖥 | `--effort low…max`, per model ✅ | Ask-only actions are soft-denied and the run still exits `0` ✅ |
 | **Kimi Code** (Moonshot) | `kimi -p` ✅ | `kimi acp` ✅ | `-m/--model <alias>` from `config.toml` ✅ | `[thinking] effort` in `config.toml`; `KIMI_MODEL_THINKING_EFFORT` only for a model defined by `KIMI_MODEL_NAME` ✅ | Runs tools without asking; `[[permission.rules]]` apply ✅ |
 | **pi** | `pi -p`, `--mode json`, `--mode rpc`, SDK ✅ | Via `pi-acp` adapter ✅ | `--provider`, `--model provider/id`; `--list-models` ✅ | `--thinking off…max`, clamped to the model ✅ | No permission system at all ✅ |
@@ -93,8 +94,18 @@ several, alongside workspace isolation (see [Architecture, section 8](../archite
 
 Source: `learn.chatgpt.com/docs/non-interactive-mode`, `…/models`, `…/developer-commands`,
 `…/config-file/config-reference` and `…/changelog?type=codex-cli` (the former
-`developers.openai.com/codex/*` pages redirect here). Latest release 0.171.0 (2026-11-20); the
+`developers.openai.com/codex/*` pages redirect here). Latest release 0.174.0 (2026-12-04); the
 macOS check ran 0.170.0. Evidence ✅ unless marked.
+
+- **Changes 0.172 to 0.174 that matter to Hufu.** `codex exec resume` restores the session's saved
+  sandbox, working directory and workspace roots unless they are given again (0.172); `codex exec`
+  honours the configured approval policy and approval reviewer for new chats, declines requests
+  that need interactive approval, and resume and fork inherit the saved policy (0.174); read-only
+  chats keep their restrictions across resumes (0.174). `approvals_reviewer = "auto_review"`
+  routes approval prompts to a reviewer subagent, and the configuration reference names
+  `approval_policy = "never"` as the value for non-interactive runs, so Hufu pins it below
+  `full-access`. Also new: `codex --cloud` / `codex resume --cloud` with `--env <ID>` (Cloud
+  chats), and reasoning-summary display (`/config`, not effort).
 
 - `codex exec "<prompt>"`; `codex exec -` reads the prompt from stdin. Progress goes to stderr and
   only the final agent message goes to stdout. With `--json`, stdout becomes JSON Lines with events
@@ -114,7 +125,8 @@ macOS check ran 0.170.0. Evidence ✅ unless marked.
   servers disabled in a directory Codex does not trust, even with `--sandbox workspace-write`.
   `codex exec --trust` saves the trust. Whether servers given with `-c mcp_servers.…` are affected
   is not stated ❓.
-- **Models.** `gpt-6.2-sol` is the default catalog selection since 0.171 ("fast, go-to model for
+- **Models.** GPT-5.6 Sol and Terra left the picker for most users on 2026-12-02; from 2026-12-23
+  their threads switch to GPT-6.2 Sol and GPT-6.1 Terra on the next message. `gpt-6.2-sol` is the default catalog selection since 0.171 ("fast, go-to model for
   coding and everyday work"); `gpt-6.2-astra` is recommended for demanding work. Also listed:
   `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-astra`, `gpt-6-luna`. `gpt-5.5` left Codex for ChatGPT
   sign-in on 2026-10-14 and `gpt-5.3-codex-spark` on 2026-09-14; API-key sessions are not affected.
@@ -141,6 +153,18 @@ macOS check ran 0.170.0. Evidence ✅ unless marked.
 
 Source: `cursor.com/docs/cli/headless`, `…/reference/parameters`, `…/acp`, `…/changelog`
 (latest v2026.11.17), and Cursor's forum. Evidence ✅ unless marked.
+
+**Cursor became Grok Build on 2026-11-30** ✅. Cursor's forum announced that Cursor and xAI's
+coding products merged under the name Grok Build: the desktop app is Grok Build, and its terminal
+companion is Grok Build's TUI "with Cursor's agent harness and third-party models built in".
+Cursor's CLI documentation pages now redirect to `docs.grok.com/build`. The forum says scripts that
+call `agent` "will keep working as written"; a user report (⚠️, 2026-12-01) shows an automatic
+update replacing `cursor-agent`, `agent` and `grok` with one program whose `--version` prints
+`grok 2.0.5 (…, public 1.0.96) [unified]` and whose `--help` says "Grok Build TUI". Grok Build's
+own page names the way back: `cursor-agent update --channel cursor` (and `grok update
+--legacy-stable` for the old Grok CLI). Hufu's `cursor-cli` adapter keeps working with Cursor's own
+CLI and reports a unified `cursor-agent` as not installed; section 3.9 covers Grok Build. What
+follows describes Cursor's own CLI as it was on 2026-11-20.
 
 - **The program has two names.** The installer puts the same binary on PATH as `agent` and as
   `cursor-agent`. Other tools install an `agent` too: the Grok CLI does, and on the macOS check
@@ -173,6 +197,14 @@ Source: `cursor.com/docs/cli/headless`, `…/reference/parameters`, `…/acp`, `
 Source: `antigravity.google/docs/cli/headless`, `…/docs/models?app=cli`,
 `…/docs/cli/commands/effort`, and `agy --help` 🖥 (version 1.5.12). Evidence ✅ unless marked.
 
+- **Changes 1.5.13 to 1.5.20** (Antigravity's CLI changelog in its GitHub repository) ✅. `-r` and
+  `--resume` became aliases of `--conversation` (1.5.16); `agy acp` forwards subagent permission
+  requests to the client (1.5.16) and answers `-32002` for an unknown session (1.5.15); an unknown
+  `--conversation` id now exits non-zero instead of `0` (1.5.20); custom models accept `xhigh` and
+  `max` (1.5.20); `-p --mode auto` says why when the terminal sandbox is unavailable (1.5.19); auto
+  mode reads outside the workspace without asking (1.5.14) and creates or appends files outside it
+  in a version-controlled repository (1.5.16). The headless page now says that since 1.5.7 `agy -p`
+  runs in `auto` mode when `agentMode` is not set, which is why Hufu names a mode on every tier.
 - `agy -p "<prompt>"` (aliases `--print`, `--prompt`). Runs are stateless by default;
   `--continue/-c` and `--conversation <id>` resume.
 - `--output-format text | json | stream-json`. The JSON envelope carries `conversation_id`,
@@ -220,8 +252,15 @@ subscription accounts.
 ### 3.5 Kimi Code CLI
 
 Source: the Kimi Code documentation under `www.kimi.com/code/docs/en/` (command reference,
-configuration files, environment variables, models, changelog). Latest release 2.7.2
-(2026-11-20). Evidence ✅ unless marked.
+configuration files, environment variables, models, changelog). Latest release 2.9.0
+(2026-12-03). Evidence ✅ unless marked.
+
+- **Changes 2.7.3 to 2.9.0.** `kimi -w` starts a session in its own Git worktree and `/worktree`
+  manages them (2.9.0); MCP tools load on demand (2.9.0); sessions whose model became unavailable
+  open again (2.7.3, 2.8.0). Nothing changed in print mode, its flags, output or exit codes. The
+  model page now lists `k3.1-pro` as fully rolled out and adds `k3.1-pro-highspeed`; for
+  third-party tools Kimi maps `medium` to `high` and `xhigh` to `max`, and an unknown model id
+  falls back silently to K2.8 Preview without thinking.
 
 - `kimi -p "<prompt>"` is the non-interactive mode. It cannot be combined with `--yolo`, `--auto`
   or `--plan`. Print mode **runs file operations and shell commands without asking**; since 2.6.0
@@ -256,7 +295,13 @@ configuration files, environment variables, models, changelog). Latest release 2
 ### 3.6 pi
 
 Source: `docs.pi.dev/latest` (CLI, providers, JSON events, environment variables, quickstart) and
-`pi.dev/changelog`. Latest release 1.6.0 (2026-11-20). Evidence ✅.
+`pi.dev/changelog`. Latest release 1.8.0 (2026-12-03). Evidence ✅.
+
+- **Changes 1.6.1 to 1.8.0.** `--agent-dir <dir>` is the flag form of `PI_CODING_AGENT_DIR` (1.7.0;
+  Hufu keeps setting the variable, which every version reads); install telemetry was removed
+  (1.7.0); pi speaks the stateless MCP revision `2026-07-28` when `mcp.json` asks for it (1.8.0);
+  `openrouter-images` was renamed `openrouter-chat-images` (1.8.0); OpenCode's default model is now
+  `kimi-k3.1-pro`. The CLI flags Hufu passes did not change.
 
 - Install: `curl -fsSL https://pi.dev/install.sh | sh` (macOS, Linux),
   `powershell -c "irm https://pi.dev/install.ps1 | iex"` (Windows), or
@@ -287,7 +332,16 @@ so one adapter covers OpenRouter, DeepSeek, Z.ai's and Kimi's coding plans, and 
 ### 3.7 Claude Code
 
 Source: `code.claude.com/docs/en/cli-reference`, `…/headless`, `…/model-config`, `…/changelog`,
-and `claude --help` 🖥 (version 2.1.328). Evidence ✅ unless marked.
+and `claude --help` 🖥 (version 2.1.328). Latest release 2.1.337 (2026-12-04). Evidence ✅ unless
+marked.
+
+- **Changes 2.1.329 to 2.1.337.** Fable 5.2 arrived: the `fable` alias resolves to it
+  (`claude-fable-5-2`, default effort `medium`), and `best` is now simply the same as `opus`.
+  `stream-json` carries `keep_alive` lines while background work finishes (2.1.333);
+  `--allowedTools` and `--tools` take their list in one value (2.1.333); `claude -p` ends with
+  `is_error: true` and exit `1` when auto mode could not check an action (2.1.337, which Hufu's
+  tiers do not use); `--restricted` removes the tools that run commands, for evaluation harnesses.
+  `--permission-prompts none` and the permission modes Hufu passes are unchanged.
 
 - `claude -p` is the non-interactive mode; the prompt can be piped on stdin.
   `--output-format text | json | stream-json`; `stream-json` needs `--verbose`.
@@ -299,16 +353,17 @@ and `claude --help` 🖥 (version 2.1.328). Evidence ✅ unless marked.
   always names the mode and passes `--permission-prompts none` for the lower tiers.
 - **Models.** `--model` takes an alias (`default`, `best`, `fable`, `opus`, `sonnet`, `haiku`,
   `opus[1m]`, `sonnet[1m]`, `opusplan`) or a full id such as `claude-opus-5-5`,
-  `claude-haiku-5-5` or `claude-fable-5-1`. On the Anthropic API `opus`, `sonnet` and `haiku` are
-  the 5.5 models and `default` is Opus 5.5 on every plan; `best` is Fable where the account has it.
+  `claude-haiku-5-5` or `claude-fable-5-2`. On the Anthropic API `opus`, `sonnet` and `haiku` are
+  the 5.5 models and `default` is Opus 5.5 on every plan (Sonnet 5.5 on Microsoft Foundry); `best`
+  is the same as `opus` (until 2026-11 it meant Fable where the account had it).
   On Bedrock, Vertex AI or Foundry the aliases resolve to older models. Claude Code has **no
   command that lists models**, so `hufu models` shows Hufu's copy of the model configuration page.
   `--fallback-model` takes a comma-separated list.
 - **Effort.** `--effort low | medium | high | xhigh | max | ultracode` (`ultracode` is `xhigh` with
-  ultracode on, 2.1.203 or later). Fable 5.1, Opus 5.5, Sonnet 5.5, Haiku 5.5, Opus 5, Sonnet 5,
+  ultracode on, 2.1.203 or later). Fable 5.2 and 5.1, Opus 5.5, Sonnet 5.5, Haiku 5.5, Opus 5, Sonnet 5,
   Opus 4.8 and 4.7 have all five levels; Opus 4.6 and Sonnet 4.6 have no `xhigh`. A missing level
-  falls back to the highest one below it. Defaults: `medium` for the 5.5 models, `high` for most
-  others.
+  falls back to the highest one below it. Defaults: `medium` for Fable 5.2 and the 5.5 models,
+  `xhigh` for Opus 4.7, `high` for most others.
 - `--resume <id>`, `--json-schema`, `--mcp-config`, `--strict-mcp-config`, `--add-dir`,
   `--max-turns`, `--max-budget-usd`, `--no-session-persistence`, `--worktree`, `--bare`. There is
   no working-directory flag.
@@ -330,6 +385,58 @@ and `claude --help` 🖥 (version 2.1.328). Evidence ✅ unless marked.
   refers to a `dsh` command installed from `@deepseek-ai/dsh` and says it launches DSH's ACP server.
   Whether this is an official DeepSeek product, and whether it has a one-shot headless mode, is
   unconfirmed. If the ACP server exists, the generic ACP adapter covers it by configuration.
+
+### 3.9 Grok Build CLI (`grok`)
+
+Source: `docs.grok.com/build` (overview, what's new, headless and scripting, CLI reference, modes
+and commands, permissions, sandbox, settings reference, MCP servers, enterprise, models) and the
+Cursor forum's announcement, read on 2026-12-07. Evidence ✅ unless marked.
+
+- **What it is.** xAI's coding agent. Since 2026-11-30 its unified CLI (version 2) "combines the
+  best of the two CLIs, the Grok CLI and the Cursor CLI": Grok's terminal interface over Cursor's
+  agent harness, with third-party models. `grok --version` starting with `2.` means the unified
+  CLI. Install: `curl -fsSL https://x.ai/cli/unified/install.sh | bash`, or
+  `irm https://x.ai/cli/unified/install.ps1 | iex` on Windows. Auth: `grok login`
+  (`--device-auth` on a machine without a browser) or `XAI_API_KEY`. Configuration lives in
+  `GROK_HOME` (default `~/.grok`), `config.toml` there and `.grok/config.toml` in a project.
+- **Headless.** `-p, --single <PROMPT>`, `-m/--model`, `-s/--session-id <UUID>` (start a new
+  session with this id), `-r/--resume <ID>`, `-c/--continue`, `--cwd <PATH>`,
+  `--output-format plain | json | streaming-json`, `--always-approve`, `--no-auto-update`.
+  Headless runs are saved as sessions. `json` is "a single JSON object at the end"; a community
+  guide (⚠️, May 2026) gives its fields as `text`, `sessionId` and `stopReason`.
+  `streaming-json` is newline-delimited events whose types are not documented ❓. Exit codes are
+  not documented ❓.
+- **Common flags** (CLI reference): `--effort <LEVEL>`, `--always-approve` (alias `--yolo`),
+  `--allow <RULE>`, `--deny <RULE>`, `--sandbox <PROFILE>`, `--tools`, `--disallowed-tools`,
+  `--max-turns`, `-w/--worktree`, `--no-plan`, `--no-subagents`, `--no-memory`,
+  `--disable-web-search`, and Claude Code's names where they overlap (`--allowedTools`,
+  `--disallowedTools`, `--append-system-prompt`, `--system-prompt`,
+  `--dangerously-skip-permissions`). Subcommands include `grok models`, `grok mcp add|list|remove`,
+  `grok agent stdio` (ACP), `grok update` and `grok inspect`.
+- **Permissions.** Permission modes `ask`, `auto` (a classifier approves safe tools) and
+  `always-approve` (deny rules and hooks still apply). For headless and CI use the enterprise
+  page gives `--permission-mode dontAsk`, which "silently denies anything without an explicit allow
+  rule", and `acceptEdits`, which approves edits and prompts for shell commands; its example
+  combines `dontAsk` with `--allow 'Read'`, `--allow 'Grep'`, `--allow 'Bash(git *)'` and
+  `--sandbox strict`. Rules name the tools `Bash`, `Edit`, `Read`, `Grep`, `MCPTool`, `WebFetch`
+  and `WebSearch`; `deny` always wins. What a plain `grok -p` does with a call that needs
+  approval is not documented ❓, so Hufu always names the mode.
+- **Sandbox.** Profiles `off` (default), `workspace` (writes only to the working directory,
+  `~/.grok` and temp), `devbox`, `read-only` (writes only to `~/.grok` and temp, child network
+  blocked) and `strict`, with Seatbelt on macOS and Landlock on Linux. Child network blocking works
+  on Linux only, and Windows is not mentioned, so Hufu treats it as unsandboxed. Also settable with
+  `GROK_SANDBOX` and `[sandbox] profile`.
+- **Models and effort.** `grok models` lists the account's models (output format not
+  documented ❓). Grok 4.7 (`grok-4.7`) has `low`, `medium`, `high` (default) and `xhigh`; the
+  plan decides whether third-party models (Claude Fable 5.2 and the 5.5 models, GPT-6.x, Gemini 4,
+  Muse) are available. `--effort` takes `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and
+  `max` (⚠️, a community reference of version 1.0.70), and a model accepts only the levels it
+  advertises. `grok-build-0.1` reached end of life on 2026-11-19.
+- **MCP.** `grok mcp add <name> -- <command>` or `[mcp_servers.<name>]` tables (`command`,
+  `args`, `env`) in `config.toml`, the same shape as Codex's. Grok also reads `~/.claude.json`,
+  `.cursor/mcp.json` and `.mcp.json` at lower priority.
+- **ACP.** `grok agent stdio` speaks ACP over stdio, with the auth methods `xai.api_key` and
+  `cached_token`.
 
 ## 4. Corrections to the earlier analysis
 
@@ -359,6 +466,16 @@ The 2026-11-20 refresh corrected these points of the 0.1 research:
 | `KIMI_MODEL_THINKING_EFFORT` sets Kimi's effort | Only for a model defined by `KIMI_MODEL_NAME` | Effort is offered only to such profiles; others use `config.toml` or `kimi-acp` |
 | Effort tops out at `max` with `high` below it | Codex, Claude Code, Antigravity, Kimi and pi all have `xhigh` between them | Hufu's scale gains `xhigh` |
 | Claude Code denies approval calls in print mode | The default mode is documented two ways; `--permission-prompts none` is explicit | Hufu passes `--permission-prompts none` for read-only and workspace-write |
+
+The 2026-12-07 refresh corrected these points:
+
+| Earlier statement | What the sources say now | Consequence |
+|---|---|---|
+| Cursor's CLI is `cursor-agent`, and an `agent` that prints a Grok version is another product | Cursor became Grok Build on 2026-11-30; an update can make `cursor-agent` itself Grok Build 2.x | New `grok-cli` adapter and `grok`, `grok-acp` presets; `cursor-cli` names the unified CLI and the way back; `grok` is a setup host |
+| Claude Code's `best` means Fable where the account has it; `fable` is Fable 5.1 | `best` is the same as `opus`; `fable` is Fable 5.2 (default effort `medium`) | Hufu's copy of the model page updated |
+| `codex exec` never asks, whatever the configuration | Since 0.174 it honours the configured approval policy and reviewer, and a reviewer can approve escalations | The lower tiers pin `approval_policy="never"`; profiles may not set approval or sandbox keys with `-c` |
+| An ACP agent's thought level and model are the options that matter | The `speed` category is stable (2026-11-26) | `hufu models` names a speed option when an agent offers one |
+| An ACP agent that needs a login has one non-interactive method | Grok offers `xai.api_key` and `cached_token` | Hufu tries the non-interactive methods in order |
 
 ## 5. Implications for Hufu
 
@@ -401,10 +518,21 @@ shows what the agent itself lists; record the version here when an item is close
       the client and honoured. Until then Hufu offers these profiles `full-access` only, unless the
       profile is marked `permission_requests: verified`.
 - [ ] `dsh`: confirm publisher, headless mode and ACP server.
+- [ ] Grok Build: the fields of `--output-format json` beyond `text`, `sessionId` and
+      `stopReason` (usage, errors), the events of `streaming-json`, exit codes, the format of
+      `grok models`, and what a `dontAsk` denial looks like; whether `--sandbox` is accepted on
+      Windows; whether `cursor-agent acp` still works on the unified CLI.
+- [ ] `grok agent stdio`: confirm that permission requests are sent to the client and that it
+      offers `model` and `thought_level` options.
 
 Closed in the 1.0 refresh: `codex exec` options and effort values, `codex debug models`, `agy
 --mode`, `agy models`, Kimi print-mode session ids and exit codes, Cursor's lack of an effort
 control.
+
+Answered by the changelogs in the 1.1 refresh: what `codex exec` does with a configured approval
+policy (honoured since 0.174, so Hufu pins it), Antigravity's exit code for an unknown
+`--conversation` id (non-zero since 1.5.20), and that `agy acp` forwards subagent permission
+requests to the client (1.5.16; whether the main agent's requests reach it still needs a live run).
 
 ## Sources
 
@@ -417,4 +545,7 @@ control.
 - Claude Code: <https://code.claude.com/docs/en/cli-reference>, <https://code.claude.com/docs/en/headless>, <https://code.claude.com/docs/en/model-config>, <https://code.claude.com/docs/en/changelog>
 - pi: <https://docs.pi.dev/latest/cli>, <https://docs.pi.dev/latest/providers>, <https://docs.pi.dev/latest/json>, <https://docs.pi.dev/latest/quickstart>, <https://pi.dev/changelog>
 - ZCode: <https://zcode.z.ai>
+- Grok Build: <https://docs.grok.com/build/overview.md>, <https://docs.grok.com/build/whats-new.md>, <https://docs.grok.com/build/cli/headless-scripting.md>, <https://docs.grok.com/build/cli/reference>, <https://docs.grok.com/build/modes-and-commands>, <https://docs.grok.com/build/features/permissions.md>, <https://docs.grok.com/build/features/sandbox.md>, <https://docs.grok.com/build/settings/reference.md>, <https://docs.grok.com/build/features/mcp-servers.md>, <https://docs.grok.com/build/enterprise.md>, <https://docs.grok.com/build/agents-window/models/grok-4-7.md>, <https://docs.grok.com/build/agents-window/models-and-pricing.md>
+- Cursor becomes Grok Build: <https://forum.cursor.com/t/cursor-is-now-grok-build/179623>; user report of the unified binary: <https://github.com/mateusz-klatt/iris/issues/512> ⚠️
+- Antigravity CLI changelog: <https://raw.githubusercontent.com/google-antigravity/antigravity-cli/main/CHANGELOG.md>
 - Zed external agents: <https://zed.dev/docs/ai/external-agents>

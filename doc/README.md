@@ -17,7 +17,7 @@ All project documents live in this directory. Code lives in [`src/`](../src/READ
 ```text
 doc/
 ├── README.md                     this index
-├── roadmap.md                    milestones M0 to M5 and what comes next
+├── roadmap.md                    milestones M0 to M5, releases 1.0 and 1.1, what comes next
 ├── guide/
 │   ├── agent-install.md          the steps an agent follows to install and configure Hufu
 │   └── user-guide.md             every command, configuration reference, MCP tools, recipes
@@ -53,8 +53,8 @@ doc/
 - [Requirements](requirements/requirements.md)
 
 ### Research
-- [Agent landscape](research/agent-landscape.md): what Codex, Cursor, Antigravity, Kimi Code, pi and
-  others offer for non-interactive use, with the evidence level of each claim
+- [Agent landscape](research/agent-landscape.md): what Codex, Claude Code, Grok Build, Cursor, Antigravity, Kimi Code,
+  pi and others offer for non-interactive use, with the evidence level of each claim
 - [Prior art, positioning and naming](research/prior-art.md)
 - [Computer use: reference study of LCU](research/computer-use.md)
 
@@ -71,7 +71,7 @@ doc/
 ### Deployment
 - [Deployment and operations](deployment/deployment.md)
 - [Cloud development environment](deployment/cloud-environment.md)
-- [Release notes](releases/): [1.0.0](releases/v1.0.0.md)
+- [Release notes](releases/): [1.1.0](releases/v1.1.0.md), [1.0.0](releases/v1.0.0.md)
 
 ## Conventions
 

@@ -79,6 +79,7 @@ impl Env {
                 "codex": {"adapter": "codex-cli", "command": fake("codex")},
                 "agy": {"adapter": "agy-cli", "command": fake("agy")},
                 "cursor": {"adapter": "cursor-cli", "command": fake("cursor")},
+                "grok": {"adapter": "grok-cli", "command": fake("grok")},
                 "claude": {"adapter": "claude-cli", "command": fake("claude")},
                 "kimi": {"adapter": "kimi-cli", "command": fake("kimi"), "allow_full_access": true},
                 "pi": {"adapter": "pi", "command": fake("pi"), "allow_full_access": true},
@@ -130,11 +131,13 @@ impl Env {
             "CLAUDE_CONFIG_DIR",
             "CODEX_HOME",
             "CURSOR_CONFIG_DIR",
+            "GROK_HOME",
             "KIMI_CODE_HOME",
             "HUFU_AGY_CONFIG_DIR",
             "PI_CODING_AGENT_DIR",
             "CODEX_API_KEY",
             "CURSOR_API_KEY",
+            "XAI_API_KEY",
         ] {
             self.unset.push(var.to_string());
         }

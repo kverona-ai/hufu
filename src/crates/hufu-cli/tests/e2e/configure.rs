@@ -25,7 +25,9 @@ fn a_fresh_machine_works_with_presets_and_init_writes_a_first_file() {
     let (_, agents) = env.json(&["agents"]);
     let names: Vec<String> =
         agents["agents"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap().to_string()).collect();
-    for preset in ["codex", "agy", "cursor", "claude", "kimi", "pi", "kimi-acp", "cursor-acp", "agy-acp"] {
+    for preset in
+        ["codex", "agy", "grok", "cursor", "claude", "kimi", "pi", "kimi-acp", "cursor-acp", "agy-acp", "grok-acp"]
+    {
         assert!(names.contains(&preset.to_string()), "preset `{preset}` is missing: {names:?}");
     }
     let (_, paths) = env.json(&["config", "path"]);
@@ -402,6 +404,7 @@ fn hufu_registers_itself_with_other_agents() {
     for (var, name) in [
         ("CURSOR_CONFIG_DIR", "cursor"),
         ("CODEX_HOME", "codex"),
+        ("GROK_HOME", "grok"),
         ("KIMI_CODE_HOME", "kimi"),
         ("HUFU_AGY_CONFIG_DIR", "agy"),
     ] {
@@ -419,7 +422,7 @@ fn hufu_registers_itself_with_other_agents() {
     std::fs::write(dir("codex").join("config.toml"), "model = \"gpt-x\"\n\n[mcp_servers.other]\ncommand = \"other\"\n")
         .unwrap();
 
-    let hosts = ["--agent", "cursor", "--agent", "codex", "--agent", "kimi", "--agent", "agy"];
+    let hosts = ["--agent", "cursor", "--agent", "codex", "--agent", "kimi", "--agent", "agy", "--agent", "grok"];
     let with = |extra: &[&'static str]| -> Vec<&'static str> {
         ["setup"].iter().chain(hosts.iter()).chain(extra.iter()).copied().collect()
     };
@@ -439,7 +442,7 @@ fn hufu_registers_itself_with_other_agents() {
         .iter()
         .map(|a| (a["host"].as_str().unwrap().to_string(), a["action"].as_str().unwrap().to_string()))
         .collect();
-    assert_eq!(actions.len(), 4);
+    assert_eq!(actions.len(), 5);
     assert!(actions.iter().all(|(_, action)| action == "registered"), "{actions:?}");
 
     let cursor: Value =
@@ -457,6 +460,8 @@ fn hufu_registers_itself_with_other_agents() {
         "{codex}"
     );
     assert!(dir("kimi").join("mcp.json").exists() && dir("agy").join("mcp_config.json").exists());
+    let grok = std::fs::read_to_string(dir("grok").join("config.toml")).unwrap();
+    assert!(grok.contains("[mcp_servers.hufu]") && grok.contains("args = [\"mcp\"]"), "{grok}");
 
     // The registered command really is an MCP server.
     let command = cursor["mcpServers"]["hufu"]["command"].as_str().unwrap();
@@ -635,6 +640,10 @@ fn models_are_asked_from_each_agent() {
     assert_eq!(cursor["models"][0]["id"], "auto");
     assert_eq!(cursor["models"][0]["default"], true);
     assert_eq!(cursor["models"][1]["id"], "fake-composer");
+    let (_, grok) = env.json(&["models", "grok"]);
+    assert_eq!(grok["source"], "agent");
+    assert_eq!(grok["models"][0]["id"], "grok-4.7");
+    assert!(strings(&grok["efforts"]).contains(&"xhigh".to_string()), "{grok}");
     let (_, pi) = env.json(&["models", "deep"]);
     assert_eq!(pi["models"].as_array().unwrap().len(), 1, "{pi}");
     assert_eq!(pi["models"][0]["id"], "fake-deep");
@@ -658,4 +667,32 @@ fn models_are_asked_from_each_agent() {
     let ext = env.hufu(&["models", "ext"]);
     assert_ne!(ext.code, 0);
     assert!(ext.stderr.contains("no way to list models"), "{}", ext.stderr);
+}
+
+#[test]
+fn a_cursor_agent_that_became_grok_build_is_named_as_such() {
+    let mut env = Env::new("cursor-became-grok");
+    // Since 2026-11-30 an update can point `cursor-agent` at Grok Build's unified CLI.
+    env.set("HUFU_FAKE_VERSION", "grok 2.0.5 (d7d7ffad0170, public 1.0.96) [unified]");
+    let (_, shown) = env.json(&["profile", "show", "cursor"]);
+    let probe = &shown["agent"]["probe"];
+    assert_eq!(probe["installed"], false, "{shown}");
+    assert!(probe["detail"].as_str().unwrap().contains("Grok Build"), "{probe}");
+    assert!(probe["hint"].as_str().unwrap().contains("`grok` profile"), "{probe}");
+    let (_, models) = env.json(&["models", "cursor"]);
+    assert!(models.to_string().contains("cursor-agent update --channel cursor"), "{models}");
+    // The same program is fine as Grok Build.
+    let (_, grok) = env.json(&["profile", "show", "grok"]);
+    assert_eq!(grok["agent"]["probe"]["installed"], true, "{grok}");
+    assert!(grok["agent"]["probe"]["hint"].is_null(), "{grok}");
+    let (code, r) = env.run(&["-a", "grok", "--permission", "read-only", "[[fake:args]]"]);
+    assert_eq!(code, 0, "{r}");
+    let args: Vec<String> = serde_json::from_str(r["final_message"].as_str().unwrap()).unwrap();
+    let pair = |k: &str, v: &str| args.windows(2).any(|w| w[0] == k && w[1] == v);
+    assert!(
+        pair("--permission-mode", "dontAsk") && pair("--allow", "Read") && pair("--output-format", "json"),
+        "{args:?}"
+    );
+    let session = args.windows(2).find(|w| w[0] == "--session-id").map(|w| w[1].clone()).unwrap();
+    assert_eq!(r["session"]["id"], session.as_str(), "{r}");
 }

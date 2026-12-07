@@ -46,6 +46,11 @@ fn cursor_cli() {
 }
 
 #[test]
+fn grok_cli() {
+    check("grok", plain);
+}
+
+#[test]
 fn claude_cli() {
     check("claude", plain);
 }

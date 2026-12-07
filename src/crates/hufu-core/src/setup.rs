@@ -13,7 +13,7 @@ use crate::error::{HufuError, IoContext, Result};
 use crate::store;
 
 /// Agents Hufu can register its MCP server with.
-pub const HOSTS: &[&str] = &["claude", "codex", "cursor", "kimi", "agy"];
+pub const HOSTS: &[&str] = &["claude", "codex", "grok", "cursor", "kimi", "agy"];
 
 #[derive(Clone, Debug, Serialize)]
 pub struct SetupAction {
@@ -51,6 +51,7 @@ fn host_dir(host: &str) -> Option<PathBuf> {
     match host {
         "claude" => env_dir("CLAUDE_CONFIG_DIR", &[".claude"]),
         "codex" => env_dir("CODEX_HOME", &[".codex"]),
+        "grok" => env_dir("GROK_HOME", &[".grok"]),
         "cursor" => env_dir("CURSOR_CONFIG_DIR", &[".cursor"]),
         "kimi" => env_dir("KIMI_CODE_HOME", &[".kimi-code"]),
         "agy" => env_dir("HUFU_AGY_CONFIG_DIR", &[".gemini", "config"]),
@@ -62,6 +63,7 @@ fn host_binary(host: &str) -> &'static str {
     match host {
         "claude" => "claude",
         "codex" => "codex",
+        "grok" => "grok",
         // Cursor's own name for its CLI; `agent` may belong to another CLI (the Grok CLI installs one).
         "cursor" => "cursor-agent",
         "kimi" => "kimi",
@@ -186,9 +188,11 @@ fn toml_string(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// Adds or removes a managed block in Codex's `config.toml`.
-fn codex_toml(path: &Path, opts: &SetupOptions) -> SetupAction {
-    let host = "codex".to_string();
+/// Adds or removes a managed block in a `config.toml` that lists MCP servers as
+/// `[mcp_servers.<name>]` tables: Codex's, and Grok Build's (user or project).
+fn mcp_toml(host: &str, path: &Path, opts: &SetupOptions) -> SetupAction {
+    let host = host.to_string();
+    let agent = if host == "grok" { "Grok Build" } else { "Codex" };
     let shown = Some(path.display().to_string());
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let block = format!(
@@ -235,7 +239,7 @@ fn codex_toml(path: &Path, opts: &SetupOptions) -> SetupAction {
             host,
             action: if opts.remove { "removed" } else { "registered" },
             path: shown,
-            detail: "new Codex sessions will see the `hufu` tools".into(),
+            detail: format!("new {agent} sessions will see the `hufu` tools"),
         },
         Err(e) => SetupAction { host, action: "failed", path: shown, detail: e.message },
     }
@@ -369,14 +373,18 @@ pub fn setup(hosts: &[String], opts: &SetupOptions) -> Vec<SetupAction> {
     for host in hosts {
         match host.as_str() {
             "claude" => out.extend(claude(opts)),
-            "codex" => match host_dir("codex") {
-                Some(dir) => out.push(codex_toml(&dir.join("config.toml"), opts)),
-                None => out.push(SetupAction {
-                    host: host.clone(),
-                    action: "failed",
-                    path: None,
-                    detail: "cannot find the home directory".into(),
-                }),
+            "codex" | "grok" => match (&opts.project, host.as_str()) {
+                // Grok Build reads `[mcp_servers]` from a project's `.grok/config.toml` too.
+                (Some(project), "grok") => out.push(mcp_toml(host, &project.join(".grok").join("config.toml"), opts)),
+                _ => match host_dir(host) {
+                    Some(dir) => out.push(mcp_toml(host, &dir.join("config.toml"), opts)),
+                    None => out.push(SetupAction {
+                        host: host.clone(),
+                        action: "failed",
+                        path: None,
+                        detail: "cannot find the home directory".into(),
+                    }),
+                },
             },
             "cursor" | "kimi" | "agy" => {
                 let file = if host == "agy" { "mcp_config.json" } else { "mcp.json" };
@@ -431,10 +439,10 @@ pub struct InitReport {
 }
 
 /// The preset profiles `hufu init` looks for, in the order it prefers them.
-pub const PRESET_ORDER: &[&str] = &["codex", "claude", "agy", "cursor", "kimi", "pi"];
+pub const PRESET_ORDER: &[&str] = &["codex", "claude", "agy", "grok", "cursor", "kimi", "pi"];
 
 /// The agents Hufu can dispatch to, each with the program it puts on `PATH`.
-pub const SUPPORTED_AGENTS: &str = "Codex (`codex`), Claude Code (`claude`), Antigravity (`agy`), Cursor (`cursor-agent`), Kimi Code (`kimi`) or pi (`pi`)";
+pub const SUPPORTED_AGENTS: &str = "Codex (`codex`), Claude Code (`claude`), Antigravity (`agy`), Grok Build (`grok`), Cursor (`cursor-agent`), Kimi Code (`kimi`) or pi (`pi`)";
 
 /// What to run once an agent has been installed. `rewrite` is set when a configuration file
 /// exists and names no agent: `hufu init` keeps an existing file, so only `--force` refreshes it.
@@ -614,17 +622,25 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
         std::fs::write(&path, "model = \"x\"\n").unwrap();
-        assert_eq!(codex_toml(&path, &opts(false)).action, "registered");
-        assert_eq!(codex_toml(&path, &opts(false)).action, "unchanged");
+        assert_eq!(mcp_toml("codex", &path, &opts(false)).action, "registered");
+        assert_eq!(mcp_toml("codex", &path, &opts(false)).action, "unchanged");
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(
             text.starts_with("model = \"x\"\n")
                 && text.contains("[mcp_servers.hufu]\ncommand = \"/opt/hufu/bin/hufu\"\nargs = [\"mcp\"]")
         );
-        assert_eq!(codex_toml(&path, &opts(true)).action, "removed");
+        assert_eq!(mcp_toml("codex", &path, &opts(true)).action, "removed");
         assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "model = \"x\"");
         std::fs::write(&path, "[mcp_servers.hufu]\ncommand = \"mine\"\n").unwrap();
-        assert_eq!(codex_toml(&path, &opts(false)).action, "skipped");
+        assert_eq!(mcp_toml("codex", &path, &opts(false)).action, "skipped");
+        // Grok Build's config.toml uses the same `[mcp_servers.<name>]` tables.
+        let grok = dir.join("grok-config.toml");
+        std::fs::write(&grok, "[cli]\nauto_update = false\n").unwrap();
+        let done = mcp_toml("grok", &grok, &opts(false));
+        assert_eq!((done.host.as_str(), done.action), ("grok", "registered"));
+        assert!(done.detail.contains("Grok Build"));
+        let text = std::fs::read_to_string(&grok).unwrap();
+        assert!(text.starts_with("[cli]\nauto_update = false\n") && text.contains("[mcp_servers.hufu]"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Describes Hufu 1.0 as implemented. Per-agent details follow each vendor's documentation as read on 2026-11-20, checked against the installed Codex, Claude Code and Antigravity CLIs on one machine (help and model lists only); no job has been run against real accounts by this project |
-| **Last updated** | 2026-11-20 (`xhigh`; `models()` and `hufu models`; `cursor-agent`; `agy acp` and `--mode accept-edits`; Claude Code `--permission-prompts none`; Kimi print-mode resume) |
+| **Status** | Describes Hufu 1.1 as implemented. Per-agent details follow each vendor's documentation as read on 2026-12-07 (the CLI checks date from 2026-11-20), checked against the installed Codex, Claude Code and Antigravity CLIs on one machine (help and model lists only); no job has been run against real accounts by this project |
+| **Last updated** | 2026-12-07 (Grok Build adapter `grok-cli` and preset `grok-acp`; Cursor's move to Grok Build detected; Codex lower tiers pin `approval_policy="never"`; Claude Code Fable 5.2; ACP `speed` option and auth methods tried in order) |
 | **Related** | [Agent landscape](../research/agent-landscape.md), [Technical design](technical-design.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md), [ADR-0005](../adr/0005-explicit-permission-and-effort-mapping.md), [ADR-0009](../adr/0009-synchronous-core-and-own-protocol-clients.md) |
 
 An adapter is the only code that knows how one kind of agent is driven. This document defines what
@@ -181,8 +181,9 @@ fake agent `hufu __fake-agent external` is a complete example.
 
 | Agent (adapter) | `read-only` | `workspace-write` | `full-access` |
 |---|---|---|---|
-| **Codex** (`codex-cli`) ◐ | `--sandbox read-only` | `--sandbox workspace-write` | `--dangerously-bypass-approvals-and-sandbox` |
+| **Codex** (`codex-cli`) ◐ | `--sandbox read-only -c approval_policy="never"` | `--sandbox workspace-write -c approval_policy="never"` | `--dangerously-bypass-approvals-and-sandbox` |
 | **Antigravity** (`agy-cli`) ✅ | `--mode plan --sandbox` | `--mode accept-edits --sandbox`: workspace edits are applied, commands need an allow rule in agy's own settings or are soft-denied | `--dangerously-skip-permissions` |
+| **Grok Build** (`grok-cli`) ✅ | `--permission-mode dontAsk --allow Read --allow Grep`, plus `--sandbox read-only` on macOS and Linux | `--permission-mode dontAsk --allow Read --allow Grep --allow Edit --sandbox workspace`; not offered on Windows, where Grok has no sandbox | `--always-approve`, plus `--sandbox off` on macOS and Linux |
 | **Cursor** (`cursor-cli`) ✅ | `--mode plan` | Print mode without `--force`: workspace edits applied, other actions rejected. Refused when `cli-config.json` sets `approvalMode: unrestricted` | `--force` |
 | **Claude Code** (`claude-cli`) ✅ | `--permission-mode plan --permission-prompts none` | `--permission-mode acceptEdits --permission-prompts none`: file edits allowed, other tools need Claude Code's own allow rules | `--dangerously-skip-permissions` |
 | **Kimi Code** (`kimi-cli`) ✅ | Not available | Not available | Print mode, which approves every tool call that `[[permission.rules]]` do not deny |
@@ -203,8 +204,10 @@ Notes:
   `permission_requests: verified`, after someone has checked that agent. Every permission request
   is answered with a once-only option, never "always", and an `execute` request whose command text
   is not given is rejected at `workspace-write`.
-- **The middle tier of Cursor, Antigravity and Claude Code is the agent's own boundary**, not
-  Hufu's. Rejections inside it surface as denied actions.
+- **The middle tier of Cursor, Antigravity, Claude Code and Grok Build is the agent's own
+  boundary**, not Hufu's. Rejections inside it surface as denied actions, except Grok's: `dontAsk`
+  denies silently and its JSON result does not list denials, so a `grok` job's denials are not
+  reported. Grok's shell tool is not allowed below `full-access`.
 
 ### 3.2 Denied actions
 
@@ -215,6 +218,7 @@ Notes:
 | Antigravity ✅ | Step events whose tool error is a permission denial; the process still exits `0`, so this check is mandatory |
 | Claude Code ◐ | `permission_denials` in the result event |
 | ACP | Hufu's own `reject` answers |
+| Grok Build | Not reported: `dontAsk` denies without a word, and the JSON result has no list of denials |
 | Kimi print mode, pi | Not applicable: nothing is ever denied |
 
 Denied actions are listed in the result. With `strict_permissions: true` any of them fails the job
@@ -226,25 +230,26 @@ Hufu's scale is `off`, `low`, `medium`, `high`, `xhigh`, `max`, plus `default`, 
 nothing and let the agent decide". `xhigh` joined the scale in 1.0, when Codex, Claude Code,
 Antigravity, Kimi Code and pi had all added it between `high` and `max`.
 
-| Hufu | Codex ✅ `-c model_reasoning_effort=` | Antigravity ✅ `--effort` | Claude Code ✅ `--effort` | Kimi ✅ `KIMI_MODEL_THINKING_EFFORT` | pi ✅ `--thinking` | Cursor | ACP |
-|---|---|---|---|---|---|---|---|
-| `off` | n/a | n/a | n/a | n/a | `off` | n/a | The session's `thought_level` option, if advertised, matched by value |
-| `low` | `low` | `low` | `low` | `low` | `low` | n/a | 〃 |
-| `medium` | `medium` | `medium` | `medium` | `medium` | `medium` | n/a | 〃 |
-| `high` | `high` | `high` | `high` | `high` | `high` | n/a | 〃 |
-| `xhigh` | `xhigh` | `xhigh` | `xhigh` | `xhigh` | `xhigh` | n/a | 〃 (also `extra-high`, `extra_high`) |
-| `max` | `max` | `max` | `max` | `max` | `max` | n/a | 〃 (also `maximum`) |
-| `default` | (omit) | (omit) | (omit) | (unset) | (omit) | (omit) | (leave unset) |
+| Hufu | Codex ✅ `-c model_reasoning_effort=` | Antigravity ✅ `--effort` | Claude Code ✅ `--effort` | Grok Build ✅ `--effort` | Kimi ✅ `KIMI_MODEL_THINKING_EFFORT` | pi ✅ `--thinking` | Cursor | ACP |
+|---|---|---|---|---|---|---|---|---|
+| `off` | n/a | n/a | n/a | `none` | n/a | `off` | n/a | The session's `thought_level` option, if advertised, matched by value |
+| `low` | `low` | `low` | `low` | `low` | `low` | `low` | n/a | 〃 |
+| `medium` | `medium` | `medium` | `medium` | `medium` | `medium` | `medium` | n/a | 〃 |
+| `high` | `high` | `high` | `high` | `high` | `high` | `high` | n/a | 〃 |
+| `xhigh` | `xhigh` | `xhigh` | `xhigh` | `xhigh` | `xhigh` | `xhigh` | n/a | 〃 (also `extra-high`, `extra_high`) |
+| `max` | `max` | `max` | `max` | `max` | `max` | `max` | n/a | 〃 (also `maximum`) |
+| `default` | (omit) | (omit) | (omit) | (omit) | (unset) | (omit) | (omit) | (leave unset) |
 
 - **n/a means an error**, not a silent skip. A task asking Codex for `off` fails validation.
 - A profile may set `effort_fallback: nearest` to accept the closest supported level instead (a tie
   goes to the lower level). The substitution is then recorded as a warning in the result.
 - **The agent's levels differ per model.** The table says what Hufu passes; whether the model
-  accepts it is the agent's business. Codex refuses a level its model lacks; Claude Code, pi and
-  Antigravity fall back to a level the model has. `hufu models <profile>` shows each model's
+  accepts it is the agent's business. Codex and Grok Build accept only the levels a model
+  advertises (Grok 4.7: `low` to `xhigh`); Claude Code, pi and Antigravity fall back to a level the
+  model has. `hufu models <profile>` shows each model's
   levels where the agent lists them.
 - Native levels beyond Hufu's scale (Codex `ultra`, which hands the work to subagents; Claude
-  Code `ultracode`; pi `minimal`) are reached with `effort: native:<value>`, passed through verbatim
+  Code `ultracode`; pi and Grok Build `minimal`) are reached with `effort: native:<value>`, passed through verbatim
   and validated only by the agent.
 - Kimi's variable applies only to a model the profile defines with `KIMI_MODEL_NAME`. Other Kimi
   print-mode profiles have no per-run effort: the level comes from `[thinking] effort` in Kimi's
@@ -273,12 +278,22 @@ codex exec --cd <cwd> --sandbox <tier> [-m <model>] [-c model_reasoning_effort="
   only when the workspace is not a repository and says so in a note.
 - Resume: `codex exec resume <SESSION_ID>`. Structured output: `--output-schema`.
 - An attached MCP server is passed as `-c mcp_servers.<name>.command=...` overrides.
+- **Approvals are pinned.** Since Codex 0.174, `codex exec` honours the approval policy and the
+  approval reviewer of the user's `config.toml`, and an `auto_review` reviewer can approve a step
+  outside the sandbox. `read-only` and `workspace-write` therefore pass
+  `-c approval_policy="never"`, the value Codex's configuration reference gives for
+  non-interactive runs, and a profile's `args` may not set `approval_policy`,
+  `approvals_reviewer`, `sandbox_mode`, `sandbox_workspace_write.*` or `default_permissions`
+  with `-c`.
+- Resume keeps the tier: since 0.172 `codex exec resume` restores the session's saved sandbox
+  unless one is given, and the adapter always gives one, before the word `resume`.
 - Since Codex 0.169, `codex exec` keeps project configuration and project MCP servers off in a
   directory it does not trust. Trust it once with `codex exec --trust`, or add `--trust` to the
   profile's `args`.
 - Models: `hufu models` runs `codex debug models` and lists the catalog's visible models with their
   effort levels and default level. `gpt-6.2-sol` is Codex's default; `gpt-6.2-astra` is meant for
-  demanding work.
+  demanding work. GPT-5.6 Sol and Terra left the picker on 2026-12-02; from 2026-12-23 their
+  threads continue on GPT-6.2 Sol and GPT-6.1 Terra.
 - `--approve-for-me` and `--not-so-yolo` change approvals and are refused in a profile's `args`.
 - Account: `home` becomes `CODEX_HOME`. Auth: saved login, or `CODEX_API_KEY` if the profile passes
   it through.
@@ -318,9 +333,52 @@ agy acp                                                      # preset `agy-acp`
 - Open question on terms of use for subscription accounts: see the
   [agent landscape](../research/agent-landscape.md#34-antigravity-cli-agy).
 
-### 5.3 Cursor
+### 5.3 Grok Build (and Cursor)
 
-Evidence: ✅ vendor documentation.
+Evidence: ✅ vendor documentation (docs.grok.com, 2026-12-07); ⚠️ for the JSON result, whose fields
+come from a community guide.
+
+```text
+grok -p <prompt> --output-format json --no-auto-update --cwd <cwd> \
+  (--permission-mode dontAsk --allow Read --allow Grep [--allow Edit] [--sandbox read-only|workspace] \
+   | --always-approve [--sandbox off]) \
+  [--model <id>] [--effort <level>] (--session-id <new uuid> | --resume <id>)
+grok agent stdio                                             # preset `grok-acp`
+```
+
+- **Cursor became Grok Build on 2026-11-30.** Grok Build's unified CLI (version 2) keeps Grok's
+  terminal interface and runs Cursor's agent harness, and an update points `grok`,
+  `cursor-agent` and `agent` at the same program (`grok --version` prints, for example,
+  `grok 2.0.5 (…) [unified]`). The `cursor-cli` adapter notices this and reports Cursor's CLI as
+  not installed, with a hint to use the `grok` profile or `cursor-agent update --channel cursor`.
+- **Tiers never rely on Grok's default permission mode.** `dontAsk` silently denies every tool
+  call that no allow rule names; the lower tiers allow the read tools, and `workspace-write` adds
+  `Edit`. Shell commands are not allowed below `full-access`. On macOS (Seatbelt) and Linux
+  (Landlock) the lower tiers also run in Grok's own sandbox profile; Windows has no Grok sandbox,
+  so `workspace-write` is refused there. `--always-approve`, `--yolo`,
+  `--dangerously-skip-permissions`, `--permission-mode`, `--sandbox` and `--allow` are refused in a
+  profile's `args`; `--deny` only narrows and is allowed.
+- **Sessions.** Hufu names each new session with `--session-id <uuid>`, so a follow-up can
+  `--resume` it even when the result does not carry `sessionId`.
+- **Output.** `--output-format json` prints one object at the end, read for `text`, `sessionId`,
+  `stopReason`, an optional `usage` and an `error`. No tool events stream while the job runs, and
+  denials are not reported. `streaming-json` exists, but its events are not documented yet.
+- **Effort.** `--effort` takes `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; Hufu's
+  `off` is `none`. Each model accepts only the levels it advertises: Grok 4.7 has `low` to `xhigh`
+  and defaults to `high`.
+- Models: `hufu models` runs `grok models`. The plan decides which third-party models (Claude,
+  GPT, Gemini) are available.
+- MCP servers cannot be attached per run; Grok reads them from its `config.toml` (where
+  `hufu setup --agent grok` registers Hufu) and also from Claude Code's and Cursor's files.
+- `--no-auto-update` keeps a job from updating Grok in the background.
+- Account: `home` becomes `GROK_HOME`. Auth: `XAI_API_KEY` if passed through, or a saved
+  `grok login`.
+- ACP: `grok agent stdio` (preset `grok-acp`), with the auth methods `xai.api_key` and
+  `cached_token`; Hufu tries them in that order when the session needs a login.
+
+#### Cursor's own CLI (`cursor-cli`)
+
+Evidence: ✅ vendor documentation as of 2026-11-20; Cursor's CLI pages now redirect to Grok Build's.
 
 ```text
 cursor-agent -p --output-format stream-json --workspace <cwd> --trust [--mode plan | --force] \
@@ -397,8 +455,11 @@ claude -p --output-format stream-json --verbose \
 - `--permission-prompts none` needs Claude Code 2.1.259 or later; it makes a call that would need
   approval a denial instead of a prompt, whatever mode a print-mode run would otherwise start in.
 - Models: an alias (`best`, `fable`, `opus`, `sonnet`, `haiku`, `opus[1m]`, `sonnet[1m]`,
-  `opusplan`) or a full id. Claude Code cannot list models, so `hufu models` shows Hufu's copy of
-  its model configuration page.
+  `opusplan`) or a full id. `fable` is Fable 5.2 (`claude-fable-5-2`, default effort `medium`) and
+  `best` is now the same as `opus`. Claude Code cannot list models, so `hufu models` shows Hufu's
+  copy of its model configuration page (checked 2026-12-07).
+- Since 2.1.333 `stream-json` carries `keep_alive` lines while background work finishes; the
+  adapter ignores them.
 
 - The prompt is written to stdin. Present so that Claude Code can be an executor, or the advisor of
   a mission, under any caller.
@@ -423,8 +484,10 @@ Flow:
 1. Spawn `command` with pipes; speak newline-delimited JSON-RPC 2.0.
 2. `initialize` with `protocolVersion: 1`. Advertise no file-system or terminal client
    capabilities, so the agent uses its own tools.
-3. `authenticate` only with a non-interactive method named by the profile's `auth_method`. Hufu
-   never performs an interactive login; an agent that needs one fails with `auth_required`.
+3. `authenticate` up front with the method named by the profile's `auth_method`, if any.
+   Otherwise, when opening the session answers "authentication required", try the agent's
+   non-interactive methods in the order it lists them until one is accepted. Hufu never performs
+   an interactive login; an agent that needs one fails with `auth_required`.
 4. `session/new` with the workspace as `cwd` and any MCP servers Hufu attaches, or `session/load`
    / `session/resume` for a follow-up, depending on what the agent advertises.
 5. Read `configOptions`. Set the option of category `model` and the option of category
@@ -441,10 +504,11 @@ Flow:
 
 `hufu models` runs steps 1 to 4 without a prompt and lists the values of the `model` option (or the
 older `models` field of the `session/new` answer) and of the `thought_level` option, then ends the
-agent.
+agent. An option of the `speed` category (stable since 2026-11-26: a fast-mode switch or speed
+selector) is named in the listing's notes; Hufu does not change it.
 
 Agents expected to work through this profile with no adapter code: Gemini CLI, OpenCode, Goose,
-Qwen Code, Cursor, Kimi Code, Antigravity (`agy acp`), pi (through `pi-acp`), Codex (through
+Qwen Code, Grok Build (`grok agent stdio`), Cursor, Kimi Code, Antigravity (`agy acp`), pi (through `pi-acp`), Codex (through
 `codex-acp`), Claude (through `claude-agent-acp`). None of them has been run against this client
 yet.
 
