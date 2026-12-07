@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Describes Hufu 1.1 as implemented. Per-agent details follow each vendor's documentation as read on 2026-12-07 (the CLI checks date from 2026-11-20), checked against the installed Codex, Claude Code and Antigravity CLIs on one machine (help and model lists only); no job has been run against real accounts by this project |
+| **Status** | Describes Hufu 1.1 as implemented. Per-agent details follow each vendor's documentation as read on 2026-12-07 (the CLI checks date from 2026-11-20), checked against the installed Codex, Claude Code and Antigravity CLIs on one machine (help and model lists only). Since 2026-12-07 Hufu runs on the maintainer's Mac with real, logged-in agents; the per-adapter checks are not yet recorded |
 | **Last updated** | 2026-12-07 (Grok Build adapter `grok-cli` and preset `grok-acp`; Cursor's move to Grok Build detected; Codex lower tiers pin `approval_policy="never"`; Claude Code Fable 5.2; ACP `speed` option and auth methods tried in order) |
 | **Related** | [Agent landscape](../research/agent-landscape.md), [Technical design](technical-design.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md), [ADR-0005](../adr/0005-explicit-permission-and-effort-mapping.md), [ADR-0009](../adr/0009-synchronous-core-and-own-protocol-clients.md) |
 

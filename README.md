@@ -23,9 +23,9 @@ task spec, one set of commands and one result format, whichever agents are on ei
 
 Hufu 1.1 drives Codex, Claude Code, Antigravity, Grok Build (which Cursor's CLI became on 30 November
 2026), Cursor, Kimi Code, pi (and through it OpenRouter, DeepSeek, Z.ai and other model APIs) and
-any agent that speaks the Agent Client Protocol. It runs
-on Linux, macOS and Windows as one self-contained program, and every release comes with prebuilt
-binaries for six platforms.
+any agent that speaks the Agent Client Protocol. It runs on Linux, macOS and Windows as one
+self-contained program, every release comes with prebuilt binaries for six platforms, and it is in
+use on the maintainer's own Mac, dispatching to real, logged-in agents.
 
 ## Why
 
@@ -253,10 +253,10 @@ configuration.
 `hufu agents` shows what your own profiles can do, `hufu agents --probe` checks installation and
 login, and `hufu models <profile>` shows the models and effort levels the agent itself offers.
 
-The adapters follow each agent's documentation and changelog as of 7 December 2026, and the
-listing formats were checked against the installed Codex, Claude Code and Antigravity CLIs. What
-each agent supports, and how sure we are of it, is recorded in the
-[agent landscape](doc/research/agent-landscape.md).
+The adapters follow each agent's documentation and changelog as of 7 December 2026, the listing
+formats were checked against the installed Codex, Claude Code and Antigravity CLIs, and Hufu runs on
+the maintainer's own Mac with the agents logged in there. What each agent supports, and how sure we
+are of it, is recorded in the [agent landscape](doc/research/agent-landscape.md).
 
 **Cursor became Grok Build.** Since 30 November 2026 an automatic update can point `cursor-agent`
 and `agent` at Grok Build's unified CLI (`grok --version` starts with `2.`). Hufu notices: the
