@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | M0 to M5 are implemented, the adapters follow each agent's documentation as of 2026-12-07, and Hufu 1.1.1 is the current stable release (1.0.0 was the first). Every adapter has been verified by the maintainer against the real, logged-in agents on their own Mac |
+| **Status** | M0 to M5 are implemented, the adapters follow each agent's documentation as of 2026-12-07, and Hufu 1.1.2 is the current stable release (1.0.0 was the first). Every adapter has been verified by the maintainer against the real, logged-in agents on their own Mac |
 | **Last updated** | 2026-12-07 (1.1: Grok Build adapter after Cursor's merge into it, Codex approvals pinned, Fable 5.2, ACP speed option; every adapter verified against the real agents) |
 | **Related** | [Requirements](requirements/requirements.md), [Architecture](architecture/architecture.md), [User guide](guide/user-guide.md) |
 
@@ -107,7 +107,7 @@ executors (2026-12-07).
 |---|---|
 | Concurrency limits, global and per profile, enforced with and without the daemon | FR-32 |
 | Optional daemon: ordered queue, restart of lost jobs, pruning | FR-46 |
-| MCP server with 22 tools (23 since 1.0, with `hufu_models`; 24 with `hufu_prune`), including configuration tools | FR-45, FR-58, FR-59 |
+| MCP server with 22 tools (23 since 1.0, with `hufu_models`; 24 since 1.1.2, with `hufu_prune`), including configuration tools | FR-45, FR-58, FR-59 |
 | Retry policies | FR-10 |
 | Several accounts per agent, pools with failover, round-robin and least-busy | FR-60 to FR-62 |
 | One-command setup: `hufu up`, `hufu init`, `hufu setup` for five hosts (six since 1.1, with Grok Build); install scripts; an [install guide written for agents](guide/agent-install.md), found through `AGENTS.md` and `llms.txt` | FR-63, FR-64, FR-66 |
@@ -177,9 +177,9 @@ install scripts and `hufu update` now serve it.
 | ACP: `hufu models` names a `speed` option; an agent that needs a login is tried with each non-interactive method in turn | |
 | 1.1.1: an `agy` turn that Antigravity ends at a denied action is resumed in the same conversation, and the denial is listed | Antigravity 1.5.25 ends a headless turn at the first action that needs approval, with an empty answer and exit code `0` |
 
-## After 1.1: disk cleanup
+## 1.1.2. Disk cleanup
 
-**State: implemented.**
+**State: released.**
 
 | Delivered | Notes |
 |---|---|
