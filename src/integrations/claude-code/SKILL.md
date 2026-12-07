@@ -67,6 +67,9 @@ Follow it with `hufu_mission_status` and read the report when it ends.
 `hufu_config_set` change the configuration; every change is validated before it is written.
 Several accounts of one agent are separate profiles with their own `home` directory; put them in a
 pool to get failover between accounts.
+`hufu_prune` frees disk space that finished work left: worktrees nobody has used for a while and
+old job records. Branches stay. Call it with `dry_run` first and tell the user what would go and
+how much space it frees; old worktrees are also removed on their own after 30 days.
 A model and effort the user wants every time belong in a profile (`hufu_profile_set` with `model`,
 `effort` and a `description` that says what the profile is for); `defaults.effort` sets the effort
 for everything that names none.

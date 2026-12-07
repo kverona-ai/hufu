@@ -128,3 +128,4 @@ missions:
 retention:
   max_age: 30d
   max_jobs: 2000
+  worktree_max_age: 30d   # `off` keeps worktrees of finished work; branches are always kept

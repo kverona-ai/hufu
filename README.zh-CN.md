@@ -159,6 +159,7 @@ flowchart LR
 | 📜 **统一的任务规格** | 同一份 YAML 可以驱动 Codex、Antigravity、Grok Build、Cursor、Kimi Code、Claude Code、pi 和任何 ACP Agent |
 | 👥 **多个执行者，多个账号** | 可以配置任意多个 profile，包括同一个 Agent 的多个账号。账号池可以故障切换或轮流使用。见[任务派给谁](#任务派给谁) |
 | 💾 **作业不随会话消失** | 状态、日志和结果都在磁盘上。会话丢了，工作还在 |
+| 🧹 **自己收拾磁盘** | 30 天没人用过的 worktree 会被自动删除，分支保留。也可以随时手动清理，或者让你的 Agent 来清理。见[保持磁盘整洁](#保持磁盘整洁) |
 | 🔒 **显式的权限** | 三个档位：`read-only`、`workspace-write`、`full-access`，按 Agent 逐一翻译。Agent 做不到的档位直接拒绝，绝不悄悄放宽；只读作业如果改了文件，直接判失败 |
 | 🎚️ **按任务指定模型和思考强度** | 模型和思考强度可以按任务、按 profile 指定，也可以设全局默认。思考强度用一套从 `low` 到 `xhigh`、`max` 的刻度映射到各 Agent 自己的控制方式；映射不了就报错，而不是悄悄忽略。可用的模型由虎符直接问各 Agent。见[怎样设置](#指定模型和思考强度) |
 | ✅ **合符检查** | 退出码为 `0` 不等于成功。工作是否被接受由验收条件决定 |
@@ -261,9 +262,9 @@ Agent 不做这个操作把任务完成，所以作业照样以 Agent 的答复�
 ## 在任何 Agent 里使用
 
 `hufu setup` 会把虎符的 MCP 服务注册到 Claude Code、Codex、Grok Build、Cursor、Kimi Code 和 Antigravity
-（其他宿主可以用 `hufu setup --agent generic --print` 拿到配置片段）。接入后的 Agent 会多出 23 个
-工具：派发和跟踪作业、查询各 Agent 的模型、运行 mission，以及读取和修改虎符的配置，包括添加 profile
-和账号池。
+（其他宿主可以用 `hufu setup --agent generic --print` 拿到配置片段）。接入后的 Agent 会多出 24 个
+工具：派发和跟踪作业、查询各 Agent 的模型、运行 mission、清理磁盘，以及读取和修改虎符的配置，包括添加
+profile 和账号池。
 "把我的第二个 Codex 账号加进虎符，和现有的组成一个池"这样的话，可以直接对其中任何一个 Agent 说。
 
 接下来的两节讲在 Agent 里最常被问到的两件事：怎样[指定执行者的模型和思考强度](#指定模型和思考强度)，
@@ -459,6 +460,33 @@ $ hufu run -a codex -m gpt-6.2-sol -e high --dry-run "x"    # 只打印命令行
 [模型和思考强度](doc/guide/user-guide.md#model-and-effort)、
 [mission](doc/guide/user-guide.md#7-missions)。
 
+## 保持磁盘整洁
+
+使用 `isolation: worktree` 的作业或 mission 会在自己的 git worktree 里工作，也就是
+`~/.hufu/worktrees` 下的一份完整仓库副本。一个 worktree 连续 30 天没有作业用过，虎符就会自动删除它，
+超过 30 天的作业记录也一并清理。你也可以随时手动清理，或者让 Agent 来做：
+
+> 虎符现在占了多少磁盘？把一周没人动过的 worktree 清理掉。
+
+```jsonc
+// hufu_prune：先试运行，你同意后去掉 dry_run 再执行
+{ "worktrees_older_than": "7d", "dry_run": true }
+```
+
+返回结果会列出要删除的内容、释放的字节数，以及虎符现在占用的磁盘空间。命令行的写法：
+
+```console
+$ hufu prune --dry-run                    # 看看会删什么、虎符占了多少磁盘
+$ hufu prune --worktrees-older-than 7d
+```
+
+- 还在进行的工作一概不碰：运行中或排队中的作业、没有结束的 mission，以及它们正在用的 worktree。
+- 分支 `hufu/<job>` 始终保留，工作成果照样可以合并。worktree 里没提交的改动，会在删除前先提交到它的分支。
+- 清理每小时运行一次：有守护进程时由守护进程执行，没有时在作业结束后执行。30 天由
+  `retention.worktree_max_age` 设置，设为 `off` 则保留 worktree，直到你手动删除。
+
+详见用户指南：[Freeing disk space](doc/guide/user-guide.md#freeing-disk-space)。
+
 ## 路线图
 
 | 里程碑 | 主题 | 状态 |
@@ -472,6 +500,7 @@ $ hufu run -a codex -m gpt-6.2-sol -e high --dry-run "x"    # 只打印命令行
 | **M5 之后** | 自更新（`hufu update`），以及带六个平台预编译程序的版本发布 | ✅ 已实现 |
 | **1.0** | 按各 Agent 最新版本全面更新适配器，新增 `xhigh` 和 `hufu models`，发布第一个正式版 | ✅ 已发布 |
 | **1.1** | Grok Build 适配器（Cursor 的 CLI 已并入 Grok Build）、Fable 5.2、固定 Codex 的审批策略、ACP 速度选项 | ✅ 已发布 |
+| **1.1 之后** | 磁盘清理：旧 worktree 自动删除，`hufu prune` 覆盖虎符的全部磁盘占用，Agent 可用 `hufu_prune` | ✅ 已实现 |
 
 详见 [doc/roadmap.md](doc/roadmap.md)。
 

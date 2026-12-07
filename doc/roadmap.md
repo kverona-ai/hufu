@@ -107,7 +107,7 @@ executors (2026-12-07).
 |---|---|
 | Concurrency limits, global and per profile, enforced with and without the daemon | FR-32 |
 | Optional daemon: ordered queue, restart of lost jobs, pruning | FR-46 |
-| MCP server with 22 tools (23 since 1.0, with `hufu_models`), including configuration tools | FR-45, FR-58, FR-59 |
+| MCP server with 22 tools (23 since 1.0, with `hufu_models`; 24 with `hufu_prune`), including configuration tools | FR-45, FR-58, FR-59 |
 | Retry policies | FR-10 |
 | Several accounts per agent, pools with failover, round-robin and least-busy | FR-60 to FR-62 |
 | One-command setup: `hufu up`, `hufu init`, `hufu setup` for five hosts (six since 1.1, with Grok Build); install scripts; an [install guide written for agents](guide/agent-install.md), found through `AGENTS.md` and `llms.txt` | FR-63, FR-64, FR-66 |
@@ -176,6 +176,16 @@ install scripts and `hufu update` now serve it.
 | Claude Code: Fable 5.2 in Hufu's copy of the model page; `best` is `opus`; `keep_alive` stream lines are skipped | |
 | ACP: `hufu models` names a `speed` option; an agent that needs a login is tried with each non-interactive method in turn | |
 | 1.1.1: an `agy` turn that Antigravity ends at a denied action is resumed in the same conversation, and the denial is listed | Antigravity 1.5.25 ends a headless turn at the first action that needs approval, with an empty answer and exit code `0` |
+
+## After 1.1: disk cleanup
+
+**State: implemented.**
+
+| Delivered | Notes |
+|---|---|
+| Worktrees of finished jobs and missions are removed on their own once no job has used them for `retention.worktree_max_age` (30 days) | The daemon does it hourly; without a daemon, the runner of a job that ends. Branches stay; uncommitted changes are committed to the branch first |
+| `hufu prune` covers all of it: worktrees, records, leftovers without a record; it reports the space freed and what Hufu uses on disk | `--worktrees-older-than`, `--dry-run` |
+| `hufu_prune`: a connected agent can free Hufu's disk space, with a dry run first | FR-14 |
 
 ## Later
 

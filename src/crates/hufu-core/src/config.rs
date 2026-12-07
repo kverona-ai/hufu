@@ -300,15 +300,35 @@ pub struct CapabilityConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Retention {
-    /// Finished jobs older than this are removed by `hufu prune` and by the daemon.
+    /// Records of finished jobs and missions older than this are removed, by `hufu prune` and
+    /// by the automatic cleanup.
     pub max_age: String,
     /// Keep at most this many finished jobs.
     pub max_jobs: usize,
+    /// Worktrees of finished jobs and missions that no job has used for this long are removed;
+    /// their branches stay. `off` keeps them until they are removed by hand.
+    pub worktree_max_age: String,
 }
 
 impl Default for Retention {
     fn default() -> Self {
-        Retention { max_age: "30d".into(), max_jobs: 2000 }
+        Retention { max_age: "30d".into(), max_jobs: 2000, worktree_max_age: "30d".into() }
+    }
+}
+
+impl Retention {
+    /// How long a worktree may go unused, or `None` when worktrees are kept: `off`, and also a
+    /// value that cannot be read, since a mistake should not remove anything.
+    pub fn worktree_limit(&self) -> Option<Duration> {
+        parse_limit(&self.worktree_max_age).unwrap_or(None)
+    }
+}
+
+/// A duration such as `30d`, or `off` (also `never`) for no limit.
+pub fn parse_limit(text: &str) -> std::result::Result<Option<Duration>, String> {
+    match text.trim() {
+        "off" | "never" => Ok(None),
+        other => parse_duration(other).map(Some).map_err(|e| format!("{e}; or `off` to keep them")),
     }
 }
 
@@ -411,6 +431,9 @@ impl Config {
             if let Err(e) = parse_duration(value) {
                 out.push(format!("{field}: {e}"));
             }
+        }
+        if let Err(e) = parse_limit(&self.retention.worktree_max_age) {
+            out.push(format!("retention.worktree_max_age: {e}"));
         }
         if self.defaults.permission == Tier::FullAccess {
             out.push("defaults.permission: `full-access` cannot be the global default; ask for it per task, or on a profile with `allow_full_access: true`".into());

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.1 as implemented. The examples in it are checked by the test suite where they are files under `doc/examples/` |
-| **Last updated** | 2026-12-07 (1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
+| **Last updated** | 2026-12-07 (automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
 | **Related** | [Agent install guide](agent-install.md), [Deployment](../deployment/deployment.md), [Technical design](../technical/technical-design.md), [Adapter contract](../technical/adapter-contract.md) |
 
 Everything you can do with Hufu, from the first command to missions and computer use.
@@ -12,7 +12,7 @@ built, the [technical design](../technical/technical-design.md).
 
 - [1. Install and set up](#1-install-and-set-up)
 - [2. The ideas in one minute](#2-the-ideas-in-one-minute)
-- [3. Jobs](#3-jobs)
+- [3. Jobs](#3-jobs) (and [freeing disk space](#freeing-disk-space))
 - [4. Agents, accounts and pools](#4-agents-accounts-and-pools)
 - [5. Permissions and effort](#5-permissions-and-effort) (and the [model](#model-and-effort))
 - [6. Acceptance checks](#6-acceptance-checks)
@@ -161,7 +161,7 @@ j_7k2m9x4qpd
 | `hufu logs <job>` | Normalized events. `-f` follows, `--raw` prints the agent's own output, `--raw --stderr` its stderr |
 | `hufu cancel <job>...` | Stop the agent and everything it started. `--force` skips the grace period |
 | `hufu resume <job> "<prompt>"` | A follow-up in the same agent session, as a new job. It keeps the workspace, the tier and the checks of the first job |
-| `hufu prune` | Remove old finished jobs. `--older-than 7d`, `--keep 100`, `--worktrees`, `--dry-run` |
+| `hufu prune` | Free disk space: old worktrees and records of finished work, see [Freeing disk space](#freeing-disk-space). `--worktrees-older-than 7d`, `--older-than 30d`, `--keep 100`, `--worktrees`, `--dry-run` |
 
 The most used options of `hufu run`:
 
@@ -197,6 +197,57 @@ A job is in one of these **states**: `queued`, `starting`, `running`, then one o
 `accepted` or `rejected`. A failed job carries a **reason** such as `auth_required`,
 `agent_unavailable`, `rate_limited`, `agent_error`, `empty_output`, `invalid_output`,
 `tier_violated`, `dependency_failed` or `runner_died`.
+
+### Freeing disk space
+
+Jobs and missions with `isolation: worktree` leave a git worktree under `~/.hufu/worktrees`, a full
+checkout of the repository; their records and logs are under `~/.hufu/jobs` and
+`~/.hufu/missions`. Hufu cleans these up by itself, and you or your agent can clean up at any time.
+
+**From your agent.** "How much disk is Hufu using? Clean up the worktrees nobody has touched for a
+week."
+
+```jsonc
+// hufu_prune, first as a dry run
+{ "worktrees_older_than": "7d", "dry_run": true }
+// then, once you agree, for real
+{ "worktrees_older_than": "7d" }
+```
+
+The answer lists the worktrees, jobs and missions removed (or that would be), `freed_bytes`, and
+`disk`: what Hufu uses now, split into worktrees, jobs, missions and the rest. `last_automatic`
+says when the automatic cleanup last ran and what it removed. `"worktrees_older_than": "0s"`
+takes every worktree of finished work.
+
+**From the command line.**
+
+```console
+$ hufu prune --dry-run                        # what would go, and what Hufu uses on disk
+$ hufu prune                                  # apply retention now
+$ hufu prune --worktrees-older-than 0s        # every worktree of finished work, now
+$ hufu prune --older-than 7d --worktrees      # records older than a week, with their worktrees
+```
+
+**On its own.** Once an hour Hufu applies `retention`: worktrees no job has used for
+`retention.worktree_max_age` (30 days) are removed, and so are records of finished jobs and
+missions older than `retention.max_age` (30 days), beyond `retention.max_jobs` (2000). The daemon
+does this; without a daemon, the runner of a job does it when its job ends.
+
+What is safe:
+
+- A job that has not ended, and a mission that has not ended (paused ones included), is never
+  touched, nor is the worktree it works in. That includes a worktree a follow-up job went on in.
+- A worktree's age is the time since a job last finished in it, so a follow-up keeps it young.
+- The branch `hufu/<id>` always stays, so `git merge hufu/<id>` still works afterwards. Changes
+  left uncommitted in a worktree, for example edited by hand, are committed to its branch before
+  the worktree is removed.
+- A job keeps its record while its worktree stays, so that every worktree can be traced to the
+  job that made it. `--worktrees` removes both together.
+- Worktrees whose record is gone, and record directories left half-written by a crash, are
+  removed too.
+
+`hufu config set retention.worktree_max_age off` keeps worktrees until you remove them;
+`retention.worktree_max_age 7d` removes them sooner.
 
 ## 4. Agents, accounts and pools
 
@@ -564,7 +615,7 @@ The connected agent gets these tools:
 | Dispatch | `hufu_agents`, `hufu_models`, `hufu_submit`, `hufu_status`, `hufu_wait`, `hufu_result`, `hufu_logs`, `hufu_cancel`, `hufu_resume` |
 | Missions | `hufu_mission_start`, `hufu_mission_status`, `hufu_mission_pause`, `hufu_mission_resume`, `hufu_mission_abort` |
 | Configuration | `hufu_config_get`, `hufu_config_set`, `hufu_profile_set`, `hufu_profile_remove`, `hufu_pool_set`, `hufu_pool_remove`, `hufu_init`, `hufu_setup` |
-| Health | `hufu_doctor` |
+| Health and disk | `hufu_doctor`, `hufu_prune` |
 
 So configuration can be a conversation: "add my work Codex account under `~/.codex-work`, pool it
 with the personal one, and make that pool the first executor". Every change is validated before it
@@ -668,6 +719,10 @@ Now the advisor is the commander, see
 [How a mission hands out tasks](#how-a-mission-hands-out-tasks). The agent follows the mission
 with `hufu_mission_status`.
 
+**Disk space.** "Clean up Hufu's old worktrees." The agent calls `hufu_prune` with `"dry_run": true`,
+tells you what would go and how much space that frees, and calls it again without `dry_run` once
+you agree. See [Freeing disk space](#freeing-disk-space).
+
 `hufu mcp` speaks MCP over stdio and accepts the protocol revisions `2025-11-25`, `2025-06-18`,
 `2025-03-26` and `2024-11-05`, as well as the handshake-free revision `2026-07-28`.
 
@@ -678,7 +733,9 @@ jobs hold either way. The daemon adds three things:
 
 - queued jobs start strictly in the order they were submitted,
 - a job whose runner died is started again when its retry policy has attempts left,
-- old jobs are pruned once an hour according to `retention`.
+- once an hour, old worktrees and records are cleaned up according to `retention` (without a
+  daemon, the runner of a job does this when its job ends; see
+  [Freeing disk space](#freeing-disk-space)).
 
 ```console
 $ hufu daemon start | stop | status
@@ -724,7 +781,9 @@ Values are read as YAML: `4`, `true`, `[a, b]`, `{k: v}`.
 | `missions.acceptance_commands` | none | Command prefixes for advisor-written checks |
 | `missions.allowed_grants` | none | For example `[{capability: computer_use, apps: [Figma]}]` |
 | `missions.budgets` | `{max_tasks: 12, max_rounds_per_task: 3, max_wall_clock: 3h}` | Plus `max_tokens`, `max_cost` |
-| `retention` | `{max_age: 30d, max_jobs: 2000}` | What `hufu prune` and the daemon keep |
+| `retention.max_age` | `30d` | Records of finished jobs and missions older than this are removed |
+| `retention.max_jobs` | `2000` | At most this many finished jobs are kept |
+| `retention.worktree_max_age` | `30d` | Worktrees of finished work that no job has used this long are removed, branches stay; `off` keeps them. See [Freeing disk space](#freeing-disk-space) |
 
 A profile:
 
@@ -807,8 +866,10 @@ Everything is under `~/.hufu` (or `$HUFU_HOME`):
 ├── jobs/j_<id>/        spec.json, state.json, events.ndjson, result.json, raw/stdout.log, raw/stderr.log
 ├── missions/m_<id>/    mission.json, plan.json, ledger.ndjson, report.md
 ├── worktrees/          git worktrees of isolated jobs and missions
-└── run/                slots of running jobs, the daemon's pid file and log
+└── run/                slots of running jobs, the daemon's pid file and log, prune.json (the last automatic cleanup)
 ```
+
+What finished work leaves here is cleaned up by itself; see [Freeing disk space](#freeing-disk-space).
 
 Files are plain JSON and text, so that you can read them, and so that any session can pick up a
 job another one started. Prompts and agent output are stored here unencrypted; keep the directory

@@ -7,6 +7,7 @@ pub mod error;
 pub mod glob;
 pub mod mission;
 pub mod ops;
+pub mod prune;
 pub mod runner;
 pub mod schema;
 pub mod setup;

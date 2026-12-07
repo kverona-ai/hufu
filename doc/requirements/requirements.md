@@ -159,7 +159,7 @@ theme a requirement belongs to; all of them are in Hufu 0.1 and later.
 | FR-11 | Job spec, state, events and result are written to disk as the job runs | P0 | M1 |
 | FR-12 | A job keeps running after the process that submitted it exits | P0 | M1 |
 | FR-13 | A job whose runner died is detected and reported as `lost`, never left as `running` forever | P0 | M1 |
-| FR-14 | Retention: old jobs can be listed and pruned by age or count | P1 | M2 |
+| FR-14 | Retention: old jobs can be listed and pruned by age or count; worktrees of finished work are removed on their own after a configurable time without use (30 days by default), by hand at any time, or by a connected agent, and their branches are kept | P1 | M2 |
 
 ### 7.3 Agents and adapters
 

@@ -3,6 +3,7 @@
 
 mod common;
 
+mod cleanup;
 mod computer_use;
 mod configure;
 mod conformance;

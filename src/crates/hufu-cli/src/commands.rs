@@ -12,7 +12,8 @@ use hufu_contract::{Effort, Tier};
 use hufu_core::config::{self, Grant, Home, Isolation, Loaded, RetryPolicy, ReviewPolicy, Route};
 use hufu_core::error::{HufuError, Result, exit};
 use hufu_core::mission::{self, MissionSpec, MissionState};
-use hufu_core::ops::{self, PruneOptions};
+use hufu_core::ops;
+use hufu_core::prune::{self, PruneOptions};
 use hufu_core::spec::{Check, ComputerUseOverride, OutputSpec, PathRules, SchemaRef, TaskSpec};
 use hufu_core::store::{self, JobState, State};
 use hufu_core::submit::{self, Context, Options};
@@ -127,6 +128,11 @@ pub fn run(args: Cli) -> Result<i32> {
         Command::Pool(c) => cmd_pool(&app, c),
         Command::Runner { job } => {
             let state = runner::run_job(&app.home, &app.adapters, &job)?;
+            // Without a daemon, the cleanup runs here, once the job has ended and at most once an
+            // hour. A configuration that cannot be read cleans up nothing.
+            if let Ok(loaded) = config::load(&app.home, &app.home.root) {
+                prune::auto_if_due(&app.home, &loaded.config);
+            }
             Ok(render::exit_code(state.state, state.verdict, state.reason.as_deref()))
         }
         Command::Sweep { exe, known } => {
@@ -603,20 +609,22 @@ fn cmd_doctor(app: &App, a: DoctorArgs) -> Result<i32> {
 
 fn cmd_prune(app: &App, a: PruneArgs) -> Result<i32> {
     let loaded = app.load()?;
+    let worktrees_older_than = match a.worktrees_older_than.as_deref() {
+        Some(text) => {
+            Some(config::parse_limit(text).map_err(|e| HufuError::usage(format!("--worktrees-older-than: {e}")))?)
+        }
+        None => None,
+    };
     let opts = PruneOptions {
         older_than: a.older_than.as_deref().map(|t| duration("--older-than", t)).transpose()?,
         keep: a.keep,
+        worktrees_older_than,
         worktrees: a.worktrees,
+        measure: true,
         dry_run: a.dry_run,
     };
-    let report = ops::prune(&app.home, &loaded.config, &opts)?;
-    app.out(&report, || {
-        let verb = if report.dry_run { "would remove" } else { "removed" };
-        println!("{verb} {} job(s), {} mission(s), {} worktree(s); {} job(s) remain", report.removed_jobs.len(), report.removed_missions.len(), report.removed_worktrees.len(), report.remaining_jobs);
-        if !report.kept_for_worktree.is_empty() {
-            println!("{} finished job(s) still have a worktree and were kept; pass --worktrees to remove them (branches stay)", report.kept_for_worktree.len());
-        }
-    });
+    let report = prune::prune(&app.home, &loaded.config, &opts)?;
+    app.out(&report, || render::prune(&report));
     Ok(exit::OK)
 }
 

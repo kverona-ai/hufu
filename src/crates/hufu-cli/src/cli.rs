@@ -44,14 +44,14 @@ pub enum Command {
     Models(ModelsArgs),
     /// Check installation, logins and configuration.
     Doctor(DoctorArgs),
-    /// Remove old finished jobs and missions.
+    /// Free disk space: old worktrees and records of finished jobs and missions.
     Prune(PruneArgs),
     /// Managed missions: an advisor plans, executors work, the advisor reviews.
     #[command(subcommand)]
     Mission(MissionCommand),
     /// Serve Hufu's tools over MCP on stdio.
     Mcp(McpArgs),
-    /// The optional daemon: starts queued jobs in order, restarts lost ones, prunes.
+    /// The optional daemon: starts queued jobs in order, restarts lost ones, cleans up.
     #[command(subcommand)]
     Daemon(DaemonCommand),
     /// Write a first configuration from the agents found on this machine.
@@ -254,15 +254,21 @@ pub struct DoctorArgs {
 
 #[derive(Args, Debug)]
 pub struct PruneArgs {
-    /// Remove finished jobs older than this. Default: retention.max_age.
+    /// Remove records of finished jobs and missions older than this. Default: retention.max_age.
     #[arg(long = "older-than")]
     pub older_than: Option<String>,
     /// Keep at most this many finished jobs. Default: retention.max_jobs.
     #[arg(long)]
     pub keep: Option<usize>,
-    /// Also remove worktrees left behind. Their branches are kept.
+    /// Remove worktrees no job has used for this long, or `off` to keep them. Default:
+    /// retention.worktree_max_age. Branches are kept.
+    #[arg(long = "worktrees-older-than", value_name = "AGE")]
+    pub worktrees_older_than: Option<String>,
+    /// Also remove the worktree of every record this run removes, however recently it was used.
+    /// Branches are kept.
     #[arg(long)]
     pub worktrees: bool,
+    /// Show what would be removed and what Hufu uses on disk, and remove nothing.
     #[arg(long = "dry-run")]
     pub dry_run: bool,
 }

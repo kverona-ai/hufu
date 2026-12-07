@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.1 as implemented |
-| **Last updated** | 2026-12-07 (Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
+| **Last updated** | 2026-12-07 (cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
 | **Related** | [Architecture](../architecture/architecture.md), [Adapter contract](adapter-contract.md), [Requirements](../requirements/requirements.md), [User guide](../guide/user-guide.md) |
 
 This document turns the [architecture](../architecture/architecture.md) into concrete formats and
@@ -247,6 +247,7 @@ generated from the same definitions. What matters to callers that are agents or 
 └── run/
     ├── slots/                 # one file per live runner
     ├── rr-<pool>              # round-robin counters
+    ├── prune.json             # when the automatic cleanup last ran, and what it removed
     └── daemon.json, daemon.log, daemon.stop
 ```
 
@@ -494,7 +495,7 @@ the CLI, so it works with or without one.
 | Dispatch | `hufu_agents`, `hufu_submit`, `hufu_status`, `hufu_wait`, `hufu_result`, `hufu_logs`, `hufu_cancel`, `hufu_resume` |
 | Missions | `hufu_mission_start`, `hufu_mission_status`, `hufu_mission_pause`, `hufu_mission_resume`, `hufu_mission_abort` |
 | Configuration | `hufu_config_get`, `hufu_config_set`, `hufu_profile_set`, `hufu_profile_remove`, `hufu_pool_set`, `hufu_pool_remove`, `hufu_init`, `hufu_setup` |
-| Health | `hufu_doctor` |
+| Health and disk | `hufu_doctor`, `hufu_prune` |
 
 - **No tool call lasts as long as a job.** `hufu_submit` returns the id at once. `hufu_wait` blocks
   for a bounded time (default 50 s, at most 600 s) and then answers `wait_timed_out: true`, which
@@ -635,9 +636,39 @@ The daemon is optional and stateless: everything it knows is in the job store.
   disappears, any `status` or `wait` on such a job starts its runner directly.
 - **Lost jobs.** A job that became `lost` with `runner_died` after the daemon started, and whose
   retry policy has attempts left, is put back in the queue.
-- **Pruning** runs once an hour according to `retention`.
+- **Cleanup** runs once an hour according to `retention`, see [Cleanup](#cleanup) below.
 - **Stopping** uses a marker file, so it works the same on every platform; running jobs are not
   touched.
+
+### Cleanup
+
+`hufu-core::prune` frees what finished work leaves on disk. `hufu prune`, the `hufu_prune` tool and
+the automatic cleanup all run it; the automatic one applies `retention` as configured and nothing
+more.
+
+- **When.** The daemon runs it when it starts and then once an hour. Without a daemon, a job's
+  runner runs it after its job has ended, if `run/prune.json` says it has not run for an hour; the
+  file is written before the work starts, so that runners ending together do not all do it. A
+  configuration that cannot be read cleans up nothing, and an unreadable
+  `retention.worktree_max_age` counts as `off`.
+- **Worktrees.** Each directory under `worktrees/` is matched with the jobs and missions that use
+  it: its own record, and any job whose `cwd` or workspace path lies inside it (a follow-up, a
+  mission's tasks). One that a job or mission which has not ended uses is never touched. Its age is
+  the time since a job or mission last finished in it; without any record, the time since the
+  directory last changed, and not while a record directory of that id is younger than an hour
+  (being written). A worktree older than `retention.worktree_max_age` goes: uncommitted changes
+  are committed to its branch (one that is not on a branch and has changes is kept and reported),
+  then `git worktree remove --force` in its repository, found from the record or the worktree's
+  `.git` file, with a plain delete and `git worktree prune` as the fallback. Branches are never
+  deleted.
+- **Records.** Finished jobs older than `retention.max_age` or beyond `retention.max_jobs`, and
+  finished missions older than `retention.max_age`, go, except a job of a mission that has not
+  ended. A record whose worktree stays is kept (`kept_for_worktree`); `--worktrees` removes the
+  worktree along with it. Record directories without `state.json` or `mission.json` go once they
+  are that old too.
+- **Report.** Removed items, `freed_bytes` (measured before removal), and, for `hufu prune` and
+  `hufu_prune`, `disk` (the home's size by kind) and `last_automatic`. A failure to remove one
+  item is listed under `errors` and the run goes on.
 
 ## 15. Setup and health
 
