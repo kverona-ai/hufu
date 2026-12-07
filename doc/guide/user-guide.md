@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.1 as implemented. The examples in it are checked by the test suite where they are files under `doc/examples/` |
-| **Last updated** | 2026-12-07 (Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
+| **Last updated** | 2026-12-07 (1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
 | **Related** | [Agent install guide](agent-install.md), [Deployment](../deployment/deployment.md), [Technical design](../technical/technical-design.md), [Adapter contract](../technical/adapter-contract.md) |
 
 Everything you can do with Hufu, from the first command to missions and computer use.
@@ -326,6 +326,9 @@ Rules that hold for every agent:
   job fails with `tier_violated`, whatever the agent said.
 - Actions the agent skipped for lack of permission are listed in the result as denied actions.
   `--strict` turns any of them into a failure.
+- Antigravity ends its turn without an answer when it is refused an action. Hufu then resumes the
+  same conversation and tells it to finish without that action, up to three times per job, so the
+  job still ends with an answer.
 
 ACP agents ask Hufu before each action, and Hufu answers by tier. Because that only protects you if
 the agent really asks, an ACP profile supports `full-access` only until you mark it as checked:
@@ -826,6 +829,7 @@ private.
 | `cursor` reports `now runs Grok Build's unified CLI` | Since 2026-11-30 Cursor's CLI is Grok Build, and an update pointed `cursor-agent` at it. Use the `grok` profile (or `grok-acp`), or run `cursor-agent update --channel cursor` to get Cursor's own CLI back |
 | `cursor` reports `is the Grok CLI, not Cursor's agent` | Another program named `agent` is first on `PATH`. Install Cursor's CLI, which also installs `cursor-agent`; Hufu prefers that name |
 | A `grok` job ends without doing what was asked, and no error | In `read-only` and `workspace-write` Grok runs in `dontAsk` mode: tools the tier does not allow (shell commands in particular) are denied without a word. Hufu checks the workspace afterwards; use `full-access` for work that needs commands |
+| An `agy` job fails with `permission_denied` after `resumes conversation` warnings | Antigravity ended its turn at an action that needs approval (usually a shell command), and did so again after three resumptions. Allow the command with a rule in `permissions.allow` of `~/.gemini/antigravity-cli/settings.json`, give the task `full-access`, or resume the conversation with other instructions |
 | `grok` refuses `workspace-write` on Windows | Grok's sandbox exists on macOS and Linux only, so Hufu cannot keep writes inside the workspace there. Use `read-only`, or `full-access` with care |
 | A Codex profile is refused for `-c approval_policy` | Since 1.1 the lower tiers pin `approval_policy="never"`, so that an approval reviewer in `config.toml` cannot widen the sandbox; set `permission` instead |
 | A Codex job ignores the project's `.codex/config.toml` or its MCP servers | Codex 0.169 and later keep them off in a directory Codex does not trust. Run `codex exec --trust` there once, or add `--trust` to the profile's `args` |
