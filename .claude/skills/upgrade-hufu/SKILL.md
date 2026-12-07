@@ -19,7 +19,7 @@ code, tests, READMEs and documents all describing the same state of every agent.
 ## 0. Before starting
 
 1. Read the project memory first if this session has one (commit identity, merge and README rules,
-   what is still unverified, traps in cloud sessions). If there is none, the rules are: commit as
+   what the maintainer has verified, traps in cloud sessions). If there is none, the rules are: commit as
    `wangxy <will@kverona.llc>`; self-review and merge your own PR with the **merge-commit** method;
    update `README.md` and `README.zh-CN.md` in the same PR; documents under `doc/`, code under
    `src/`; reply to the maintainer in Chinese.
@@ -28,7 +28,7 @@ code, tests, READMEs and documents all describing the same state of every agent.
    `main`. Force pushes are denied: never rewrite pushed history.
 4. Read what the last refresh established, so that you look for what is **new since then**:
    - `doc/research/agent-landscape.md`: the "Verified on" date and versions, each agent's section,
-     the corrections tables (§4) and the open verification items (§6).
+     the corrections tables (§4) and the verification section (§6).
    - `doc/technical/adapter-contract.md`: the tier and effort mapping and the per-agent notes.
    - The newest `doc/releases/v*.md` and `doc/roadmap.md`.
 5. Post a checklist that follows the sections below and keep it current.
@@ -70,7 +70,8 @@ For each one write down, with the version and the date:
 Mark each claim with the evidence marks defined in `agent-landscape.md` (✅ vendor documentation,
 🖥 seen on an installed CLI, ◐ vendor documentation read through a summarised fetch, ⚠️ only
 third-party or community sources, ❓ looked for and not found). Do not invent a flag or an output
-format: when the documentation is silent, parse leniently and add an open verification item.
+format: when the documentation is silent, parse leniently and mark the claim ❓ in the agent
+landscape. The maintainer verifies Hufu with the real agents on their own machine.
 
 ## 2. Adapt the code
 
@@ -104,14 +105,22 @@ and the documents in section 3.
 
 ## 3. Update the documents and both READMEs
 
-Every user-visible change lands in the same PR. Go through:
+Every user-visible change lands in the same PR.
+
+**No to-dos in the README or the documents** (the maintainer's rule since 2026-12-07): do not add
+"not verified", "open", "Next", ⚪ or 待办 entries, unchecked boxes, or "*Open:*" notes. The
+maintainer verifies with the real agents; uncertainty about a vendor's documentation shows only as
+an evidence mark on that claim in the agent landscape. Ideas for the future go in the roadmap's
+"Later" list.
+
+Go through:
 
 - `doc/research/agent-landscape.md`: header date and versions, the summary matrix, each agent's
-  "Changes … to …" paragraph, a new corrections table for this refresh, open items closed or added,
-  sources.
+  "Changes … to …" paragraph, a new corrections table for this refresh, the verification section
+  (§6, checked items only), sources.
 - `doc/technical/adapter-contract.md`: tier mapping, effort table, per-agent notes.
 - `doc/guide/user-guide.md`, `doc/guide/agent-install.md`, `doc/deployment/deployment.md`,
-  `doc/roadmap.md` (a section for the new version, the "Next" list), and the status headers of
+  `doc/roadmap.md` (a section for the new version), and the status headers of
   `requirements`, `architecture` and `technical-design` where they changed.
 - `README.md` and `README.zh-CN.md`: release badge, the agent and model tables, effort notes,
   roadmap row, install lines. Keep the two in step; examples lead with what to say to an agent,
@@ -160,9 +169,9 @@ In a development container:
 
 1. Commit with a type prefix (`feat: …`, `fix(adapters): …`) and push the branch.
 2. Open the PR (a draft first), following the repository's PR conventions; describe per agent what
-   changed and what stays unverified.
+   changed.
 3. Review your own diff: every link resolves, the READMEs agree with each other and with the code,
-   the release text is right, nothing claims a live verification that did not happen.
+   the release text is right, and no to-do or "not verified" entry slipped in.
 4. Wait for CI on Linux, macOS and Windows (subscribe to the PR's activity instead of polling). Fix
    what fails.
 5. Mark the PR ready and merge it with the **merge-commit** method. Then bring the work branch up to
@@ -171,7 +180,7 @@ In a development container:
 ## 7. Release
 
 1. Start the **Release** workflow on `main`:
-   `gh api -X POST repos/kverona-ai/hufu/actions/workflows/release.yml/dispatches -f ref=main -f 'inputs[dry_run]=false'`
+   `gh api -X POST repos/kverona-ai/hufu/actions/workflows/release.yml/dispatches -f ref=main -F 'inputs[dry_run]=false'`
    (pushing the tag `v<version>` does the same). It builds six targets, checks them on three
    platforms, publishes, and checks the install scripts and `hufu update` against the release.
 2. Follow the run until it finishes. If it fails, fix the cause on a new PR; do not hand-publish.
@@ -181,10 +190,10 @@ In a development container:
 
 ## 8. Report and remember
 
-1. Update the project memory: the new version and release, what changed per agent, what is still
-   unverified, and any new trap.
+1. Update the project memory: the new version and release, what changed per agent, and any new
+   trap.
 2. Reply to the maintainer **in Chinese**: the release link and PR link first, then what changed
-   per agent in a few lines, then what is still unverified (anything only a logged-in agent can
-   show) and what a live check would need.
+   per agent in a few lines. Name in one line anything new that only a logged-in agent can show,
+   so the maintainer can try it; do not present it as a to-do list.
 3. If anything could not be done (a blocked source, a failing platform), say so plainly instead of
    claiming it.

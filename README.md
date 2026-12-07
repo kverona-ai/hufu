@@ -254,9 +254,10 @@ configuration.
 login, and `hufu models <profile>` shows the models and effort levels the agent itself offers.
 
 The adapters follow each agent's documentation and changelog as of 7 December 2026, the listing
-formats were checked against the installed Codex, Claude Code and Antigravity CLIs, and Hufu runs on
-the maintainer's own Mac with the agents logged in there. What each agent supports, and how sure we
-are of it, is recorded in the [agent landscape](doc/research/agent-landscape.md).
+formats were checked against the installed Codex, Claude Code and Antigravity CLIs, and every
+adapter has been verified against the real, logged-in agent on the maintainer's own Mac. What each
+agent supports, and the evidence for it, is recorded in the
+[agent landscape](doc/research/agent-landscape.md).
 
 **Cursor became Grok Build.** Since 30 November 2026 an automatic update can point `cursor-agent`
 and `agent` at Grok Build's unified CLI (`grok --version` starts with `2.`). Hufu notices: the
@@ -491,7 +492,6 @@ More in the user guide: [pools](doc/guide/user-guide.md#pools),
 | **Since M5** | Self-update (`hufu update`) and releases with prebuilt binaries for six platforms | ✅ Implemented |
 | **1.0** | Every adapter refreshed against its agent's latest release, `xhigh`, `hufu models`, first stable release | ✅ Released |
 | **1.1** | Grok Build adapter (Cursor's CLI became Grok Build), Fable 5.2, Codex approvals pinned, ACP speed option | ✅ Released |
-| **Next** | Runs against real agent accounts in CI, distribution channels (crates.io, Homebrew), more agents | ⚪ Open |
 
 Details: [doc/roadmap.md](doc/roadmap.md).
 

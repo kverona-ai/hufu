@@ -17,12 +17,12 @@ All project documents live in this directory. Code lives in [`src/`](../src/READ
 ```text
 doc/
 ├── README.md                     this index
-├── roadmap.md                    milestones M0 to M5, releases 1.0 and 1.1, what comes next
+├── roadmap.md                    milestones M0 to M5, releases 1.0 and 1.1, ideas for later
 ├── guide/
 │   ├── agent-install.md          the steps an agent follows to install and configure Hufu
 │   └── user-guide.md             every command, configuration reference, MCP tools, recipes
 ├── requirements/
-│   └── requirements.md           goals, users, scenarios, FR and NFR lists, open questions
+│   └── requirements.md           goals, users, scenarios, FR and NFR lists, decisions
 ├── research/
 │   ├── agent-landscape.md        how each agent is driven headlessly; ACP; verified facts
 │   ├── computer-use.md           reference study of LCU for computer-use routing

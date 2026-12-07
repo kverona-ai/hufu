@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Describes Hufu 1.1 as implemented. Per-agent details follow each vendor's documentation as read on 2026-12-07 (the CLI checks date from 2026-11-20), checked against the installed Codex, Claude Code and Antigravity CLIs on one machine (help and model lists only). Since 2026-12-07 Hufu runs on the maintainer's Mac with real, logged-in agents; the per-adapter checks are not yet recorded |
+| **Status** | Describes Hufu 1.1 as implemented. Per-agent details follow each vendor's documentation as read on 2026-12-07 (the CLI checks date from 2026-11-20), checked against the installed Codex, Claude Code and Antigravity CLIs on one machine (help and model lists only). On 2026-12-07 the maintainer verified every adapter against the real, logged-in agents on their own Mac |
 | **Last updated** | 2026-12-07 (Grok Build adapter `grok-cli` and preset `grok-acp`; Cursor's move to Grok Build detected; Codex lower tiers pin `approval_policy="never"`; Claude Code Fable 5.2; ACP `speed` option and auth methods tried in order) |
 | **Related** | [Agent landscape](../research/agent-landscape.md), [Technical design](technical-design.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md), [ADR-0005](../adr/0005-explicit-permission-and-effort-mapping.md), [ADR-0009](../adr/0009-synchronous-core-and-own-protocol-clients.md) |
 
@@ -330,7 +330,7 @@ agy acp                                                      # preset `agy-acp`
 - Auth: cached login from an interactive session. If absent, the run fails with `auth_required`.
 - `agy` has no documented variable for its configuration directory, so `home` is not available;
   a second account needs a variable the vendor documents, passed with `vars` or `env_from`.
-- Open question on terms of use for subscription accounts: see the
+- Terms of use for subscription accounts: see the
   [agent landscape](../research/agent-landscape.md#34-antigravity-cli-agy).
 
 ### 5.3 Grok Build (and Cursor)

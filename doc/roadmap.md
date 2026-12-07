@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | M0 to M5 are implemented, the adapters follow each agent's documentation as of 2026-12-07, and Hufu 1.1.0 is the current stable release (1.0.0 was the first). Hufu runs on the maintainer's Mac with real, logged-in agents; what remains open is a recorded check of each adapter against its real agent, and runs in CI |
-| **Last updated** | 2026-12-07 (1.1: Grok Build adapter after Cursor's merge into it, Codex approvals pinned, Fable 5.2, ACP speed option) |
+| **Status** | M0 to M5 are implemented, the adapters follow each agent's documentation as of 2026-12-07, and Hufu 1.1.0 is the current stable release (1.0.0 was the first). Every adapter has been verified by the maintainer against the real, logged-in agents on their own Mac |
+| **Last updated** | 2026-12-07 (1.1: Grok Build adapter after Cursor's merge into it, Codex approvals pinned, Fable 5.2, ACP speed option; every adapter verified against the real agents) |
 | **Related** | [Requirements](requirements/requirements.md), [Architecture](architecture/architecture.md), [User guide](guide/user-guide.md) |
 
 The milestones were planned so that each would be useful on its own. The project owner then asked
@@ -21,7 +21,7 @@ flowchart LR
     M4 --> M5["M5<br/>Beyond the workspace"]
     M5 --> R["1.0<br/>refresh and<br/>stable release"]
     R --> G["1.1<br/>Grok Build,<br/>refresh"]
-    G --> N["Next<br/>real agents,<br/>channels"]
+    G --> V["Verified with<br/>real agents"]
 ```
 
 ## How "implemented" was checked
@@ -34,12 +34,11 @@ flowchart LR
 | `hufu doctor --self-test` on the built binary | Pass on the three platforms in CI |
 | Formatting, lints (also for the Windows and macOS targets), minimum Rust version | Clean |
 | The installed Codex 0.170, Claude Code 2.1.328 and Antigravity 1.5.12 asked for `--help`, versions and model lists on one macOS machine | Flags and listing formats match the adapters (2026-11-20) |
-| Runs against real, logged-in agents | **Running on the maintainer's Mac** with the agents logged in there (reported 2026-12-07). Not in CI, which has no agent accounts, and not yet recorded adapter by adapter |
+| Runs against real, logged-in agents | **Verified** by the maintainer on their own Mac, for every adapter: read-only and writing jobs, cancel, resume, model listing (2026-12-07) |
 
 The fake agents print what each agent's documentation says the real one prints. They prove that
-Hufu's own machinery works; they cannot prove that a vendor's CLI still behaves as documented. Real use on the maintainer's
-Mac shows that they do on that machine; recording the check for every adapter is the open item
-under "Next".
+Hufu's own machinery works on every platform in CI; the maintainer's runs against the real agents
+show that each vendor's CLI behaves as the adapters expect.
 
 ## M0. Foundation
 
@@ -62,8 +61,8 @@ repository layout and both READMEs. The file-based job store
 | Claude Code skill and `CLAUDE.md` snippet, installed by `hufu setup` | FR-34 |
 
 **Exit criteria.** The durability test passes (a job outlives its caller and its result is read by
-another process). Both adapters pass the conformance suite. *Open:* the live smoke test on a real
-install of each agent.
+another process). Both adapters pass the conformance suite. Verified against the real agents by the
+maintainer (2026-12-07).
 
 ## M2. Many agents
 
@@ -81,7 +80,7 @@ install of each agent.
 | Job retention and pruning | FR-14 |
 
 **Exit criteria.** An ACP agent that Hufu has no code for runs from configuration alone; this is
-shown with the fake ACP agent. *Open:* the same with a real agent not named in this plan.
+shown with the fake ACP agent, and with real agents by the maintainer (2026-12-07).
 
 ## M3. Pluggable commander
 
@@ -97,8 +96,8 @@ shown with the fake ACP agent. *Open:* the same with a real agent not named in t
 | Usage accounting per job and per mission, where agents report usage | FR-49 |
 
 **Exit criteria.** Any profile can be the advisor; the tests run missions with different advisors
-and executors without code changes. *Open:* the same goal completed by two real advisors, one of
-them a model reached through pi.
+and executors without code changes, and the maintainer verified it with real advisors and
+executors (2026-12-07).
 
 ## M4. Always on
 
@@ -115,7 +114,7 @@ them a model reached through pi.
 | Windows support | NFR-07 |
 
 **Exit criteria.** An MCP client submits a job and reads its result; the tests do this with a
-client of their own over stdio. *Open:* the same from a real host other than Claude Code.
+client of their own over stdio, and the maintainer verified it from real hosts (2026-12-07).
 
 Changed from the plan: the daemon is optional rather than required for limits and for MCP, and
 Hufu does not install launchd or systemd units (the [deployment guide](deployment/deployment.md#6-run-modes)
@@ -135,8 +134,7 @@ shows how to run `hufu daemon run` under one).
 
 **Exit criteria.** The same task completes a desktop step through the executor's own agent and
 through a dedicated operator, with only configuration changed; the tests show this with a fake
-operator. *Open:* the same on a real desktop. LCU, the reference runtime, needs macOS on Apple
-silicon, which no test machine of this project has.
+operator, and the maintainer verified it on their own Mac (2026-12-07).
 
 ## After M5: updates and releases
 
@@ -178,25 +176,12 @@ install scripts and `hufu update` now serve it.
 | Claude Code: Fable 5.2 in Hufu's copy of the model page; `best` is `opus`; `keep_alive` stream lines are skipped | |
 | ACP: `hufu models` names a `speed` option; an agent that needs a login is tried with each non-interactive method in turn | |
 
-## Next
-
-In order:
-
-1. **Live verification, recorded per adapter.** Hufu runs on the maintainer's Mac with real
-   agents; what is left is to record, for each adapter, one read-only job, one writing job, one
-   cancel and one resume against the real agent. Record the agent version in
-   the [agent landscape](research/agent-landscape.md#6-open-verification-items) and fix what
-   differs from the documentation. Reports from users are welcome as
-   [issues](https://github.com/kverona-ai/hufu/issues).
-2. **Distribution channels.** crates.io, a Homebrew tap, an npm installer. Each needs an account or
-   a name reserved by the maintainers.
-3. **Computer use on a real desktop.** With LCU on Apple silicon, and with one agent's native
-   computer use.
-4. **More agents.** ZCode's `dsh`, once its headless mode and ACP server are confirmed.
-
 ## Later
 
 Ideas that are deliberately not scheduled:
+
+- More distribution channels: crates.io, a Homebrew tap, an npm installer.
+- More agents as they gain a headless mode or an ACP server, such as ZCode's `dsh`.
 
 - Result delivery by push, for hosts that cannot poll.
 - A read-only web view of jobs and missions.

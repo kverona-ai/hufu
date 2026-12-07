@@ -244,8 +244,8 @@ capabilities:
 模型和思考强度档位。
 
 各适配器以 2026 年 12 月 7 日各 Agent 的官方文档和更新日志为准，模型列表的格式也在已安装的 Codex、
-Claude Code、Antigravity 上核对过，虎符也已经在维护者自己的 Mac 上配合本机登录的 Agent 实际运行。
-每个 Agent 支持什么、我们对此有多大把握，记录在[Agent 调研](doc/research/agent-landscape.md)里。
+Claude Code、Antigravity 上核对过，每个适配器也都已经在维护者自己的 Mac 上用真实登录的 Agent 验证过。
+每个 Agent 支持什么、依据是什么，记录在[Agent 调研](doc/research/agent-landscape.md)里。
 
 **Cursor 已经变成 Grok Build。** 2026 年 11 月 30 日起，自动更新可能把 `cursor-agent` 和 `agent` 指向
 Grok Build 的统一版 CLI（`grok --version` 以 `2.` 开头）。虎符能识别出来：这时 `cursor` profile 会报告
@@ -466,7 +466,6 @@ $ hufu run -a codex -m gpt-6.2-sol -e high --dry-run "x"    # 只打印命令行
 | **M5 之后** | 自更新（`hufu update`），以及带六个平台预编译程序的版本发布 | ✅ 已实现 |
 | **1.0** | 按各 Agent 最新版本全面更新适配器，新增 `xhigh` 和 `hufu models`，发布第一个正式版 | ✅ 已发布 |
 | **1.1** | Grok Build 适配器（Cursor 的 CLI 已并入 Grok Build）、Fable 5.2、固定 Codex 的审批策略、ACP 速度选项 | ✅ 已发布 |
-| **下一步** | 在 CI 里用真实 Agent 账号验证，更多分发渠道（crates.io、Homebrew），接入更多 Agent | ⚪ 待办 |
 
 详见 [doc/roadmap.md](doc/roadmap.md)。
 

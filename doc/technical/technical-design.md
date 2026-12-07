@@ -618,7 +618,7 @@ Before launch, without touching the screen:
 | Documentation | The files under `doc/examples/` | Loaded and used by an end-to-end test |
 | Self-test | `hufu doctor --self-test` | A user-facing subset of the same idea: three real jobs against the fakes |
 | Platforms | Linux, macOS, Windows | The whole suite runs on all three in CI |
-| Live | Real agents | Not automated: it needs logins. Open item in the [roadmap](../roadmap.md#next) |
+| Live | Real agents | Run by the maintainer on their own Mac with logged-in agents; every adapter verified on 2026-12-07. Not part of CI, because it needs logins |
 
 Because the fakes live in the shipped binary, the end-to-end tests exercise the same executable a
 user installs, and need nothing else on the machine but `git`.

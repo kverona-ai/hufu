@@ -306,7 +306,7 @@ release exists, so pre-release versions are published as GitHub pre-releases: `l
 stable one, and a pre-release is installed by name with `hufu update --version <tag>`. (Before 1.0,
 the pre-release `0.1.0-alpha.1` was the latest release because there was nothing else to serve.)
 
-Not automated, and open:
+Not automated:
 
 - Live smoke tests against real agents need real logins, so they run on a maintainer's machine
   before a release.

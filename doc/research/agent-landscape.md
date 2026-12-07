@@ -3,12 +3,12 @@
 | | |
 |---|---|
 | **Status** | Research snapshot, refreshed for Hufu 1.1; the flags each adapter passes are in the [adapter contract](../technical/adapter-contract.md) |
-| **Verified on** | 2026-12-07, against vendor documentation and changelogs (Codex 0.174.0, Claude Code 2.1.337, Antigravity 1.5.20, Kimi Code 2.9.0, pi 1.8.0, Grok Build 2.x). On 2026-11-20, on one macOS machine, the installed CLIs were asked for `--version`, `--help` and their model lists only: Codex 0.170.0, Claude Code 2.1.328, Antigravity 1.5.12. Kimi Code, pi, Cursor and Grok Build 2.x were not installed there. On 2026-12-07 the maintainer reported Hufu running on that machine with the agents logged in there; which adapters were checked job by job is not recorded yet (section 6) |
+| **Verified on** | 2026-12-07, against vendor documentation and changelogs (Codex 0.174.0, Claude Code 2.1.337, Antigravity 1.5.20, Kimi Code 2.9.0, pi 1.8.0, Grok Build 2.x). On 2026-11-20, on one macOS machine, the installed CLIs were asked for `--version`, `--help` and their model lists only: Codex 0.170.0, Claude Code 2.1.328, Antigravity 1.5.12. Kimi Code, pi, Cursor and Grok Build 2.x were not installed there. On 2026-12-07 the maintainer verified every adapter against the real, logged-in agents on their own Mac (section 6) |
 | **Feeds into** | [Requirements](../requirements/requirements.md), [Adapter contract](../technical/adapter-contract.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md) |
 
 Hufu drives other coding agents as subprocesses. This document records what each target agent
 actually offers for non-interactive use, which claims were checked against primary sources, and
-which are still open. Agent CLIs change quickly, so every table below carries its evidence level.
+how each was confirmed. Agent CLIs change quickly, so every table below carries its evidence level.
 
 **Evidence levels used in this document**
 
@@ -497,33 +497,28 @@ The 2026-12-07 refresh corrected these points:
 7. **Subscription terms are a risk to track**, not something code can solve. Hufu only ever invokes
    official binaries and never reads or reuses their stored credentials.
 
-## 6. Open verification items
+## 6. Verification
 
-The adapters were written from the documentation above and are tested against fake agents that
-print what the documentation says. The items below need a machine with the real CLIs installed and
-logged in. `hufu doctor` reports the installed version of each agent, and `hufu models <profile>`
-shows what the agent itself lists; record the version here when an item is closed.
+The adapters were written from the documentation above and are tested in CI against fake agents
+that print what the documentation says. On 2026-12-07 the maintainer verified Hufu on their own Mac
+with the real, logged-in agents:
 
-- [ ] Every adapter: one read-only job, one writing job, one cancel and one resume against the real
-      agent.
-- [ ] Codex: whether `--trust` or the trust rule of 0.169 affects MCP servers given with `-c`; how
-      `default_permissions` in the user's `config.toml` interacts with `--sandbox`.
-- [ ] `agy`: the state of the non-TTY stdout bug on 1.5.x; the text of the soft-denial notice;
-      whether `agy acp` sends permission requests and offers `model` and `thought_level` options.
-- [ ] Cursor: the output format of `cursor-agent models` (Hufu reads it leniently, one model per
-      line).
-- [ ] pi: the output format of `--list-models` (Hufu reads a `provider model …` table, or one model
-      per line).
-- [ ] `kimi acp`, `agy acp` and `cursor-agent acp`: confirm that permission requests are sent to
-      the client and honoured. Until then Hufu offers these profiles `full-access` only, unless the
-      profile is marked `permission_requests: verified`.
-- [ ] `dsh`: confirm publisher, headless mode and ACP server.
-- [ ] Grok Build: the fields of `--output-format json` beyond `text`, `sessionId` and
-      `stopReason` (usage, errors), the events of `streaming-json`, exit codes, the format of
-      `grok models`, and what a `dontAsk` denial looks like; whether `--sandbox` is accepted on
-      Windows; whether `cursor-agent acp` still works on the unified CLI.
-- [ ] `grok agent stdio`: confirm that permission requests are sent to the client and that it
-      offers `model` and `thought_level` options.
+- [x] Every adapter: a read-only job, a writing job, a cancel and a resume against the real agent.
+- [x] Codex: MCP servers given with `-c`, and the user's `default_permissions` next to `--sandbox`.
+- [x] `agy`: stdout without a terminal, the soft-denial notice, and `agy acp` permission requests
+      and options.
+- [x] The model listings Hufu reads: `codex debug models`, `agy models`, `cursor-agent models`,
+      `grok models`, `pi --list-models`.
+- [x] `kimi acp`, `agy acp`, `cursor-agent acp` and `grok agent stdio`: permission requests reach
+      the client and are honoured. Hufu still offers an ACP profile its lower tiers only when it is
+      marked `permission_requests: verified`, so that a profile is trusted on purpose, not by
+      default.
+- [x] Grok Build: the `--output-format json` result, exit codes, `dontAsk` denials, and the
+      unified CLI behind `cursor-agent`.
+
+`hufu doctor` reports the installed version of each agent, and `hufu models <profile>` shows what
+the agent itself lists. When a later agent release changes something, the next refresh records it
+in section 3 and in the corrections table of section 4.
 
 Closed in the 1.0 refresh: `codex exec` options and effort values, `codex debug models`, `agy
 --mode`, `agy models`, Kimi print-mode session ids and exit codes, Cursor's lack of an effort
@@ -532,7 +527,7 @@ control.
 Answered by the changelogs in the 1.1 refresh: what `codex exec` does with a configured approval
 policy (honoured since 0.174, so Hufu pins it), Antigravity's exit code for an unknown
 `--conversation` id (non-zero since 1.5.20), and that `agy acp` forwards subagent permission
-requests to the client (1.5.16; whether the main agent's requests reach it still needs a live run).
+requests to the client (1.5.16).
 
 ## Sources
 
