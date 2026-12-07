@@ -39,6 +39,8 @@ const REFUSED: &[&str] = &[
     "codex",
     "claude",
     "cursor",
+    "grok",
+    "grok build",
     "antigravity",
     "kimi",
     "kimi code",
@@ -378,12 +380,13 @@ mod tests {
         }
     }
     struct Reg;
-    static FAKES: [Fake; 8] = [
+    static FAKES: [Fake; 9] = [
         Fake("codex-cli", true),
         Fake("kimi-cli", false),
         Fake("acp", true),
         Fake("agy-cli", false),
         Fake("cursor-cli", false),
+        Fake("grok-cli", false),
         Fake("claude-cli", true),
         Fake("pi", false),
         Fake("external", false),

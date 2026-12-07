@@ -363,7 +363,7 @@ pub struct UpArgs {
 
 #[derive(Args, Debug)]
 pub struct SetupArgs {
-    /// claude, codex, cursor, kimi, agy or generic. Repeatable. Default: every agent found.
+    /// claude, codex, grok, cursor, kimi, agy or generic. Repeatable. Default: every agent found.
     #[arg(short, long = "agent")]
     pub agent: Vec<String>,
     /// Every known agent, whether it looks installed or not.
@@ -423,7 +423,7 @@ pub enum ConfigCommand {
 #[derive(Args, Debug)]
 pub struct ProfileArgs {
     pub name: String,
-    /// codex-cli, agy-cli, cursor-cli, claude-cli, kimi-cli, pi, acp or external.
+    /// codex-cli, agy-cli, grok-cli, cursor-cli, claude-cli, kimi-cli, pi, acp or external.
     #[arg(long)]
     pub adapter: Option<String>,
     /// The default model of this profile, passed to the agent as it is.

@@ -151,9 +151,36 @@ pub fn new_id(prefix: &str) -> String {
     out
 }
 
+/// A random (version 4) UUID such as `3f1c2a9e-7b4d-4c1e-9a2f-0d6b8e5c4a17`, for agents that
+/// let the caller name a new session.
+pub fn new_uuid() -> String {
+    let mut b = [0u8; 16];
+    if getrandom::fill(&mut b).is_err() {
+        let n = now_ms().to_le_bytes();
+        let p = std::process::id().to_le_bytes();
+        for (i, x) in b.iter_mut().enumerate() {
+            *x = n[i % 8] ^ p[i % 4].rotate_left(i as u32);
+        }
+    }
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uuids_are_version_4() {
+        let a = new_uuid();
+        assert_eq!(a.len(), 36);
+        assert_eq!(a.matches('-').count(), 4);
+        assert_eq!(&a[14..15], "4");
+        assert!(matches!(&a[19..20], "8" | "9" | "a" | "b"));
+        assert_ne!(a, new_uuid());
+    }
 
     #[test]
     fn timestamps_round_trip() {

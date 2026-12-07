@@ -9,7 +9,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="许可证：Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-d9931f"></a>
   <a href="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="版本：1.0.0" src="https://img.shields.io/badge/release-1.0.0-2e7d32"></a>
+  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="版本：1.1.0" src="https://img.shields.io/badge/release-1.1.0-2e7d32"></a>
   <a href="doc/deployment/deployment.md"><img alt="Linux、macOS、Windows" src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-4b6bfb"></a>
   <a href="doc/adr/0007-implement-in-rust.md"><img alt="使用 Rust 编写" src="https://img.shields.io/badge/built%20with-Rust-b7410e"></a>
   <a href="https://github.com/kverona-ai/hufu/issues"><img alt="欢迎提 issue" src="https://img.shields.io/badge/issues-welcome-8e44ad"></a>
@@ -21,8 +21,9 @@
 advisor，任意其他 Agent 都可以被派去执行任务。无论两端是哪些 Agent，用的都是同一份任务规格、同一组
 命令和同一种结果格式。
 
-虎符 1.0 可以驱动 Codex、Claude Code、Antigravity、Cursor、Kimi Code、pi（以及通过 pi 接入的
-OpenRouter、DeepSeek、Z.ai 等模型 API），以及任何支持 Agent Client Protocol 的 Agent。它在 Linux、
+虎符 1.1 可以驱动 Codex、Claude Code、Antigravity、Grok Build（Cursor 的 CLI 已于 2026 年 11 月 30 日
+并入它）、Cursor、Kimi Code、pi（以及通过 pi 接入的 OpenRouter、DeepSeek、Z.ai 等模型 API），以及任何
+支持 Agent Client Protocol 的 Agent。它在 Linux、
 macOS、Windows 上都是一个自包含的程序，每个版本都带有六个平台的预编译程序。
 
 ## 为什么要做
@@ -43,8 +44,8 @@ Agent 之外不向任何地方发送数据。
 
 ### 让你的 Agent 来安装
 
-这是安装虎符的首选方式。把下面这段话贴给你正在用的编码 Agent（Claude Code、Codex、Cursor、Kimi Code、
-Antigravity，或者其他任何能执行命令的 Agent）：
+这是安装虎符的首选方式。把下面这段话贴给你正在用的编码 Agent（Claude Code、Codex、Grok Build、Cursor、
+Kimi Code、Antigravity，或者其他任何能执行命令的 Agent）：
 
 ```text
 请在这台机器上安装并配置 Hufu（虎符）。按这份指南操作：
@@ -115,7 +116,7 @@ $ hufu update --check    # 只检查有没有新版本
 ```mermaid
 flowchart LR
     subgraph Callers["谁持符"]
-        A1["任何支持 MCP 的 Agent<br/>Claude Code、Codex、Cursor 等"]
+        A1["任何支持 MCP 的 Agent<br/>Claude Code、Codex、Grok Build 等"]
         A2["任意 Agent 或模型<br/>作为托管 advisor"]
         A3["脚本和 CI"]
     end
@@ -125,7 +126,7 @@ flowchart LR
     subgraph Executors["谁干活"]
         E1["Codex"]
         E2["Antigravity"]
-        E3["Cursor"]
+        E3["Grok Build<br/>和 Cursor"]
         E4["Kimi Code"]
         E5["Claude Code"]
         E6["pi → OpenRouter、<br/>DeepSeek、Z.ai、Kimi"]
@@ -155,7 +156,7 @@ flowchart LR
 | | |
 |---|---|
 | 🐯 **可插拔的指挥者** | advisor 和执行者是配置里的角色，不是写死的代码。同一个 Agent 这次做规划，下次可以去执行 |
-| 📜 **统一的任务规格** | 同一份 YAML 可以驱动 Codex、Antigravity、Cursor、Kimi Code、Claude Code、pi 和任何 ACP Agent |
+| 📜 **统一的任务规格** | 同一份 YAML 可以驱动 Codex、Antigravity、Grok Build、Cursor、Kimi Code、Claude Code、pi 和任何 ACP Agent |
 | 👥 **多个执行者，多个账号** | 可以配置任意多个 profile，包括同一个 Agent 的多个账号。账号池可以故障切换或轮流使用。见[任务派给谁](#任务派给谁) |
 | 💾 **作业不随会话消失** | 状态、日志和结果都在磁盘上。会话丢了，工作还在 |
 | 🔒 **显式的权限** | 三个档位：`read-only`、`workspace-write`、`full-access`，按 Agent 逐一翻译。Agent 做不到的档位直接拒绝，绝不悄悄放宽；只读作业如果改了文件，直接判失败 |
@@ -230,24 +231,30 @@ capabilities:
 | Codex（OpenAI） | `codex-cli` | `codex exec --json` | 全部三档 | `codex debug models` |
 | Claude Code（Anthropic） | `claude-cli` | `claude -p --output-format stream-json` | 全部三档 | 虎符抄录的 Claude Code 模型文档 |
 | Antigravity（Google） | `agy-cli` | `agy -p --output-format stream-json` | 全部三档 | `agy models` |
-| Cursor | `cursor-cli` | `cursor-agent -p --output-format stream-json` | 全部三档 | `cursor-agent models` |
+| Grok Build（xAI），2026 年 11 月 30 日起也运行 Cursor 的 Agent | `grok-cli` | `grok -p --output-format json`，`dontAsk` 模式加显式放行规则和 Grok 自己的沙箱 | 全部三档（Windows 上为 `read-only`、`full-access`） | `grok models` |
+| Cursor，`cursor-agent` 仍是 Cursor 自己的 CLI 时 | `cursor-cli` | `cursor-agent -p --output-format stream-json` | 全部三档 | `cursor-agent models` |
 | Kimi Code（Moonshot） | `kimi-cli` | print 模式，可续接会话 | 仅 `full-access` | Kimi 的 `config.toml` |
 | pi，以及通过它接入的 OpenRouter、DeepSeek、Z.ai、Kimi、Qwen、MiniMax 等 | `pi` | JSON 模式 | `read-only`、`full-access` | `pi --list-models` |
-| Kimi Code、Antigravity、Cursor、Gemini CLI、OpenCode、Goose、Qwen Code 等 ACP Agent | `acp` | Agent Client Protocol v1，每一次权限请求都由虎符回答 | 标记为已核实之前只有 `full-access`，之后全部三档 | 会话里的模型选项 |
+| Kimi Code、Antigravity、Grok Build、Cursor、Gemini CLI、OpenCode、Goose、Qwen Code 等 ACP Agent | `acp` | Agent Client Protocol v1，每一次权限请求都由虎符回答 | 标记为已核实之前只有 `full-access`，之后全部三档 | 会话里的模型选项 |
 | 其他任何程序 | `external` | 你自己写的适配器程序，走一个很小的 JSON 协议 | 由它自己声明 | 无 |
 
-每种都有现成的预设（`codex`、`claude`、`agy`、`cursor`、`kimi`、`pi`，以及走 ACP 的 `kimi-acp`、
-`agy-acp`、`cursor-acp`），装好的 Agent 不用写配置就能用。`hufu agents` 列出你自己的 profile 能做
+每种都有现成的预设（`codex`、`claude`、`agy`、`grok`、`cursor`、`kimi`、`pi`，以及走 ACP 的
+`kimi-acp`、`agy-acp`、`grok-acp`、`cursor-acp`），装好的 Agent 不用写配置就能用。`hufu agents` 列出你自己的 profile 能做
 什么，`hufu agents --probe` 还会检查是否已安装、已登录，`hufu models <profile>` 列出 Agent 自己提供的
 模型和思考强度档位。
 
-各适配器以 2026 年 11 月 20 日各 Agent 的官方文档和更新日志为准，模型列表的格式也在已安装的 Codex、
+各适配器以 2026 年 12 月 7 日各 Agent 的官方文档和更新日志为准，模型列表的格式也在已安装的 Codex、
 Claude Code、Antigravity 上核对过。每个 Agent 支持什么、我们对此有多大把握，记录在
 [Agent 调研](doc/research/agent-landscape.md)里。
 
+**Cursor 已经变成 Grok Build。** 2026 年 11 月 30 日起，自动更新可能把 `cursor-agent` 和 `agent` 指向
+Grok Build 的统一版 CLI（`grok --version` 以 `2.` 开头）。虎符能识别出来：这时 `cursor` profile 会报告
+Cursor 的 CLI 已不在，并指向 `grok` profile，后者用 Grok Build 自己的参数驱动同一个程序。想继续用
+Cursor 自己的 CLI，运行 `cursor-agent update --channel cursor`。
+
 ## 在任何 Agent 里使用
 
-`hufu setup` 会把虎符的 MCP 服务注册到 Claude Code、Codex、Cursor、Kimi Code 和 Antigravity
+`hufu setup` 会把虎符的 MCP 服务注册到 Claude Code、Codex、Grok Build、Cursor、Kimi Code 和 Antigravity
 （其他宿主可以用 `hufu setup --agent generic --print` 拿到配置片段）。接入后的 Agent 会多出 23 个
 工具：派发和跟踪作业、查询各 Agent 的模型、运行 mission，以及读取和修改虎符的配置，包括添加 profile
 和账号池。
@@ -273,7 +280,7 @@ Claude Code、Antigravity 上核对过。每个 Agent 支持什么、我们对�
 
 ### 在 Agent 里调用
 
-这是最常用的方式。对任何已接入虎符的 Agent（Claude Code、Codex、Cursor 等）直接说你想要什么，
+这是最常用的方式。对任何已接入虎符的 Agent（Claude Code、Codex、Grok Build 等）直接说你想要什么，
 它会替你发起工具调用。
 
 **有哪些模型可选？**
@@ -345,9 +352,10 @@ Claude Code、Antigravity 上核对过。每个 Agent 支持什么、我们对�
 | Codex | `low` 到 `max` | `-c model_reasoning_effort="xhigh"` | `-m gpt-6.2-sol` |
 | Claude Code | `low` 到 `max` | `--effort xhigh` | `--model opus` |
 | Antigravity | `low` 到 `max` | `--effort xhigh` | `--model <agy models 列出的 slug>` |
+| Grok Build | `off`（即 Grok 的 `none`）到 `max` | `--effort xhigh` | `--model grok-4.7` |
 | Kimi Code | profile 用 `KIMI_MODEL_NAME` 定义模型时为 `low` 到 `max`；否则由 Kimi 自己的 `config.toml` 决定 | `KIMI_MODEL_THINKING_EFFORT=xhigh` | `-m kimi-code/k3` |
 | pi | `off` 到 `max` | `--thinking xhigh` | `--model <服务商的模型 id>` |
-| Cursor | 没有 | 不传；思考强度通过模型 id 来选 | `--model <id>` |
+| Cursor（它自己的 CLI） | 没有 | 不传；思考强度通过模型 id 来选 | `--model <id>` |
 | ACP Agent | 会话建立时 Agent 自己公布的那些 | 一个会话选项 | 一个会话选项 |
 
 三条规则：
@@ -355,8 +363,8 @@ Claude Code、Antigravity 上核对过。每个 Agent 支持什么、我们对�
 - **Agent 没有的档位会报错**，而且是在启动任何东西之前。在 profile 上设置
   `effort_fallback: nearest` 后，虎符会改用该 Agent 最接近的一档，并在作业的警告里写明。
   `defaults.effort` 要宽松一些：遇到没有这一档的 Agent，就用 Agent 自己的默认值，并给出警告。
-- **具体模型的档位可能比 Agent 少。** Codex 会拒绝模型没有的档位；Claude Code、Antigravity 和 pi
-  会改用模型有的相邻一档。`hufu models` 会列出 Agent 公布的每个模型的档位。
+- **具体模型的档位可能比 Agent 少。** Codex 和 Grok Build 只接受模型公布的档位（Grok 4.7 为 `low`
+  到 `xhigh`）；Claude Code、Antigravity 和 pi 会改用模型有的相邻一档。`hufu models` 会列出 Agent 公布的每个模型的档位。
 - **模型 id 原样传给 Agent。** 虎符自己不维护模型列表，这个 id 存不存在由 Agent 判断。
 
 ### 在命令行里
@@ -457,6 +465,7 @@ $ hufu run -a codex -m gpt-6.2-sol -e high --dry-run "x"    # 只打印命令行
 | **M5** | 工作区之外：computer use 路由 | ✅ 已实现 |
 | **M5 之后** | 自更新（`hufu update`），以及带六个平台预编译程序的版本发布 | ✅ 已实现 |
 | **1.0** | 按各 Agent 最新版本全面更新适配器，新增 `xhigh` 和 `hufu models`，发布第一个正式版 | ✅ 已发布 |
+| **1.1** | Grok Build 适配器（Cursor 的 CLI 已并入 Grok Build）、Fable 5.2、固定 Codex 的审批策略、ACP 速度选项 | ✅ 已发布 |
 | **下一步** | 在 CI 里用真实 Agent 账号验证，更多分发渠道（crates.io、Homebrew），接入更多 Agent | ⚪ 待办 |
 
 详见 [doc/roadmap.md](doc/roadmap.md)。
@@ -506,7 +515,7 @@ hufu/
 
 ## 欢迎提 issue 和参与贡献
 
-虎符 1.0 是第一个正式版，你的反馈会让下一个版本更好。任何问题都欢迎
+虎符 1.0 是第一个正式版，1.1 跟进了各 Agent 的最新变化，你的反馈会让下一个版本更好。任何问题都欢迎
 [提 issue](https://github.com/kverona-ai/hufu/issues)：bug、某个 Agent 的表现和虎符预期的不一样、缺了
 某个模型或思考强度档位、使用上的疑问，或者新的想法。最有帮助的反馈会写明用的是哪个 Agent、什么版本
 （`hufu agents --probe`），运行了什么（`--dry-run` 会给出完整命令行），以及发生了什么

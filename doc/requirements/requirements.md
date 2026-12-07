@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Implemented in Hufu 1.0 (first in 0.1). How far each milestone has been verified is recorded in the [roadmap](../roadmap.md) |
-| **Last updated** | 2026-11-12 (many executors and accounts, one advisor, computer use assigned to any capable executor, one-command setup, configuration over MCP, three platforms) |
+| **Status** | Implemented in Hufu 1.1 (first in 0.1). How far each milestone has been verified is recorded in the [roadmap](../roadmap.md) |
+| **Last updated** | 2026-12-07 (Grok Build among the agents; earlier: many executors and accounts, one advisor, computer use assigned to any capable executor, one-command setup, configuration over MCP, three platforms) |
 | **Related** | [Research](../research/agent-landscape.md), [Architecture](../architecture/architecture.md), [Roadmap](../roadmap.md) |
 
 ## 1. Background
@@ -258,7 +258,7 @@ Background in the [computer-use study](../research/computer-use.md) and
 | ID | Requirement | Pri | Milestone |
 |---|---|---|---|
 | FR-63 | One command (`hufu up`) takes a machine with agents installed to a working setup: it detects the agents, writes a first configuration with default roles, registers Hufu with the agents, starts the daemon and reports what is still missing. Running it again changes nothing that is in place | P0 | M4 |
-| FR-64 | `hufu setup` registers Hufu's MCP server with any supported host (Claude Code, Codex, Cursor, Kimi Code, Antigravity), for the user or for one project, with a preview and a way back, and prints a snippet for any other host. Existing settings of the host are preserved and backed up | P0 | M4 |
+| FR-64 | `hufu setup` registers Hufu's MCP server with any supported host (Claude Code, Codex, Grok Build, Cursor, Kimi Code, Antigravity), for the user or for one project, with a preview and a way back, and prints a snippet for any other host. Existing settings of the host are preserved and backed up | P0 | M4 |
 | FR-66 | Install scripts for macOS, Linux and Windows fetch a prebuilt binary, verify its checksum, and can run the setup in the same step | P0 | M4 |
 
 ## 8. Non-functional requirements

@@ -15,17 +15,22 @@ use crate::common::{self, Collected};
 const DEFAULT: &[&str] = &["claude"];
 const MODEL_PAGE: &str = "https://code.claude.com/docs/en/model-config";
 /// Claude Code's model aliases and current model ids, with their default effort, from the model
-/// configuration page as of 2026-11-20. Claude Code has no command that lists models.
+/// configuration page as of 2026-12-07. Claude Code has no command that lists models.
 const MODELS: &[(&str, &str, Option<&str>)] = &[
-    ("default", "the account's default model", None),
-    ("best", "Fable where the account has it, otherwise the same model as `opus`", None),
-    ("fable", "Fable 5.1, unless ANTHROPIC_DEFAULT_FABLE_MODEL says otherwise", Some("high")),
+    (
+        "default",
+        "the account's default model (Opus 5.5 on most plans and providers, Sonnet 5.5 on Microsoft Foundry)",
+        None,
+    ),
+    ("best", "the same model as `opus`", Some("medium")),
+    ("fable", "Fable 5.2, unless ANTHROPIC_DEFAULT_FABLE_MODEL says otherwise; needs Fable access", Some("medium")),
     ("opus", "Opus 5.5 on the Anthropic API", Some("medium")),
     ("sonnet", "Sonnet 5.5 on the Anthropic API", Some("medium")),
     ("haiku", "Haiku 5.5 on the Anthropic API", Some("medium")),
     ("opus[1m]", "`opus` with a one-million-token context", Some("medium")),
     ("sonnet[1m]", "`sonnet` with a one-million-token context", Some("medium")),
     ("opusplan", "`opus` while planning, `sonnet` while carrying out the plan", None),
+    ("claude-fable-5-2", "Fable 5.2", Some("medium")),
     ("claude-fable-5-1", "Fable 5.1", Some("high")),
     ("claude-opus-5-5", "Opus 5.5", Some("medium")),
     ("claude-sonnet-5-5", "Sonnet 5.5", Some("medium")),
@@ -96,7 +101,7 @@ impl Adapter for ClaudeCli {
             provides: Vec::new(),
             notes: vec![
                 "read-only is plan mode; workspace-write is acceptEdits (file edits allowed, other tools need Claude Code's own allow rules); both pass `--permission-prompts none`, which needs Claude Code 2.1.259 or later".into(),
-                "models: an alias (best, fable, opus, sonnet, haiku, opus[1m], sonnet[1m], opusplan) or a full id such as claude-opus-5-5".into(),
+                "models: an alias (best, fable, opus, sonnet, haiku, opus[1m], sonnet[1m], opusplan) or a full id such as claude-opus-5-5 or claude-fable-5-2".into(),
                 "a model without a level falls back to the highest level it has below it (Opus 4.6 and Sonnet 4.6 have no xhigh); `native:ultracode` is xhigh with ultracode on".into(),
             ],
         }
@@ -165,7 +170,7 @@ impl Adapter for ClaudeCli {
         let efforts: Vec<String> = Effort::LOW_TO_MAX.iter().map(|e| e.to_string()).collect();
         Ok(ModelList {
             source: "documentation".into(),
-            from: format!("{MODEL_PAGE} (checked 2026-11-20)"),
+            from: format!("{MODEL_PAGE} (checked 2026-12-07)"),
             models: MODELS
                 .iter()
                 .map(|(id, about, effort)| ModelInfo {
@@ -179,7 +184,7 @@ impl Adapter for ClaudeCli {
             efforts,
             notes: vec![
                 "Claude Code has no command that lists models; newer models may exist, see the page above".into(),
-                "on Bedrock, Vertex AI or Microsoft Foundry the aliases resolve to older models".into(),
+                "on Amazon Bedrock, Claude Platform on AWS or Google Cloud, `sonnet` and `haiku` resolve to older models (`opus` is Opus 5.5 everywhere)".into(),
                 "Opus 4.6 and Sonnet 4.6 have no xhigh; a missing level falls back to the next lower one".into(),
             ],
         })
@@ -354,7 +359,10 @@ mod tests {
             r#"{"type":"system","subtype":"init","session_id":"sess-1","model":"m","tools":["Read"]}"#,
             r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Let me look."},{"type":"tool_use","id":"tu_1","name":"Edit","input":{"file_path":"src/a.rs"}}]},"parent_tool_use_id":null,"session_id":"sess-1"}"#,
             r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_1","is_error":false}]},"session_id":"sess-1"}"#,
+            // Since 2.1.333 stream-json carries `keep_alive` lines while background work finishes.
+            r#"{"type":"keep_alive"}"#,
             r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Edited."}]},"session_id":"sess-1"}"#,
+            r#"{"type":"keep_alive","session_id":"sess-1"}"#,
             r#"{"type":"result","subtype":"success","is_error":false,"result":"Edited.","session_id":"sess-1","total_cost_usd":0.02,"usage":{"input_tokens":5,"output_tokens":7,"cache_read_input_tokens":3},"permission_denials":[{"tool_name":"Bash","tool_use_id":"tu_2","tool_input":{"command":"rm x"}}]}"#,
         ] {
             parse_line(&mut c, &sink, line);

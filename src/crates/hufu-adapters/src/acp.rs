@@ -50,13 +50,20 @@ impl Adapter for Acp {
             },
             Some(path) => {
                 let program = common::Program { path: path.clone(), prefix: Vec::new() };
+                let version = common::first_line(&program, &["--version"], Duration::from_secs(10));
+                // Since 2026-11-30 `cursor-agent` can be Grok Build's unified CLI, whose ACP
+                // entry point is `grok agent stdio`.
+                let unified = version.as_deref().map(common::grok_unified).unwrap_or(false)
+                    && profile.command.get(1).map(String::as_str) != Some("agent");
                 ProbeResult {
                     installed: true,
                     path: Some(path.display().to_string()),
-                    version: common::first_line(&program, &["--version"], Duration::from_secs(10)),
+                    version,
                     authenticated: None,
                     detail: Some("login state is reported by the agent when a session opens".into()),
-                    hint: None,
+                    hint: unified.then(|| {
+                        format!("`{name}` is Grok Build's unified CLI; its ACP entry point is `grok agent stdio` (the `grok-acp` preset)")
+                    }),
                 }
             }
         }
@@ -241,6 +248,20 @@ pub(crate) fn models_of(opened: &Value, from: String) -> ModelList {
         if let Some(current) = option.get("currentValue").and_then(Value::as_str) {
             list.notes.push(format!("the session starts at thought level `{current}`"));
         }
+    }
+    // The `speed` category (stable since 2026-11-26) is a fast-mode switch or a speed selector.
+    if let Some(option) = find_option(&options, "speed") {
+        let id = option.get("id").and_then(Value::as_str).unwrap_or("speed");
+        let values: Vec<String> = option_values(option).into_iter().map(|(value, _)| value).collect();
+        let offered = if values.is_empty() { "on or off".to_string() } else { values.join(", ") };
+        let current = match option.get("currentValue") {
+            Some(Value::String(v)) => format!(", currently `{v}`"),
+            Some(Value::Bool(b)) => format!(", currently {}", if *b { "on" } else { "off" }),
+            _ => String::new(),
+        };
+        list.notes.push(format!(
+            "the agent offers a speed option `{id}` ({offered}{current}); Hufu leaves it as the agent's configuration sets it"
+        ));
     }
     if list.models.is_empty() {
         list.notes.push(
@@ -610,15 +631,22 @@ impl Client<'_> {
         };
         let opened = match open(self) {
             Err(Rpc::Error { code: -32000, .. }) if self.profile.auth_method.is_none() => {
-                // Not logged in. Try the agent's stored login once through a non-interactive
-                // method; Hufu never performs an interactive login.
-                match methods.iter().find(|(_, terminal)| !terminal) {
-                    Some((method, _)) => {
-                        match self.call("authenticate", json!({"methodId": method}), Some(HANDSHAKE)) {
-                            Ok(_) => open(self),
-                            Err(e) => return Err(self.rpc_failure("authenticate", e)),
+                // Not logged in. Try the agent's non-interactive methods in the order it lists
+                // them (Grok offers `xai.api_key`, then `cached_token`) until one is accepted;
+                // Hufu never performs an interactive login.
+                let mut last = None;
+                for (method, _) in methods.iter().filter(|(_, terminal)| !terminal) {
+                    match self.call("authenticate", json!({"methodId": method}), Some(HANDSHAKE)) {
+                        Ok(_) => {
+                            last = None;
+                            break;
                         }
+                        Err(e) => last = Some(e),
                     }
+                }
+                match last {
+                    Some(e) => return Err(self.rpc_failure("authenticate", e)),
+                    None if methods.iter().any(|(_, terminal)| !terminal) => open(self),
                     None => Err(Rpc::Error { code: -32000, message: "authentication required".into() }),
                 }
             }
@@ -1093,9 +1121,15 @@ mod tests {
     fn models_come_from_config_options_or_the_older_models_field() {
         let opened = json!({"configOptions": [
             {"id": "model", "category": "model", "currentValue": "b", "options": [{"value": "a", "name": "A"}, {"value": "b", "name": "b"}]},
-            {"id": "thinking", "currentValue": "high", "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]}
+            {"id": "thinking", "currentValue": "high", "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]},
+            {"id": "fast", "category": "speed", "type": "boolean", "currentValue": false}
         ]});
         let list = models_of(&opened, "x".into());
+        assert!(
+            list.notes.iter().any(|n| n.contains("speed option `fast` (on or off, currently off)")),
+            "{:?}",
+            list.notes
+        );
         assert_eq!(list.models.len(), 2);
         assert!(list.models[1].default && list.models[1].name.is_none());
         assert_eq!(list.models[0].name.as_deref(), Some("A"));

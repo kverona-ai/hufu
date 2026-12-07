@@ -11,6 +11,7 @@ pub mod codex_cli;
 pub mod common;
 pub mod cursor_cli;
 pub mod external;
+pub mod grok_cli;
 pub mod kimi_cli;
 pub mod pi;
 
@@ -28,6 +29,7 @@ impl Registry {
                 Box::new(codex_cli::CodexCli),
                 Box::new(agy_cli::AgyCli),
                 Box::new(cursor_cli::CursorCli),
+                Box::new(grok_cli::GrokCli),
                 Box::new(kimi_cli::KimiCli),
                 Box::new(pi::Pi),
                 Box::new(claude_cli::ClaudeCli),
@@ -55,7 +57,9 @@ mod tests {
     #[test]
     fn every_documented_adapter_kind_is_registered() {
         let r = Registry::builtin();
-        for kind in ["acp", "codex-cli", "agy-cli", "cursor-cli", "kimi-cli", "pi", "claude-cli", "external"] {
+        for kind in
+            ["acp", "codex-cli", "agy-cli", "cursor-cli", "grok-cli", "kimi-cli", "pi", "claude-cli", "external"]
+        {
             assert!(r.get(kind).is_some(), "missing adapter {kind}");
         }
         assert!(r.get("nope").is_none());

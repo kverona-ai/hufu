@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-pub const FLAVORS: &[&str] = &["codex", "agy", "cursor", "kimi", "pi", "claude", "acp", "external", "lcu"];
+pub const FLAVORS: &[&str] = &["codex", "agy", "cursor", "grok", "kimi", "pi", "claude", "acp", "external", "lcu"];
 
 /// The marker lines Hufu's mission driver puts into advisor prompts. The fakes key on them.
 pub const PLAN_MARKER: &str = "hufu:mission-plan";
@@ -335,6 +335,32 @@ impl Voice for Cursor {
     }
     fn auth_error(&mut self) -> i32 {
         eprintln!("Error: Not logged in. Please run `agent login`.");
+        1
+    }
+}
+
+/// Grok Build with `--output-format json`: nothing while it works, one JSON object at the end.
+/// The real CLI's object is not documented beyond `text`, `sessionId` and `stopReason`; the fake
+/// prints it over several lines, the harder of the two shapes for a reader.
+struct Grok {
+    session: String,
+}
+impl Voice for Grok {
+    fn start(&mut self, session: &str) {
+        // A session named with `--session-id` keeps its name.
+        if self.session.is_empty() {
+            self.session = session.to_string();
+        }
+    }
+    fn tool(&mut self, _id: &str, _kind: &str, _title: &str, _denied: bool) {}
+    fn say(&mut self, _text: &str) {}
+    fn finish(&mut self, text: Option<&str>) {
+        let object = json!({"text": text.unwrap_or(""), "sessionId": self.session, "stopReason": "end_turn",
+            "usage": {"inputTokens": 40, "outputTokens": 12}});
+        out(&serde_json::to_string_pretty(&object).unwrap_or_default());
+    }
+    fn auth_error(&mut self) -> i32 {
+        eprintln!("Error: not authenticated. Run `grok login` or set XAI_API_KEY.");
         1
     }
 }
@@ -718,7 +744,9 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
     };
     let rest = &args[1..];
     if rest.iter().any(|a| a == "--version") {
-        out(&format!("fake-{flavor} 0.0.1"));
+        // `HUFU_FAKE_VERSION` lets a test pose as another program, such as Grok Build's unified
+        // CLI behind `cursor-agent`.
+        out(&std::env::var("HUFU_FAKE_VERSION").unwrap_or_else(|_| format!("fake-{flavor} 0.0.1")));
         return 0;
     }
     match flavor {
@@ -781,6 +809,21 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
             let script = Script::new("cursor", prompt, flag(rest, &["--workspace"]), flag(rest, &["--resume"]), rest);
             perform(&script, &mut Cursor { session: String::new() })
         }
+        "grok" => {
+            if rest.first().map(String::as_str) == Some("models") {
+                out("grok-4.7");
+                out("fake-grok-fast");
+                return 0;
+            }
+            let Some(prompt) = flag(rest, &["-p", "--single"]) else {
+                return 0;
+            };
+            let resumed = flag(rest, &["-r", "--resume"]);
+            let named = flag(rest, &["-s", "--session-id"]);
+            let script = Script::new("grok", prompt, flag(rest, &["--cwd"]), resumed, rest);
+            let session = script.resumed.clone().or(named).unwrap_or_else(|| "fake-session-1".into());
+            perform(&script, &mut Grok { session })
+        }
         "kimi" => {
             let Some(prompt) = flag(rest, &["-p"]) else {
                 return 0;
@@ -825,6 +868,7 @@ pub fn adapter_of(flavor: &str) -> &'static str {
         "codex" => "codex-cli",
         "agy" => "agy-cli",
         "cursor" => "cursor-cli",
+        "grok" => "grok-cli",
         "kimi" => "kimi-cli",
         "pi" => "pi",
         "claude" => "claude-cli",

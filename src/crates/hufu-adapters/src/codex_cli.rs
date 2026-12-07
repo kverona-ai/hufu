@@ -29,6 +29,29 @@ const FORBIDDEN: &[&str] = &[
     "-a",
     "--add-dir",
 ];
+/// Configuration keys that decide what a run may do. A profile may not set them with `-c`.
+const FORBIDDEN_KEYS: &[&str] =
+    &["approval_policy", "approvals_reviewer", "sandbox_mode", "sandbox_workspace_write", "default_permissions"];
+
+/// Rejects `-c key=value` overrides in a profile's `args` that would change the tier.
+fn check_config_overrides(profile: &Profile) -> Result<(), AdapterError> {
+    let mut args = profile.args.iter();
+    while let Some(arg) = args.next() {
+        let value = match arg.as_str() {
+            "-c" | "--config" => args.next().map(String::as_str),
+            other => other.strip_prefix("--config=").or_else(|| other.strip_prefix("-c=")),
+        };
+        let key = value.and_then(|v| v.split('=').next()).map(str::trim).unwrap_or("");
+        if let Some(bad) = FORBIDDEN_KEYS.iter().find(|k| key == **k || key.starts_with(&format!("{k}."))) {
+            return Err(AdapterError(format!(
+                "profile `{}`: `args` may not set `{bad}` with -c because it changes the permission tier; \
+                 set `permission` on the task or profile instead",
+                profile.name
+            )));
+        }
+    }
+    Ok(())
+}
 
 pub struct CodexCli;
 
@@ -101,7 +124,8 @@ impl Adapter for CodexCli {
             provides: Vec::new(),
             notes: vec![
                 "which effort levels a model accepts depends on the model (GPT-6 Luna stops at max); Codex's `ultra` hands the work to subagents and is reachable as native:ultra".into(),
-                "models are chosen by id, for example gpt-6.2-sol (Codex's default) or gpt-6.2-astra; the `/model` picker lists them".into(),
+                "models are chosen by id, for example gpt-6.2-sol (Codex's default) or gpt-6.2-astra; GPT-5.6 Sol and Terra left the picker on 2026-12-02 and threads move to gpt-6.2-sol and gpt-6.1-terra from 2026-12-23".into(),
+                "read-only and workspace-write pin `approval_policy=\"never\"`, so an approval reviewer in config.toml cannot widen the sandbox; a profile may not set approval or sandbox keys with -c".into(),
                 "since Codex 0.169, `codex exec` ignores project configuration and project MCP servers in a directory Codex does not trust; trust it once with `codex exec --trust` or add `--trust` to the profile's args".into(),
             ],
         }
@@ -109,14 +133,25 @@ impl Adapter for CodexCli {
 
     fn plan(&self, profile: &Profile, req: &RunRequest) -> Result<LaunchPlan, AdapterError> {
         common::check_extra_args(profile, FORBIDDEN)?;
+        check_config_overrides(profile)?;
         let mut plan = common::plan_start(profile, DEFAULT);
         let a = &mut plan.args;
         a.push("exec".into());
         // Flags that are not global must come before the `resume` subcommand.
         a.extend(["--cd".into(), req.cwd.display().to_string()]);
+        // Since 0.174 `codex exec` honours the approval policy and reviewer of the user's
+        // config.toml, and an `auto_review` reviewer could approve a step outside the sandbox. The
+        // lower tiers pin `never`, Codex's setting for non-interactive runs: nothing escalates.
         match req.permission {
-            Tier::ReadOnly => a.extend(["--sandbox".into(), "read-only".into()]),
-            Tier::WorkspaceWrite => a.extend(["--sandbox".into(), "workspace-write".into()]),
+            Tier::ReadOnly => {
+                a.extend(["--sandbox".into(), "read-only".into(), "-c".into(), "approval_policy=\"never\"".into()])
+            }
+            Tier::WorkspaceWrite => a.extend([
+                "--sandbox".into(),
+                "workspace-write".into(),
+                "-c".into(),
+                "approval_policy=\"never\"".into(),
+            ]),
             Tier::FullAccess => a.push("--dangerously-bypass-approvals-and-sandbox".into()),
         }
         if let Some(level) = effort_value(&req.effort)? {
@@ -378,7 +413,22 @@ mod tests {
         let full = CodexCli.plan(&p, &request(Tier::FullAccess)).unwrap();
         assert!(full.args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
         assert!(!full.args.contains(&"--sandbox".to_string()));
+        for plan in [&ro, &ww] {
+            assert!(plan.args.windows(2).any(|w| w == ["-c", "approval_policy=\"never\""]), "{:?}", plan.args);
+        }
         assert_eq!(ro.stdin.as_deref(), Some("do the thing"));
+        for args in [
+            vec!["-c", "approval_policy=\"on-request\""],
+            vec!["--config=approvals_reviewer=\"auto_review\""],
+            vec!["-c", "sandbox_workspace_write.network_access=true"],
+        ] {
+            let mut bad = profile("codex-cli");
+            bad.args = args.iter().map(|a| a.to_string()).collect();
+            assert!(CodexCli.plan(&bad, &request(Tier::ReadOnly)).is_err(), "{args:?}");
+        }
+        let mut fine = profile("codex-cli");
+        fine.args = vec!["-c".into(), "model_reasoning_summary=\"concise\"".into()];
+        assert!(CodexCli.plan(&fine, &request(Tier::ReadOnly)).is_ok());
         assert_eq!(ro.args.last().map(String::as_str), Some("-"));
     }
 

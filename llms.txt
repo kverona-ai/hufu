@@ -2,7 +2,7 @@
 
 > Hufu is a local multi-agent dispatch layer with a pluggable commander: one self-contained
 > program, `hufu`, that lets any coding agent hand work to any other coding agent (Codex,
-> Antigravity, Cursor, Kimi Code, Claude Code, pi, any ACP agent) as background jobs, and lets any
+> Antigravity, Grok Build, Cursor, Kimi Code, Claude Code, pi, any ACP agent) as background jobs, and lets any
 > agent that speaks MCP drive and configure it. It runs on the user's own machine; there is no
 > server and no account.
 

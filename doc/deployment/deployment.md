@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Describes Hufu 1.0 as implemented. Releases are published with prebuilt binaries; 1.0.0 is the first stable one, after the pre-release `v0.1.0-alpha.1`. The install scripts and `hufu update` download the latest release and build from source only when no binary fits |
-| **Last updated** | 2026-11-20 (1.0.0; release text from `doc/releases/`) |
+| **Status** | Describes Hufu 1.1 as implemented. Releases are published with prebuilt binaries; 1.0.0 was the first stable one, after the pre-release `v0.1.0-alpha.1`, and 1.1.0 is the current one. The install scripts and `hufu update` download the latest release and build from source only when no binary fits |
+| **Last updated** | 2026-12-07 (1.1.0: Grok Build as an agent and a setup host) |
 | **Related** | [Agent install guide](../guide/agent-install.md), [User guide](../guide/user-guide.md), [Architecture](../architecture/architecture.md), [Cloud environment](cloud-environment.md), [Roadmap](../roadmap.md) |
 
 Hufu is deployed on a developer's own machine, next to the agents it drives. There is no server to
@@ -16,13 +16,13 @@ in one command.
 ```mermaid
 flowchart LR
     subgraph Machine["Developer machine (Linux, macOS or Windows)"]
-        HOST["Host agents over MCP<br/>Claude Code, Codex, Cursor, ..."]
+        HOST["Host agents over MCP<br/>Claude Code, Codex, Grok Build, ..."]
         HUFU["hufu"]
         HOME[("~/.hufu<br/>config, jobs, missions")]
         subgraph Installed["Installed and logged-in agents"]
             A1["codex"]
             A2["agy"]
-            A3["agent (Cursor)"]
+            A3["grok (Grok Build, and Cursor's CLI since 2026-11-30)"]
             A4["kimi"]
             A5["pi"]
             A6["claude"]
@@ -59,7 +59,8 @@ Hufu's.
 |---|---|---|
 | Codex | `npm install -g @openai/codex` | `codex login` |
 | Antigravity | Vendor installer | Run `agy` interactively once |
-| Cursor | `curl https://cursor.com/install -fsS \| bash` | `agent login`, or set `CURSOR_API_KEY` |
+| Grok Build (Cursor's CLI since 2026-11-30) | `curl -fsSL https://x.ai/cli/unified/install.sh \| bash`; Windows `irm https://x.ai/cli/unified/install.ps1 \| iex` | `grok login`, or set `XAI_API_KEY` |
+| Cursor (its own CLI) | `curl https://cursor.com/install -fsS \| bash`; after the move to Grok Build, `cursor-agent update --channel cursor` keeps it | `cursor-agent login`, or set `CURSOR_API_KEY` |
 | Kimi Code | Vendor installer | `kimi login` |
 | Claude Code | Vendor installer | Run `claude` interactively once |
 | pi | `npm install -g --ignore-scripts @earendil-works/pi-coding-agent` (needs Node.js ≥ 22.19) | Provider API key in the environment |
@@ -154,14 +155,15 @@ on the machine, or with the ones named by `--agent`.
 |---|---|---|
 | Claude Code | `claude mcp add --scope user hufu`, plus the skill under `~/.claude/skills/hufu/` | `.mcp.json` and `.claude/skills/hufu/` in the project |
 | Codex | A marked block in `~/.codex/config.toml` | |
-| Cursor | `~/.cursor/mcp.json` | |
+| Grok Build | A marked block in `~/.grok/config.toml` | A marked block in `.grok/config.toml` |
+| Cursor | `~/.cursor/mcp.json` | `.cursor/mcp.json` |
 | Kimi Code | `~/.kimi-code/mcp.json` | |
 | Antigravity | `~/.gemini/config/mcp_config.json` | |
 | Anything else | `hufu setup --agent generic --print` prints the entry to add by hand | |
 
 `--print` shows what would be written, `--remove` takes it out again. Files are edited in place:
 other servers stay, and the original is copied once to `<file>.hufu-bak`. Each agent's own
-configuration variable (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `CURSOR_CONFIG_DIR`, `KIMI_CODE_HOME`)
+configuration variable (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `CURSOR_CONFIG_DIR`, `KIMI_CODE_HOME`)
 is honoured.
 
 The Claude Code skill and a snippet for `CLAUDE.md` are in `src/integrations/claude-code/`. Both

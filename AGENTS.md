@@ -8,7 +8,7 @@ pointed at this repository where to go.
 
 Follow **[doc/guide/agent-install.md](doc/guide/agent-install.md)** from top to bottom. In short:
 
-1. Check that at least one agent program (`codex`, `agy`, `cursor-agent`, `kimi`, `claude` or `pi`) is
+1. Check that at least one agent program (`codex`, `agy`, `grok`, `cursor-agent`, `kimi`, `claude` or `pi`) is
    installed and logged in. Hufu installs no agents and logs in for nobody; that part is the user's.
    With none, `hufu up` sets nothing up: it lists how to install each agent and exits with code
    `10`. Pass that on to the user and run `hufu up` again afterwards.
@@ -60,6 +60,9 @@ The tools and the rules for them are in the
   `cargo test` must pass. Tests need no real agent, no login and no network.
 - A change that users can see updates the user guide and both `README.md` and `README.zh-CN.md` in
   the same pull request.
+- To refresh Hufu against every agent's latest release and publish a new version (the
+  maintainer says "升级hufu" or "upgrade hufu"), follow
+  [.claude/skills/upgrade-hufu/SKILL.md](.claude/skills/upgrade-hufu/SKILL.md).
 - Never run `hufu up` or `hufu setup` on a machine you are developing on without `--print`,
   `--project` or `--no-setup`, unless the user wants Hufu registered with the agents on it. Point
   `HUFU_HOME` at a scratch directory when you try things out.
