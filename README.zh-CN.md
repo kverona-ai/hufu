@@ -252,6 +252,12 @@ Grok Build 的统一版 CLI（`grok --version` 以 `2.` 开头）。虎符能识
 Cursor 的 CLI 已不在，并指向 `grok` profile，后者用 Grok Build 自己的参数驱动同一个程序。想继续用
 Cursor 自己的 CLI，运行 `cursor-agent update --channel cursor`。
 
+**Antigravity 遇到被拒的操作会停下。** 无头运行时，`agy` 一旦有需要批准的操作被拒（低于 `full-access`
+时最常见的是 shell 命令），就会不给答复直接结束这一轮。虎符会记下被拒的操作，在同一个会话里续跑，并告诉
+Agent 不做这个操作把任务完成，所以作业照样以 Agent 的答复结束，被拒的操作列在 `denied_actions` 里。同一个
+作业里这样停下三次后，作业以 `permission_denied` 失败。想让命令能跑，在
+`~/.gemini/antigravity-cli/settings.json` 的 `permissions.allow` 里加一条允许规则，或者给任务 `full-access`。
+
 ## 在任何 Agent 里使用
 
 `hufu setup` 会把虎符的 MCP 服务注册到 Claude Code、Codex、Grok Build、Cursor、Kimi Code 和 Antigravity

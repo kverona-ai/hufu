@@ -252,6 +252,7 @@ daemon prunes hourly, and `hufu prune` does it on demand.
 | Exit 10, `agent_unavailable` | The agent's program is not on `PATH` | Install it, or set the profile's `command` |
 | Exit 10, `auth_required` | No saved login, or the variable named in the message is not exported | Log the agent in once, interactively; export the variable |
 | `failed: empty_output` | The agent exited without an answer | `hufu logs <job> --raw --stderr` shows what it printed |
+| `failed: permission_denied` from an `agy` job | Antigravity kept ending its turn at an action that needs approval, also after Hufu resumed it three times | Allow the action in `permissions.allow` of `~/.gemini/antigravity-cli/settings.json`, give the task `full-access`, or resume the conversation with other instructions |
 | `failed: tier_violated` | A read-only job changed files | Use `workspace-write` if writing was intended |
 | Submission refused: tier not supported | The agent cannot enforce that tier headlessly | Use a supported tier with worktree isolation, or the agent's ACP profile |
 | Job shows `lost` | The runner was killed, or the machine slept or restarted | `hufu resume`, or run again. With the daemon and `--retry` this is automatic |

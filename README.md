@@ -265,6 +265,14 @@ and `agent` at Grok Build's unified CLI (`grok --version` starts with `2.`). Huf
 drives the same program with Grok Build's own flags. To keep Cursor's own CLI, run
 `cursor-agent update --channel cursor`.
 
+**Antigravity stops at a denied action.** In a headless run, `agy` ends its turn without an answer
+as soon as it is refused an action that needs approval (most often a shell command below
+`full-access`). Hufu records the denied action, resumes the same conversation and tells the agent
+to finish without it, so the job ends with the agent's answer; the action is listed under
+`denied_actions`. After three such stops in one job, the job fails with `permission_denied`. To let
+the command run, add an allow rule to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`
+or give the task `full-access`.
+
 ## Use it from any agent
 
 `hufu setup` registers Hufu's MCP server with Claude Code, Codex, Grok Build, Cursor, Kimi Code

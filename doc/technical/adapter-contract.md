@@ -215,7 +215,7 @@ Notes:
 |---|---|
 | Codex ◐ | Failed or declined command items in the `--json` event stream |
 | Cursor ✅ | `tool_call` events that complete as rejected |
-| Antigravity ✅ | Step events whose tool error is a permission denial; the process still exits `0`, so this check is mandatory |
+| Antigravity ✅ | Step events whose tool error is a permission denial, else the result's `denied_actions`, else the "no output produced" notice on stderr; the process still exits `0`, so this check is mandatory. A denial also ends the turn, and the adapter resumes it (section 5.2) |
 | Claude Code ◐ | `permission_denials` in the result event |
 | ACP | Hufu's own `reject` answers |
 | Grok Build | Not reported: `dontAsk` denies without a word, and the JSON result has no list of denials |
@@ -300,7 +300,7 @@ codex exec --cd <cwd> --sandbox <tier> [-m <model>] [-c model_reasoning_effort="
 
 ### 5.2 Antigravity (`agy`) CLI
 
-Evidence: ✅ vendor documentation.
+Evidence: ✅ vendor documentation; 🖥 output of the installed 1.5.25 where marked.
 
 ```text
 agy -p <prompt> --output-format stream-json [--mode plan|accept-edits --sandbox | --dangerously-skip-permissions] \
@@ -322,8 +322,15 @@ agy acp                                                      # preset `agy-acp`
   ([#76](https://github.com/google-antigravity/antigravity-cli/issues/76)) ⚠️. The adapter treats
   "exit 0, no result event" as `empty_output`. Hufu does not run `agy` under a pseudo-terminal; if
   an installed version is affected, the job fails clearly and upgrading `agy` is the fix.
-- **Soft denial.** Without `--dangerously-skip-permissions`, actions needing approval are skipped
-  and the process exits `0`. Denial detection is mandatory.
+- **Soft denial ends the turn.** Without `--dangerously-skip-permissions`, an action that needs
+  approval is denied, and `agy` then ends the turn at once: the result says `SUCCESS` with an empty
+  `response` and lists the action under `denied_actions`, stderr says "no output produced", and
+  the process exits `0` (seen with 1.5.25 🖥). The adapter records the denial and resumes the
+  conversation (`--conversation <id>`, same flags) with a prompt that says the action was denied
+  and asks the agent to finish the task without it, at most three times per job. If a turn still
+  ends that way, the job fails with `permission_denied` and a detail that says how to allow the
+  action. Usage is added up over the turns. A denied or failed tool step ends with state `ERROR`;
+  files are named `Path` (1.5.25) or `AbsolutePath`/`TargetFile` (earlier versions).
 - **No default timeout.** Hufu's own timers apply.
 - Unknown model ids exit non-zero; they do not fall back.
 - Resume: `--conversation <id>` using `conversation_id` from the result.

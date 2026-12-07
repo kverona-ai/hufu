@@ -379,6 +379,9 @@ pub fn looks_like_denial(text: &str) -> bool {
         "not allowed",
         "sandbox",
         "soft-denied",
+        "auto-denied",
+        "denied permission",
+        "permission check failed",
         "rejected",
     ]
     .iter()
