@@ -1,19 +1,14 @@
-//! Operations shared by the command line and the MCP server: listing agents, editing
-//! configuration, pruning old records.
+//! Operations shared by the command line and the MCP server: listing agents and editing
+//! configuration. Pruning is in [`crate::prune`].
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use hufu_contract::time::{now_ms, parse_duration, parse_rfc3339};
 use hufu_contract::{AdapterRegistry, Capabilities, Effort, ModelList, ProbeResult};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::config::{self, Config, Home, Loaded, Strategy};
 use crate::error::{HufuError, Result};
-use crate::mission;
-use crate::store;
-use crate::workspace;
 
 /// One row of `hufu agents`.
 #[derive(Clone, Debug, Serialize)]
@@ -297,103 +292,6 @@ pub fn config_get(config: &Config, key: Option<&str>) -> Result<Value> {
             config::get_path(&all, k).cloned().ok_or_else(|| HufuError::usage(format!("no configuration key `{k}`")))
         }
     }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Pruning
-// ---------------------------------------------------------------------------------------------
-
-#[derive(Clone, Debug, Default)]
-pub struct PruneOptions {
-    /// Remove finished jobs older than this. Default: `retention.max_age`.
-    pub older_than: Option<Duration>,
-    /// Keep at most this many finished jobs. Default: `retention.max_jobs`.
-    pub keep: Option<usize>,
-    /// Also remove worktrees that jobs and missions left behind. Their branches are kept.
-    pub worktrees: bool,
-    pub dry_run: bool,
-}
-
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct PruneReport {
-    pub removed_jobs: Vec<String>,
-    pub removed_missions: Vec<String>,
-    pub removed_worktrees: Vec<String>,
-    /// Finished jobs that are due but still have a worktree; pass `--worktrees` to remove them.
-    pub kept_for_worktree: Vec<String>,
-    pub remaining_jobs: usize,
-    pub dry_run: bool,
-}
-
-/// Removes old finished jobs and missions. Running work is never touched.
-pub fn prune(home: &Home, config: &Config, opts: &PruneOptions) -> Result<PruneReport> {
-    let max_age = opts
-        .older_than
-        .unwrap_or_else(|| parse_duration(&config.retention.max_age).unwrap_or(Duration::from_secs(30 * 86400)));
-    let keep = opts.keep.unwrap_or(config.retention.max_jobs);
-    let now = now_ms();
-    let mut report = PruneReport { dry_run: opts.dry_run, ..PruneReport::default() };
-
-    let missions = mission::list(home);
-    let live_missions: Vec<&str> = missions.iter().filter(|m| !m.state.is_terminal()).map(|m| m.id.as_str()).collect();
-    let jobs = store::list_jobs(home);
-    let finished: Vec<&store::JobState> = jobs
-        .iter()
-        .filter(|j| j.state.is_terminal() && !j.mission.as_deref().map(|m| live_missions.contains(&m)).unwrap_or(false))
-        .collect();
-    let excess = finished.len().saturating_sub(keep);
-    for (i, job) in finished.iter().enumerate() {
-        let ended = job.finished_at.as_deref().and_then(parse_rfc3339).unwrap_or(now);
-        let old = now.saturating_sub(ended) > max_age.as_millis() as u64;
-        if !(old || i < excess) {
-            continue;
-        }
-        let worktree = home.worktrees().join(&job.id);
-        if worktree.exists() {
-            if !opts.worktrees {
-                report.kept_for_worktree.push(job.id.clone());
-                continue;
-            }
-            report.removed_worktrees.push(worktree.display().to_string());
-            if !opts.dry_run {
-                let repo = job.workspace.as_ref().and_then(|w| w.repo.clone()).map(PathBuf::from);
-                match repo {
-                    Some(repo) => {
-                        workspace::remove_worktree(&repo, &worktree);
-                    }
-                    None => {
-                        let _ = std::fs::remove_dir_all(&worktree);
-                    }
-                }
-            }
-        }
-        report.removed_jobs.push(job.id.clone());
-        if !opts.dry_run {
-            store::remove_job(home, &job.id)?;
-        }
-    }
-    for m in missions.iter().filter(|m| m.state.is_terminal()) {
-        let ended = m.finished_at.as_deref().and_then(parse_rfc3339).unwrap_or(now);
-        if now.saturating_sub(ended) <= max_age.as_millis() as u64 {
-            continue;
-        }
-        let worktree = home.worktrees().join(&m.id);
-        if worktree.exists() {
-            if !opts.worktrees {
-                continue;
-            }
-            report.removed_worktrees.push(worktree.display().to_string());
-            if !opts.dry_run {
-                workspace::remove_worktree(Path::new(&m.cwd), &worktree);
-            }
-        }
-        report.removed_missions.push(m.id.clone());
-        if !opts.dry_run {
-            let _ = std::fs::remove_dir_all(home.mission(&m.id));
-        }
-    }
-    report.remaining_jobs = jobs.len() - if opts.dry_run { 0 } else { report.removed_jobs.len() };
-    Ok(report)
 }
 
 #[cfg(test)]

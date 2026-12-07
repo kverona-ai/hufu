@@ -219,7 +219,7 @@ Hufu does not install these units itself.
 | See what is running | `hufu status`; `hufu status --all` |
 | Follow a job | `hufu logs <job> --follow` |
 | Stop a job | `hufu cancel <job>`; `--force` to skip the grace period |
-| Clean up old jobs | `hufu prune --older-than 30d`; add `--worktrees` for leftover worktrees |
+| Free disk space | Happens on its own once an hour. By hand: `hufu prune --dry-run` shows what would go and what Hufu uses; `hufu prune --worktrees-older-than 0s` removes every worktree of finished work (branches stay) |
 | Back up | Copy `~/.hufu/config.yaml`. Job data is disposable |
 | See whether a newer release exists | `hufu update --check` |
 | Upgrade | `hufu update`. It downloads and checks the newest release, replaces the program, restarts the daemon if one was running and runs `hufu doctor`. Running jobs keep the binary they started with |
@@ -241,9 +241,14 @@ Hufu does not install these units itself.
   `hufu update` also accepts a local directory there.
 - With no release to download, it builds from source with cargo, like the install scripts.
 
-**Disk use.** A job directory holds the raw agent output, which can reach tens of megabytes for
-long runs. `retention` in the configuration bounds it (30 days and 2000 jobs by default); the
-daemon prunes hourly, and `hufu prune` does it on demand.
+**Disk use.** Most of it is worktrees: a job or mission with `isolation: worktree` leaves a full
+checkout of the repository under `~/.hufu/worktrees`. A job directory holds the raw agent output,
+which can reach tens of megabytes for long runs. `retention` in the configuration bounds both:
+worktrees unused for 30 days, records older than 30 days and beyond 2000 jobs are removed once an
+hour, by the daemon or, without one, by the runner of a job that ends. Branches stay, and
+uncommitted changes in a worktree are committed to its branch first. `hufu prune` (or `hufu_prune`
+from an agent) does it on demand; see
+[Freeing disk space](../guide/user-guide.md#freeing-disk-space).
 
 ## 9. Troubleshooting
 

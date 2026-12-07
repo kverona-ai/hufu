@@ -6,6 +6,7 @@ use hufu_core::doctor::{DoctorReport, SelfTest};
 use hufu_core::error::exit;
 use hufu_core::mission::Mission;
 use hufu_core::ops::{AgentView, ModelsView};
+use hufu_core::prune::{PruneReport, human_bytes};
 use hufu_core::store::{JobResult, JobState, State, Verdict};
 
 /// Prints rows as aligned columns.
@@ -382,5 +383,61 @@ pub fn mission(m: &Mission) {
             })
             .collect();
         table(&["TASK", "STATE", "AGENT", "ROUNDS", "LAST JOB", "TITLE"], &rows);
+    }
+}
+
+pub fn prune(r: &PruneReport) {
+    let (verb, freeing) = if r.dry_run { ("would remove", "would free") } else { ("removed", "freed") };
+    println!(
+        "{verb} {} worktree(s), {} job(s), {} mission(s); {freeing} {}; {} job(s) remain",
+        r.removed_worktrees.len(),
+        r.removed_jobs.len(),
+        r.removed_missions.len(),
+        human_bytes(r.freed_bytes),
+        r.remaining_jobs
+    );
+    for path in &r.removed_worktrees {
+        println!("  worktree {path}");
+    }
+    println!(
+        "limits: worktrees unused for {}, records older than {}, at most {} finished jobs",
+        r.limits.worktrees, r.limits.records, r.limits.keep_jobs
+    );
+    if !r.saved_worktrees.is_empty() {
+        println!(
+            "{} worktree(s) had uncommitted changes; they were committed to the worktree's branch first",
+            r.saved_worktrees.len()
+        );
+    }
+    if !r.kept_for_worktree.is_empty() {
+        println!(
+            "{} finished job(s) or mission(s) keep their record while their worktree stays; `--worktrees` removes both (branches stay)",
+            r.kept_for_worktree.len()
+        );
+    }
+    if let Some(d) = &r.disk {
+        println!(
+            "Hufu {} {} in {}: worktrees {}, jobs {}, missions {}, other {}",
+            if r.dry_run { "uses" } else { "now uses" },
+            human_bytes(d.total_bytes),
+            d.home,
+            human_bytes(d.worktrees_bytes),
+            human_bytes(d.jobs_bytes),
+            human_bytes(d.missions_bytes),
+            human_bytes(d.other_bytes)
+        );
+    }
+    if let Some(last) = &r.last_automatic {
+        println!(
+            "automatic cleanup last ran at {} ({} worktree(s), {} job(s), {} mission(s), {})",
+            last.at,
+            last.removed_worktrees,
+            last.removed_jobs,
+            last.removed_missions,
+            human_bytes(last.freed_bytes)
+        );
+    }
+    for e in &r.errors {
+        eprintln!("not removed: {e}");
     }
 }

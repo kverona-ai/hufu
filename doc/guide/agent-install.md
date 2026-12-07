@@ -270,6 +270,7 @@ MCP tools in any session started afterwards.
 | Remove a pool | `hufu pool remove <name>` | `hufu_pool_remove` |
 | Write a first configuration | `hufu init` | `hufu_init` |
 | Register with more hosts | `hufu setup` | `hufu_setup` |
+| Free disk space (old worktrees and records) | `hufu prune --dry-run`, then `hufu prune` | `hufu_prune` |
 
 Add `--project` (or `"project": true`) to write to `.hufu/config.yaml` of the current project
 instead of the user-wide file.

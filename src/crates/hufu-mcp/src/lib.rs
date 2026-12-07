@@ -35,7 +35,8 @@ pub struct Server<'a> {
 const INSTRUCTIONS: &str = "Hufu dispatches work to other coding agents as background jobs. Call hufu_agents to see the available profiles and pools, \
 hufu_submit to start a job (it returns at once), hufu_wait or hufu_status to follow it, and hufu_result to read the outcome. Read both `state` (did the run finish) \
 and `verdict` (did it pass its acceptance checks). Ask for the lowest permission tier that works. hufu_doctor, hufu_profile_set, hufu_pool_set and hufu_config_set \
-inspect and change Hufu's configuration; every change is validated before it is written.";
+inspect and change Hufu's configuration; every change is validated before it is written. hufu_prune frees the disk space finished work left behind \
+(old worktrees and records; branches are kept): call it with dry_run first.";
 
 fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message.into()}})

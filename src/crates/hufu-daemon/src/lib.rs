@@ -1,6 +1,6 @@
 //! The optional Hufu daemon. Without it every job's runner waits for its own turn; with it, queued
 //! jobs are started in order, lost jobs are restarted when their retry policy allows, and old
-//! records are pruned.
+//! records and worktrees are cleaned up once an hour.
 //!
 //! The daemon keeps no state of its own: everything it knows is in the job store, so it can be
 //! stopped and started at any time.
@@ -12,7 +12,7 @@ use hufu_contract::time::{now_rfc3339, parse_rfc3339};
 use hufu_contract::{proc, reason};
 use hufu_core::config::{self, Config, Home};
 use hufu_core::error::{HufuError, Result};
-use hufu_core::ops::{self, PruneOptions};
+use hufu_core::prune;
 use hufu_core::slots;
 use hufu_core::store::{self, State};
 use hufu_core::submit::{self, DaemonInfo};
@@ -108,7 +108,11 @@ pub fn run(home: &Home, version: &str) -> Result<()> {
     let mut beat = Instant::now();
     let started_ms = hufu_contract::time::now_ms();
     let mut launched = BTreeMap::new();
-    let mut config = config::load(home, &home.root).map(|l| l.config).unwrap_or_default();
+    let first = config::load(home, &home.root).map(|l| l.config);
+    // Nothing is cleaned up on the strength of a configuration that could not be read: the
+    // defaults might remove what the user's own file keeps.
+    let mut config_ok = first.is_ok();
+    let mut config = first.unwrap_or_default();
     let mut config_read = Instant::now();
     let mut pruned: Option<Instant> = None;
     loop {
@@ -127,13 +131,14 @@ pub fn run(home: &Home, version: &str) -> Result<()> {
         if config_read.elapsed() > Duration::from_secs(5) {
             if let Ok(loaded) = config::load(home, &home.root) {
                 config = loaded.config;
+                config_ok = true;
             }
             config_read = Instant::now();
         }
         requeue_lost(home, started_ms);
         start_queued(home, &config, &mut launched);
-        if pruned.map(|t| t.elapsed() > Duration::from_secs(3600)).unwrap_or(true) {
-            let _ = ops::prune(home, &config, &PruneOptions::default());
+        if config_ok && pruned.map(|t| t.elapsed() > prune::AUTO_EVERY).unwrap_or(true) {
+            let _ = prune::auto(home, &config);
             pruned = Some(Instant::now());
         }
         std::thread::sleep(Duration::from_millis(400));

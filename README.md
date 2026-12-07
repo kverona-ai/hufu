@@ -168,6 +168,7 @@ flowchart LR
 | 📜 **One task spec** | The same YAML drives Codex, Antigravity, Grok Build, Cursor, Kimi Code, Claude Code, pi and any ACP agent |
 | 👥 **Many executors, many accounts** | Any number of profiles, including several accounts of the same agent. Pools fail over or rotate between them. [Who gets the work](#who-gets-the-work) |
 | 💾 **Jobs outlive sessions** | State, logs and results live on disk. Lose the session, keep the work |
+| 🧹 **Cleans up after itself** | Worktrees nobody has used for 30 days are removed on their own, their branches kept. Clean up any time by hand or from your agent. [Keep the disk tidy](#keep-the-disk-tidy) |
 | 🔒 **Explicit permissions** | Three tiers, `read-only`, `workspace-write`, `full-access`, translated per agent. A tier an agent cannot honour is refused, never widened, and a read-only job that changed files is failed |
 | 🎚️ **Model and effort per task** | Choose the model and the reasoning effort per task, per profile or as a default. One effort scale, `low` to `xhigh` and `max`, is mapped to each agent's own control; an unmappable level is an error, not a silent skip. Hufu asks each agent which models it offers. [How to set them](#choose-the-model-and-the-effort) |
 | ✅ **Tally check** | Exit code `0` is not success. Acceptance checks decide whether work is accepted |
@@ -277,8 +278,8 @@ or give the task `full-access`.
 
 `hufu setup` registers Hufu's MCP server with Claude Code, Codex, Grok Build, Cursor, Kimi Code
 and Antigravity (`hufu setup --agent generic --print` shows the snippet for any other host). The
-connected agent then has 23 tools: dispatch and follow jobs, list each agent's models, run
-missions, and read and change Hufu's configuration, including adding profiles and pools. "Add my second Codex account to Hufu
+connected agent then has 24 tools: dispatch and follow jobs, list each agent's models, run
+missions, free disk space, and read and change Hufu's configuration, including adding profiles and pools. "Add my second Codex account to Hufu
 and make a pool of both" is a sentence you can type into any of them.
 
 The next two sections show the two things people ask for most from inside an agent:
@@ -487,6 +488,37 @@ More in the user guide: [pools](doc/guide/user-guide.md#pools),
 [model and effort](doc/guide/user-guide.md#model-and-effort) and
 [missions](doc/guide/user-guide.md#7-missions).
 
+## Keep the disk tidy
+
+A job or mission with `isolation: worktree` works in a git worktree of its own, a full checkout of
+the repository under `~/.hufu/worktrees`. Hufu removes these on its own once no job has used them
+for 30 days, together with job records older than 30 days. You can clean up at any time, or let
+your agent do it:
+
+> How much disk is Hufu using? Clean up the worktrees nobody has touched for a week.
+
+```jsonc
+// hufu_prune, first as a dry run, then without it once you agree
+{ "worktrees_older_than": "7d", "dry_run": true }
+```
+
+The answer lists what goes, the bytes freed and what Hufu uses on disk now. The same from the
+command line:
+
+```console
+$ hufu prune --dry-run                    # what would go, and what Hufu uses on disk
+$ hufu prune --worktrees-older-than 7d
+```
+
+- Nothing that is still running is touched: no running or queued job, no mission that has not
+  ended, and no worktree one of them works in.
+- The branch `hufu/<job>` always stays, so the work can still be merged. Changes left uncommitted
+  in a worktree are committed to its branch before the worktree goes.
+- The cleanup runs once an hour, in the daemon or, without one, after a job ends.
+  `retention.worktree_max_age` sets the 30 days, and `off` keeps worktrees until you remove them.
+
+Details: [Freeing disk space](doc/guide/user-guide.md#freeing-disk-space).
+
 ## Roadmap
 
 | Milestone | Theme | Status |
@@ -500,6 +532,7 @@ More in the user guide: [pools](doc/guide/user-guide.md#pools),
 | **Since M5** | Self-update (`hufu update`) and releases with prebuilt binaries for six platforms | ✅ Implemented |
 | **1.0** | Every adapter refreshed against its agent's latest release, `xhigh`, `hufu models`, first stable release | ✅ Released |
 | **1.1** | Grok Build adapter (Cursor's CLI became Grok Build), Fable 5.2, Codex approvals pinned, ACP speed option | ✅ Released |
+| **Since 1.1** | Disk cleanup: old worktrees removed on their own, `hufu prune` for all of Hufu's disk use, `hufu_prune` for agents | ✅ Implemented |
 
 Details: [doc/roadmap.md](doc/roadmap.md).
 

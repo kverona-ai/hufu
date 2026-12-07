@@ -4,9 +4,11 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use hufu_contract::Tier;
+use hufu_contract::time::parse_duration;
 use hufu_core::config::{self, Grant, Loaded, Route};
 use hufu_core::error::{HufuError, Result};
 use hufu_core::mission::{self, MissionSpec};
+use hufu_core::prune::{self, PruneOptions};
 use hufu_core::spec::{ComputerUseOverride, TaskSpec};
 use hufu_core::store::{self, JobState};
 use hufu_core::submit::{self, Context, Options};
@@ -182,6 +184,23 @@ const TOOLS: &[Tool] = &[
         title: "Check the installation",
         description: "Reports which agents are installed and logged in, configuration problems, the default roles, the computer-use setup and what to do next. `self_test` also runs real jobs against built-in fake agents.",
         schema: || obj(json!({"self_test": {"type": "boolean"}}), &[]),
+    },
+    Tool {
+        name: "hufu_prune",
+        title: "Free disk space",
+        description: "Removes what Hufu keeps on disk for finished work: git worktrees of isolated jobs and missions that no job has used for `worktrees_older_than` (default retention.worktree_max_age, 30d), records of finished jobs and missions older than `older_than` (default retention.max_age, 30d), and leftovers whose record is gone. Jobs and missions that have not ended are never touched. Branches hufu/<id> are kept, and uncommitted changes in a worktree are committed to its branch before it goes, so no work is lost. Returns what was removed, `freed_bytes` and `disk`, what Hufu uses now. Call it with `dry_run` first and tell the user what would go and how much space that frees. The same cleanup also runs on its own once an hour.",
+        schema: || {
+            obj(
+                json!({
+                    "worktrees_older_than": {"type": "string", "description": "Remove worktrees unused this long, for example 7d or 0s for all of them; `off` keeps every worktree."},
+                    "older_than": {"type": "string", "description": "Remove records of finished jobs and missions older than this, for example 30d."},
+                    "keep": {"type": "integer", "minimum": 0, "description": "Keep at most this many finished jobs."},
+                    "worktrees": {"type": "boolean", "description": "Also remove the worktree of every record this run removes, however recently it was used."},
+                    "dry_run": {"type": "boolean", "description": "Report what would be removed and what Hufu uses on disk; remove nothing."}
+                }),
+                &[],
+            )
+        },
     },
     Tool {
         name: "hufu_config_get",
@@ -542,6 +561,36 @@ pub fn call(server: &Server, name: &str, args: &Value) -> Result<Value> {
                 v["self_test"] = json!(doctor::self_test(adapters));
             }
             Ok(v)
+        }
+        "hufu_prune" => {
+            let (loaded, _) = server.load(None)?;
+            let limit = |key: &str| {
+                text(args, key)
+                    .map(|t| parse_duration(t).map_err(|e| HufuError::usage(format!("{key}: {e}"))))
+                    .transpose()
+            };
+            let worktrees_older_than = match text(args, "worktrees_older_than") {
+                Some(t) => {
+                    Some(config::parse_limit(t).map_err(|e| HufuError::usage(format!("worktrees_older_than: {e}")))?)
+                }
+                None => None,
+            };
+            let keep = match args.get("keep") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    Some(v.as_u64().ok_or_else(|| HufuError::usage("keep: expected a whole number of jobs"))? as usize)
+                }
+            };
+            let opts = PruneOptions {
+                older_than: limit("older_than")?,
+                keep,
+                worktrees_older_than,
+                worktrees: flag(args, "worktrees"),
+                measure: true,
+                dry_run: flag(args, "dry_run"),
+            };
+            let report = prune::prune(home, &loaded.config, &opts)?;
+            serde_json::to_value(report).map_err(|e| HufuError::internal(e.to_string()))
         }
         "hufu_config_get" => {
             let (loaded, _) = server.load(None)?;

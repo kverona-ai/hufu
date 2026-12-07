@@ -211,6 +211,41 @@ pub fn changed_since(worktree: &Path, base: &str) -> Vec<String> {
     out
 }
 
+/// The repository a worktree belongs to, read from the worktree's `.git` file
+/// (`gitdir: <repo>/.git/worktrees/<name>`). `None` when that repository is gone.
+pub fn main_repo_of(worktree: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(worktree.join(".git")).ok()?;
+    let gitdir = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
+    let gitdir = if gitdir.is_absolute() { gitdir } else { worktree.join(gitdir) };
+    // `<common>/worktrees/<name>`: the common directory is `<repo>/.git`, or a bare repository.
+    let common = gitdir.parent()?.parent()?;
+    let repo = if common.file_name().map(|n| n == ".git").unwrap_or(false) { common.parent()? } else { common };
+    repo.is_dir().then(|| repo.to_path_buf())
+}
+
+/// Commits what a worktree holds uncommitted to the branch it is on, so that removing the
+/// worktree loses nothing. `Ok(true)` when a commit was made. An error when there is something to
+/// save but no branch to save it on. A worktree git can no longer read (its repository is gone)
+/// has no branch left to save to, and counts as nothing to save.
+pub fn save_uncommitted(worktree: &Path, message: &str) -> std::result::Result<bool, String> {
+    if !worktree.join(".git").exists() {
+        return Ok(false);
+    }
+    let Some(status) = git(worktree, &["status", "--porcelain"]).filter(Captured::ok) else {
+        return Ok(false);
+    };
+    if status.stdout.trim().is_empty() {
+        return Ok(false);
+    }
+    if git_ok(worktree, &["symbolic-ref", "-q", "HEAD"]).is_none() {
+        return Err("it has uncommitted changes and is not on a branch to save them to".into());
+    }
+    match commit_all(worktree, message) {
+        Some(_) => Ok(true),
+        None => Err("its uncommitted changes could not be committed to its branch".into()),
+    }
+}
+
 /// Removes a job's worktree. Its branch is kept.
 pub fn remove_worktree(repo: &Path, path: &Path) -> bool {
     let target = path.display().to_string();
