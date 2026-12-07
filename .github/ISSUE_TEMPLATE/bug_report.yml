@@ -19,7 +19,7 @@ body:
     attributes:
       label: Hufu version
       description: The output of `hufu --version`.
-      placeholder: hufu 1.1.0
+      placeholder: hufu 1.1.1
     validations:
       required: true
   - type: dropdown

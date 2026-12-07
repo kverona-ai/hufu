@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | M0 to M5 are implemented, the adapters follow each agent's documentation as of 2026-12-07, and Hufu 1.1.0 is the current stable release (1.0.0 was the first). Every adapter has been verified by the maintainer against the real, logged-in agents on their own Mac |
+| **Status** | M0 to M5 are implemented, the adapters follow each agent's documentation as of 2026-12-07, and Hufu 1.1.1 is the current stable release (1.0.0 was the first). Every adapter has been verified by the maintainer against the real, logged-in agents on their own Mac |
 | **Last updated** | 2026-12-07 (1.1: Grok Build adapter after Cursor's merge into it, Codex approvals pinned, Fable 5.2, ACP speed option; every adapter verified against the real agents) |
 | **Related** | [Requirements](requirements/requirements.md), [Architecture](architecture/architecture.md), [User guide](guide/user-guide.md) |
 
@@ -175,6 +175,7 @@ install scripts and `hufu update` now serve it.
 | Codex: `read-only` and `workspace-write` pin `approval_policy="never"`; a profile may not override approval or sandbox keys with `-c` | Since 0.174 `codex exec` honours the configured approval policy and reviewer |
 | Claude Code: Fable 5.2 in Hufu's copy of the model page; `best` is `opus`; `keep_alive` stream lines are skipped | |
 | ACP: `hufu models` names a `speed` option; an agent that needs a login is tried with each non-interactive method in turn | |
+| 1.1.1: an `agy` turn that Antigravity ends at a denied action is resumed in the same conversation, and the denial is listed | Antigravity 1.5.25 ends a headless turn at the first action that needs approval, with an empty answer and exit code `0` |
 
 ## Later
 
