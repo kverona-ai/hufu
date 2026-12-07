@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | M0 to M5 are implemented, the adapters follow each agent's documentation as of 2026-12-07, and Hufu 1.1.0 is the current stable release (1.0.0 was the first). What remains open is live verification against real, logged-in agents |
+| **Status** | M0 to M5 are implemented, the adapters follow each agent's documentation as of 2026-12-07, and Hufu 1.1.0 is the current stable release (1.0.0 was the first). Hufu runs on the maintainer's Mac with real, logged-in agents; what remains open is a recorded check of each adapter against its real agent, and runs in CI |
 | **Last updated** | 2026-12-07 (1.1: Grok Build adapter after Cursor's merge into it, Codex approvals pinned, Fable 5.2, ACP speed option) |
 | **Related** | [Requirements](requirements/requirements.md), [Architecture](architecture/architecture.md), [User guide](guide/user-guide.md) |
 
@@ -34,11 +34,12 @@ flowchart LR
 | `hufu doctor --self-test` on the built binary | Pass on the three platforms in CI |
 | Formatting, lints (also for the Windows and macOS targets), minimum Rust version | Clean |
 | The installed Codex 0.170, Claude Code 2.1.328 and Antigravity 1.5.12 asked for `--help`, versions and model lists on one macOS machine | Flags and listing formats match the adapters (2026-11-20) |
-| Runs against real, logged-in agents | **Not done.** The development environment has no agent accounts |
+| Runs against real, logged-in agents | **Running on the maintainer's Mac** with the agents logged in there (reported 2026-12-07). Not in CI, which has no agent accounts, and not yet recorded adapter by adapter |
 
 The fake agents print what each agent's documentation says the real one prints. They prove that
-Hufu's own machinery works; they cannot prove that a vendor's CLI still behaves as documented. That
-is the open item under "Next".
+Hufu's own machinery works; they cannot prove that a vendor's CLI still behaves as documented. Real use on the maintainer's
+Mac shows that they do on that machine; recording the check for every adapter is the open item
+under "Next".
 
 ## M0. Foundation
 
@@ -181,8 +182,9 @@ install scripts and `hufu update` now serve it.
 
 In order:
 
-1. **Live verification.** Run each adapter against the real agent on a machine that has the
-   logins: one read-only job, one writing job, one cancel, one resume. Record the agent version in
+1. **Live verification, recorded per adapter.** Hufu runs on the maintainer's Mac with real
+   agents; what is left is to record, for each adapter, one read-only job, one writing job, one
+   cancel and one resume against the real agent. Record the agent version in
    the [agent landscape](research/agent-landscape.md#6-open-verification-items) and fix what
    differs from the documentation. Reports from users are welcome as
    [issues](https://github.com/kverona-ai/hufu/issues).

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Research snapshot, refreshed for Hufu 1.1; the flags each adapter passes are in the [adapter contract](../technical/adapter-contract.md) |
-| **Verified on** | 2026-12-07, against vendor documentation and changelogs (Codex 0.174.0, Claude Code 2.1.337, Antigravity 1.5.20, Kimi Code 2.9.0, pi 1.8.0, Grok Build 2.x). On 2026-11-20, on one macOS machine, the installed CLIs were asked for `--version`, `--help` and their model lists only: Codex 0.170.0, Claude Code 2.1.328, Antigravity 1.5.12. Kimi Code, pi, Cursor and Grok Build 2.x were not installed there. No job was run with a real account |
+| **Verified on** | 2026-12-07, against vendor documentation and changelogs (Codex 0.174.0, Claude Code 2.1.337, Antigravity 1.5.20, Kimi Code 2.9.0, pi 1.8.0, Grok Build 2.x). On 2026-11-20, on one macOS machine, the installed CLIs were asked for `--version`, `--help` and their model lists only: Codex 0.170.0, Claude Code 2.1.328, Antigravity 1.5.12. Kimi Code, pi, Cursor and Grok Build 2.x were not installed there. On 2026-12-07 the maintainer reported Hufu running on that machine with the agents logged in there; which adapters were checked job by job is not recorded yet (section 6) |
 | **Feeds into** | [Requirements](../requirements/requirements.md), [Adapter contract](../technical/adapter-contract.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md) |
 
 Hufu drives other coding agents as subprocesses. This document records what each target agent

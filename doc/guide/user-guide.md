@@ -841,7 +841,8 @@ private.
 ## 16. Known limits
 
 - **Not run against real accounts in CI.** The adapters follow each agent's documentation as of
-  7 December 2026 and are tested against fakes that speak the same formats. Report what differs
+  7 December 2026 and are tested against fakes that speak the same formats. Hufu runs on the
+  maintainer's own Mac with real agents, but CI has no agent accounts. Report what differs
   on your machine as an [issue](https://github.com/kverona-ai/hufu/issues).
 - **Kimi Code print mode and pi cannot be sandboxed** by their own means: Kimi supports only
   `full-access`, pi only `read-only` and `full-access`. Use `kimi-acp` to get all tiers for Kimi.

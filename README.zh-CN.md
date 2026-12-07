@@ -23,8 +23,8 @@ advisor，任意其他 Agent 都可以被派去执行任务。无论两端是哪
 
 虎符 1.1 可以驱动 Codex、Claude Code、Antigravity、Grok Build（Cursor 的 CLI 已于 2026 年 11 月 30 日
 并入它）、Cursor、Kimi Code、pi（以及通过 pi 接入的 OpenRouter、DeepSeek、Z.ai 等模型 API），以及任何
-支持 Agent Client Protocol 的 Agent。它在 Linux、
-macOS、Windows 上都是一个自包含的程序，每个版本都带有六个平台的预编译程序。
+支持 Agent Client Protocol 的 Agent。它在 Linux、macOS、Windows 上都是一个自包含的程序，每个版本都
+带有六个平台的预编译程序。维护者已经在自己的 Mac 上实际使用虎符，调度真实登录的 Agent。
 
 ## 为什么要做
 
@@ -244,8 +244,8 @@ capabilities:
 模型和思考强度档位。
 
 各适配器以 2026 年 12 月 7 日各 Agent 的官方文档和更新日志为准，模型列表的格式也在已安装的 Codex、
-Claude Code、Antigravity 上核对过。每个 Agent 支持什么、我们对此有多大把握，记录在
-[Agent 调研](doc/research/agent-landscape.md)里。
+Claude Code、Antigravity 上核对过，虎符也已经在维护者自己的 Mac 上配合本机登录的 Agent 实际运行。
+每个 Agent 支持什么、我们对此有多大把握，记录在[Agent 调研](doc/research/agent-landscape.md)里。
 
 **Cursor 已经变成 Grok Build。** 2026 年 11 月 30 日起，自动更新可能把 `cursor-agent` 和 `agent` 指向
 Grok Build 的统一版 CLI（`grok --version` 以 `2.` 开头）。虎符能识别出来：这时 `cursor` profile 会报告
