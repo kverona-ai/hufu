@@ -153,6 +153,34 @@ fn skipped_actions_are_reported_and_strict_mode_fails_on_them() {
 }
 
 #[test]
+fn an_agy_turn_that_ends_at_a_denied_command_is_resumed() {
+    let env = Env::new("agy-stop");
+    // agy 1.5.25 ends the turn at the first command that needs approval, with an empty answer.
+    // Hufu resumes the conversation once and the job ends with the agent's answer.
+    let (code, r) = env.run(&["-a", "agy", "-p", "workspace-write", "Fix it [[fake:deny-stop]]"]);
+    assert_eq!(code, 0, "{r}");
+    assert_eq!(r["state"], "succeeded", "{r}");
+    let message = r["final_message"].as_str().unwrap_or_default();
+    assert!(message.contains("fake agy ok") && message.contains("(resumed fake-session-1)"), "{message}");
+    assert!(message.contains("needed approval"), "the follow-up prompt did not reach the agent: {message}");
+    let denied = r["denied_actions"].as_array().unwrap();
+    assert_eq!(denied.len(), 1, "{r}");
+    assert_eq!(denied[0]["kind"], "execute");
+    assert_eq!(r["session"]["id"], "fake-session-1");
+    let job = r["job"].as_str().unwrap();
+    let ndjson = env.hufu(&["--json", "logs", job]).expect(0).stdout;
+    assert!(ndjson.contains("Hufu resumes conversation fake-session-1"), "{ndjson}");
+
+    // An agent that stops at every turn is not resumed forever: the job fails as a denial.
+    env.config(json!({"profiles": {"agy-stuck": {"adapter": "agy-cli", "command": fake("agy"), "vars": {"HUFU_FAKE_SCENARIO": "deny-stop"}}}}));
+    let (code, r) = env.run(&["-a", "agy-stuck", "-p", "workspace-write", "Fix it"]);
+    assert_eq!(code, 3, "{r}");
+    assert_eq!(r["reason"], "permission_denied", "{r}");
+    let detail = r["detail"].as_str().unwrap_or_default();
+    assert!(detail.contains("permissions.allow") && detail.contains("after 3 resumption"), "{detail}");
+}
+
+#[test]
 fn acp_permission_requests_follow_the_tier() {
     let env = Env::new("acp-perm");
     env.config(json!({"profiles": {"acp-npm": {"adapter": "acp", "command": fake("acp"), "permission_requests": "verified", "allow_execute": ["npm test"]}}}));

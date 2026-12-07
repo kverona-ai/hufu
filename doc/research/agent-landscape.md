@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Research snapshot, refreshed for Hufu 1.1; the flags each adapter passes are in the [adapter contract](../technical/adapter-contract.md) |
-| **Verified on** | 2026-12-07, against vendor documentation and changelogs (Codex 0.174.0, Claude Code 2.1.337, Antigravity 1.5.20, Kimi Code 2.9.0, pi 1.8.0, Grok Build 2.x). On 2026-11-20, on one macOS machine, the installed CLIs were asked for `--version`, `--help` and their model lists only: Codex 0.170.0, Claude Code 2.1.328, Antigravity 1.5.12. Kimi Code, pi, Cursor and Grok Build 2.x were not installed there. On 2026-12-07 the maintainer verified every adapter against the real, logged-in agents on their own Mac (section 6) |
+| **Verified on** | 2026-12-07, against vendor documentation and changelogs (Codex 0.174.0, Claude Code 2.1.337, Antigravity 1.5.20, Kimi Code 2.9.0, pi 1.8.0, Grok Build 2.x). On 2026-11-20, on one macOS machine, the installed CLIs were asked for `--version`, `--help` and their model lists only: Codex 0.170.0, Claude Code 2.1.328, Antigravity 1.5.12. Kimi Code, pi, Cursor and Grok Build 2.x were not installed there. On 2026-12-07 the maintainer verified every adapter against the real, logged-in agents on their own Mac (section 6), and Hufu's job logs there showed Antigravity 1.5.25's `stream-json` output |
 | **Feeds into** | [Requirements](../requirements/requirements.md), [Adapter contract](../technical/adapter-contract.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md) |
 
 Hufu drives other coding agents as subprocesses. This document records what each target agent
@@ -82,7 +82,7 @@ several, alongside workspace isolation (see [Architecture, section 8](../archite
 | **Codex** (OpenAI) | `codex exec` ✅ 🖥 | Via `codex-acp` adapter ✅ | `-m/--model` ✅; `codex debug models` prints the catalog 🖥 | `-c model_reasoning_effort="low…max"`, plus `ultra` (subagents) ✅ | Read-only sandbox ✅ |
 | **Grok Build** (xAI; Cursor's CLI since 2026-11-30) | `grok -p` ✅ | `grok agent stdio` ✅ | `-m/--model`; `grok models` ✅ | `--effort none…max`, per model ✅ | `dontAsk` denies what no allow rule names; `--always-approve`; sandbox profiles on macOS and Linux ✅ |
 | **Cursor** (its own CLI, until an update replaces it with Grok Build) | `cursor-agent -p` (also installed as `agent`) ✅ | `cursor-agent acp` ✅ | `--model`; `cursor-agent models` lists ids ✅ | ❓ none in the CLI | Edits inside the workspace are applied; other actions rejected, unless `approvalMode: unrestricted` ✅ |
-| **Antigravity** (Google) | `agy -p` ✅ 🖥 | `agy acp` 🖥 | `--model <slug>`; `agy models` lists slugs ✅ 🖥 | `--effort low…max`, per model ✅ | Ask-only actions are soft-denied and the run still exits `0` ✅ |
+| **Antigravity** (Google) | `agy -p` ✅ 🖥 | `agy acp` 🖥 | `--model <slug>`; `agy models` lists slugs ✅ 🖥 | `--effort low…max`, per model ✅ | Ask-only actions are soft-denied and the run still exits `0` ✅; the turn then ends without an answer 🖥 |
 | **Kimi Code** (Moonshot) | `kimi -p` ✅ | `kimi acp` ✅ | `-m/--model <alias>` from `config.toml` ✅ | `[thinking] effort` in `config.toml`; `KIMI_MODEL_THINKING_EFFORT` only for a model defined by `KIMI_MODEL_NAME` ✅ | Runs tools without asking; `[[permission.rules]]` apply ✅ |
 | **pi** | `pi -p`, `--mode json`, `--mode rpc`, SDK ✅ | Via `pi-acp` adapter ✅ | `--provider`, `--model provider/id`; `--list-models` ✅ | `--thinking off…max`, clamped to the model ✅ | No permission system at all ✅ |
 | **Claude Code** (Anthropic) | `claude -p` ✅ 🖥 | Via `claude-agent-acp` adapter ✅ | `--model <alias or id>` ✅ | `--effort low…max`, `ultracode` ✅ 🖥 | Calls that need approval are denied; `--permission-prompts none` makes it explicit ✅ |
@@ -212,8 +212,15 @@ Source: `antigravity.google/docs/cli/headless`, `…/docs/models?app=cli`,
   `--json-schema` requests structured output. `stream-json` prints one object per line with an
   `event` of `init`, `step_update` or `result`.
 - **Permissions.** `--dangerously-skip-permissions` approves everything. Otherwise actions that
-  would need a prompt are **soft-denied: the run continues, exits `0` and prints a notice on
-  stderr**. Allow rules live in `~/.gemini/antigravity-cli/settings.json` (`permissions.allow`, for
+  would need a prompt are **soft-denied: the documentation says the run continues, exits `0` and
+  prints a notice on stderr**. What 1.5.25 does 🖥 is end the turn at the first denied action: the
+  tool step ends with state `ERROR` and a `TOOL_ERROR` "permission check failed … user denied
+  permission to run command", the result says `SUCCESS` with an empty `response` and
+  `denied_actions: [{"action": "command", "display_name": "Bash"}]`, stderr says "no output
+  produced — a tool required the "command" permission that headless mode cannot prompt for, so
+  it was auto-denied", and the exit code is `0`. Resuming the conversation with `--conversation`
+  lets the agent finish without the action. A third-party report shows the same result fields
+  and notice on 1.4.12 ⚠️. Allow rules live in `~/.gemini/antigravity-cli/settings.json` (`permissions.allow`, for
   example `command(git)` or `write_file(src/)`). `--sandbox` turns on terminal sandbox
   restrictions. `--mode accept-edits | auto | plan` 🖥: the mode a run gets without it depends on
   the user's `agentMode` setting and the version, so Hufu always names one. `--settings` takes
@@ -476,14 +483,15 @@ The 2026-12-07 refresh corrected these points:
 | `codex exec` never asks, whatever the configuration | Since 0.174 it honours the configured approval policy and reviewer, and a reviewer can approve escalations | The lower tiers pin `approval_policy="never"`; profiles may not set approval or sandbox keys with `-c` |
 | An ACP agent's thought level and model are the options that matter | The `speed` category is stable (2026-11-26) | `hufu models` names a speed option when an agent offers one |
 | An ACP agent that needs a login has one non-interactive method | Grok offers `xai.api_key` and `cached_token` | Hufu tries the non-interactive methods in order |
+| `agy -p` carries on after a soft-denial (headless page) | Antigravity 1.5.25 ends the turn at the first denied action with an empty `SUCCESS` result that lists `denied_actions` 🖥 | The adapter records the denial and resumes the conversation, at most three times per job; it used to report `empty_output` |
 
 ## 5. Implications for Hufu
 
 1. **Never rely on an agent's default permissions.** Defaults range from read-only (Codex) to
    approve-everything (Kimi print mode, pi). Each adapter must translate a Hufu permission tier into
    explicit flags and must refuse a tier it cannot honour.
-2. **Exit code `0` does not mean the work was done.** `agy` exits `0` after soft-denying actions and
-   can exit `0` with empty output. Adapters must inspect the event stream, and a job needs an
+2. **Exit code `0` does not mean the work was done.** `agy` exits `0` after soft-denying actions,
+   ends its turn without an answer when it does, and can exit `0` with empty output. Adapters must inspect the event stream, and a job needs an
    acceptance step that is separate from process success.
 3. **Hufu owns timeouts and cancellation.** At least one agent has no default timeout.
 4. **Reasoning controls are not uniform.** They range from seven named levels, through a
@@ -543,4 +551,5 @@ requests to the client (1.5.16).
 - Grok Build: <https://docs.grok.com/build/overview.md>, <https://docs.grok.com/build/whats-new.md>, <https://docs.grok.com/build/cli/headless-scripting.md>, <https://docs.grok.com/build/cli/reference>, <https://docs.grok.com/build/modes-and-commands>, <https://docs.grok.com/build/features/permissions.md>, <https://docs.grok.com/build/features/sandbox.md>, <https://docs.grok.com/build/settings/reference.md>, <https://docs.grok.com/build/features/mcp-servers.md>, <https://docs.grok.com/build/enterprise.md>, <https://docs.grok.com/build/agents-window/models/grok-4-7.md>, <https://docs.grok.com/build/agents-window/models-and-pricing.md>
 - Cursor becomes Grok Build: <https://forum.cursor.com/t/cursor-is-now-grok-build/179623>; user report of the unified binary: <https://github.com/mateusz-klatt/iris/issues/512> ⚠️
 - Antigravity CLI changelog: <https://raw.githubusercontent.com/google-antigravity/antigravity-cli/main/CHANGELOG.md>
+- Antigravity headless denials on 1.4.12 (third party): <https://braindetox.kr/en/posts/antigravity_cli_invalid_grant_string_headless.html>
 - Zed external agents: <https://zed.dev/docs/ai/external-agents>

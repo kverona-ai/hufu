@@ -9,7 +9,8 @@
 //! `[[fake:<scenario>=<argument>]]`, or by the `HUFU_FAKE_SCENARIO` variable. Scenarios:
 //! `ok` (default), `write[=file]`, `deny`, `json[=text]`, `reply=text`, `env=VAR`, `args`,
 //! `slow[=ms]`, `hang`, `silent`, `crash`, `empty`, `malformed`, `auth`, `rate-limit`,
-//! `permission` and `refuse` (ACP only).
+//! `permission` and `refuse` (ACP only), and `deny-stop` (agy only: the turn ends at a denied
+//! command without an answer, as `agy` 1.5.25 does).
 
 pub mod conformance;
 
@@ -266,12 +267,15 @@ impl Voice for Agy {
             "execute" => "run_command",
             _ => "read_file",
         };
-        let mut info = json!({"name": name, "parameters": {"CommandLine": title, "TargetFile": title}});
+        let parameters = if name == "run_command" { json!({"CommandLine": title}) } else { json!({"Path": title}) };
+        let mut info = json!({"name": name, "parameters": parameters});
+        let mut state = "DONE";
         if denied {
-            info["error"] = json!({"type": "permission_denied", "message": "command was denied"});
+            info["error"] = json!({"type": "TOOL_ERROR", "message": agy_denial(title)});
+            state = "ERROR";
         }
         emit(
-            json!({"event": "step_update", "step_update": {"step_index": self.step, "state": "DONE", "step_type": "tool", "tool_name": name, "tool_info": info}}),
+            json!({"event": "step_update", "step_update": {"step_index": self.step, "state": state, "step_type": "tool", "tool_name": name, "tool_info": info}}),
         );
     }
     fn say(&mut self, text: &str) {
@@ -295,6 +299,39 @@ impl Voice for Agy {
         );
         1
     }
+}
+
+/// The error `agy` 1.5.25 puts on a command step that headless mode refused.
+fn agy_denial(command: &str) -> String {
+    format!(
+        "permission check failed for command \"{command}\": user denied permission to run command:\n{command}\n\
+         Do not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts \
+         (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action."
+    )
+}
+
+/// `agy` 1.5.25 at a command that needs approval in headless mode: the turn ends at once with an
+/// empty `SUCCESS` result that lists the denial, a notice on stderr, and exit code 0.
+fn agy_deny_stop(script: &Script) -> i32 {
+    let session = script.resumed.clone().unwrap_or_else(|| "fake-session-1".to_string());
+    let mut voice = Agy { session: String::new(), step: 0 };
+    voice.start(&session);
+    voice.tool("t1", "read", "README.md", false);
+    let command = "find src -name '*.java'";
+    emit(
+        json!({"event": "step_update", "step_update": {"conversation_id": session, "step_index": 2, "state": "ACTIVE", "step_type": "tool", "tool_name": "run_command",
+        "tool_info": {"name": "run_command", "parameters": {"CommandLine": command}}}}),
+    );
+    voice.tool("t2", "execute", command, true);
+    emit(
+        json!({"event": "result", "result": {"conversation_id": session, "status": "SUCCESS", "response": "", "num_turns": 1,
+        "usage": {"input_tokens": 100, "output_tokens": 20, "thinking_tokens": 5, "cache_read_tokens": 0, "total_tokens": 125},
+        "denied_actions": [{"action": "command", "display_name": "Bash"}]}}),
+    );
+    eprintln!(
+        "jetski: no output produced — a tool required the \"command\" permission that headless mode cannot prompt for, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json (e.g. command(<target>)). Alternatively, re-run with --dangerously-skip-permissions to auto-approve all tools."
+    );
+    0
 }
 
 struct Cursor {
@@ -791,6 +828,9 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
                 return 0;
             };
             let script = Script::new("agy", prompt, None, flag(rest, &["--conversation"]), rest);
+            if script.scenario == "deny-stop" {
+                return agy_deny_stop(&script);
+            }
             perform(&script, &mut Agy { session: String::new(), step: 0 })
         }
         "cursor" => {
