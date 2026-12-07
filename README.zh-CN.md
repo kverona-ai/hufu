@@ -9,7 +9,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="许可证：Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-d9931f"></a>
   <a href="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="版本：1.1.1" src="https://img.shields.io/badge/release-1.1.1-2e7d32"></a>
+  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="版本：1.1.2" src="https://img.shields.io/badge/release-1.1.2-2e7d32"></a>
   <a href="doc/deployment/deployment.md"><img alt="Linux、macOS、Windows" src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-4b6bfb"></a>
   <a href="doc/adr/0007-implement-in-rust.md"><img alt="使用 Rust 编写" src="https://img.shields.io/badge/built%20with-Rust-b7410e"></a>
   <a href="https://github.com/kverona-ai/hufu/issues"><img alt="欢迎提 issue" src="https://img.shields.io/badge/issues-welcome-8e44ad"></a>
@@ -500,7 +500,7 @@ $ hufu prune --worktrees-older-than 7d
 | **M5 之后** | 自更新（`hufu update`），以及带六个平台预编译程序的版本发布 | ✅ 已实现 |
 | **1.0** | 按各 Agent 最新版本全面更新适配器，新增 `xhigh` 和 `hufu models`，发布第一个正式版 | ✅ 已发布 |
 | **1.1** | Grok Build 适配器（Cursor 的 CLI 已并入 Grok Build）、Fable 5.2、固定 Codex 的审批策略、ACP 速度选项 | ✅ 已发布 |
-| **1.1 之后** | 磁盘清理：旧 worktree 自动删除，`hufu prune` 覆盖虎符的全部磁盘占用，Agent 可用 `hufu_prune` | ✅ 已实现 |
+| **1.1.2** | 磁盘清理：旧 worktree 自动删除，`hufu prune` 覆盖虎符的全部磁盘占用，Agent 可用 `hufu_prune` | ✅ 已发布 |
 
 详见 [doc/roadmap.md](doc/roadmap.md)。
 
