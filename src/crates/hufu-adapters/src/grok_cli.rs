@@ -77,7 +77,7 @@ impl Adapter for GrokCli {
                 && !common::grok_unified(version)
             {
                 probe.hint = Some(
-                    "this is the Grok CLI from before the merge with Cursor's CLI; `grok update --channel unified` moves it to Grok Build 2.x"
+                    "this is the Grok CLI from before the merge with Cursor's CLI; Hufu drives Grok Build 2.x, installed with `curl -fsSL https://x.ai/cli/unified/install.sh | bash` (Windows: `irm https://x.ai/cli/unified/install.ps1 | iex`)"
                         .into(),
                 );
             }
