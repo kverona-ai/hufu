@@ -87,6 +87,34 @@ fn an_interrupt_stops_the_agent_and_continues_its_session() {
     assert!(of_type(&all, "requester.message").iter().any(|e| e["via"] == "interrupt"), "{all:?}");
 }
 
+/// Antigravity reports Ctrl-C as a failed result; for a stop that hands it a message that is the
+/// expected end of the turn, so the job shows no error.
+#[test]
+fn antigravity_is_interrupted_for_a_message_without_an_error() {
+    let env = Env::new("talk-agy");
+    for (mode, via) in [(None, "steer"), (Some("--interrupt"), "interrupt")] {
+        let job = env.start(&["-a", "agy", "-p", "workspace-write", "[[fake:work=40x250]] write the files"]);
+        running(&env, &job);
+        let mut args = vec![job.as_str()];
+        args.extend(mode);
+        args.push("also write NOTE.md");
+        send(&env, &args);
+        let r = result(&env, &job);
+        assert_eq!((r["state"].as_str(), r["turns"].as_u64()), (Some("succeeded"), Some(2)), "{via}: {r}");
+        let answer = r["final_message"].as_str().unwrap();
+        assert!(answer.contains("also write NOTE.md") && answer.contains("(resumed fake-session-1)"), "{answer}");
+        let all = events(&env, &job);
+        assert!(of_type(&all, "requester.message").iter().any(|e| e["via"] == via), "{via}: {all:?}");
+        assert!(of_type(&all, "error").is_empty(), "{via}: the stop is not an error: {all:?}");
+        #[cfg(unix)]
+        {
+            // agy answered the interrupt itself, as it does for Ctrl-C.
+            let out = std::fs::read_to_string(env.job_file(&job, "raw/stdout.log")).unwrap();
+            assert!(out.contains("\"interrupted\""), "{via}: {out}");
+        }
+    }
+}
+
 #[test]
 fn a_queued_message_waits_for_the_turn_to_end() {
     let env = Env::new("talk-queue");
@@ -252,6 +280,16 @@ fn an_acp_agent_gets_messages_in_the_same_process() {
     assert_eq!(out.matches("\"agentInfo\"").count(), 1, "{out}");
     let all = events(&env, &job);
     assert!(of_type(&all, "requester.message").iter().any(|e| e["via"] == "steer"), "{all:?}");
+    // Usage adds up what each prompt's result reports; how full the context is (`usage_update`)
+    // is not tokens spent, but its cost is the session's running total.
+    let usage = &r["usage"];
+    assert_eq!((usage["total_tokens"].as_u64(), usage["input_tokens"].as_u64()), (Some(3000), Some(2400)), "{r}");
+    assert_eq!(
+        (usage["cached_input_tokens"].as_u64(), usage["reasoning_tokens"].as_u64()),
+        (Some(800), Some(100)),
+        "{r}"
+    );
+    assert!((usage["cost_usd"].as_f64().unwrap() - 0.03).abs() < 1e-9, "{r}");
 
     // An interrupt cancels the prompt and prompts the session again, in the same process.
     let job = env.start(&["-a", "acp", "[[fake:hang]] wait for it"]);

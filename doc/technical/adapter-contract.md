@@ -606,7 +606,10 @@ Flow:
    answer are joined into the final message.
 7. Answer every `session/request_permission` from the tier policy in [section 3.1](#31-mapping).
 8. Map `stopReason`: `end_turn` is completed; `cancelled` is cancelled; `refusal`, `max_tokens` and
-   `max_turn_requests` are failed with the reason recorded.
+   `max_turn_requests` are failed with the reason recorded. Usage is the sum of the `usage` each
+   `session/prompt` result carries (end-turn usage: `totalTokens`, `inputTokens`, `outputTokens`,
+   `thoughtTokens`, `cachedReadTokens`). A `usage_update` gives only the session's running cost
+   (`cost.amount`): its `used` and `size` say how full the context window is, not what was spent.
 9. On cancel: send `session/cancel`, give the agent the grace period, then stop the process tree.
 10. Messages while it works: ACP v1 has no input during a prompt, so the client sends
     `session/cancel` (at once for an `interrupt`, once no tool call is open for a `steer` message)
@@ -620,8 +623,8 @@ selector) is named in the listing's notes; Hufu does not change it.
 
 Agents expected to work through this profile with no adapter code: Gemini CLI, OpenCode, Goose,
 Qwen Code, Grok Build (`grok agent stdio`), Cursor, Kimi Code, Antigravity (`agy acp`), pi (through `pi-acp`), Codex (through
-`codex-acp`), Claude (through `claude-agent-acp`). None of them has been run against this client
-yet.
+`codex-acp`), Claude (through `claude-agent-acp`). Antigravity (`agy acp` 1.5.26) has run against
+this client on the maintainer's Mac, including messages while it works.
 
 ## 6. Conformance suite
 

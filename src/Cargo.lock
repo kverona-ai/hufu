@@ -248,6 +248,7 @@ name = "hufu-testing"
 version = "1.2.0"
 dependencies = [
  "hufu-contract",
+ "libc",
  "serde",
  "serde_json",
 ]

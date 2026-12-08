@@ -591,12 +591,12 @@ impl Client<'_> {
                 self.sink
                     .emit(EventBody::Plan { entries: u.get("entries").cloned().unwrap_or(Value::Array(Vec::new())) });
             }
+            // How full the context window is (`used` of `size`), not tokens spent, and the
+            // session's running cost. The tokens come with each prompt's result.
             "usage_update" => {
-                self.c.usage = Usage {
-                    total_tokens: common::num(u, "used"),
-                    cost_usd: u.pointer("/cost/amount").and_then(Value::as_f64),
-                    ..Usage::default()
-                };
+                if let Some(cost) = u.pointer("/cost/amount").and_then(Value::as_f64) {
+                    self.c.usage.cost_usd = Some(cost);
+                }
             }
             _ => {}
         }
@@ -761,7 +761,20 @@ impl Client<'_> {
                 json!({"sessionId": session_id, "prompt": [{"type": "text", "text": prompt}]}),
                 None,
             ) {
-                Ok(r) => End::Stop(r.get("stopReason").and_then(Value::as_str).unwrap_or("end_turn").to_string()),
+                Ok(r) => {
+                    // The tokens this prompt turn used (ACP's end-turn usage); a job adds its turns.
+                    if let Some(u) = r.get("usage").filter(|u| u.is_object()) {
+                        self.c.usage.add(&Usage {
+                            input_tokens: common::num(u, "inputTokens"),
+                            output_tokens: common::num(u, "outputTokens"),
+                            cached_input_tokens: common::num(u, "cachedReadTokens"),
+                            reasoning_tokens: common::num(u, "thoughtTokens"),
+                            total_tokens: common::num(u, "totalTokens"),
+                            cost_usd: None,
+                        });
+                    }
+                    End::Stop(r.get("stopReason").and_then(Value::as_str).unwrap_or("end_turn").to_string())
+                }
                 Err(e) => self.rpc_failure("session/prompt", e),
             };
             // Messages from the requester: the next prompt in the same session and process.
