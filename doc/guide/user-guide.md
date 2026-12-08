@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.2 as implemented. The examples in it are checked by the test suite where they are files under `doc/examples/` |
-| **Last updated** | 2026-12-08 (1.2.0: talking to a running job with `hufu send` and `hufu_send`, the `codex-app` profile, `live_input`, a set lifetime for every job and file; 1.1.3: the caller as advisor, `hufu mission answer`, `hufu_mission_wait`, `hufu_mission_answer`; 1.1.2: automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
+| **Last updated** | 2026-12-08 (1.2.1: one-shot agents are stopped for a message the way Ctrl-C stops them; 1.2.0: talking to a running job with `hufu send` and `hufu_send`, the `codex-app` profile, `live_input`, a set lifetime for every job and file; 1.1.3: the caller as advisor, `hufu mission answer`, `hufu_mission_wait`, `hufu_mission_answer`; 1.1.2: automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
 | **Related** | [Agent install guide](agent-install.md), [Deployment](../deployment/deployment.md), [Technical design](../technical/technical-design.md), [Adapter contract](../technical/adapter-contract.md) |
 
 Everything you can do with Hufu, from the first command to missions and computer use.

@@ -276,6 +276,12 @@ impl JobSink<'_, '_> {
 impl EventSink for JobSink<'_, '_> {
     fn emit(&self, mut body: EventBody) {
         *lock(&self.shared.last_activity) = Instant::now();
+        // The runner stopped this turn to hand the agent a message. How the agent reports that
+        // stop (agy prints status `ERROR`, error `interrupted`) is the expected end of the turn,
+        // not a failure; the next turn continues the session. The raw log keeps the report.
+        if matches!(body, EventBody::Error { .. }) && self.shared.token().reason() == Some(CancelReason::Redirect) {
+            return;
+        }
         // An adapter that takes messages live starts its own turns; the job numbers them.
         if let EventBody::Turn { n, .. } = &mut body {
             let mut state = lock(&self.shared.state);

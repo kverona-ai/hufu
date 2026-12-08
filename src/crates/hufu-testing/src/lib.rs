@@ -331,6 +331,33 @@ fn agy_denial(command: &str) -> String {
     )
 }
 
+/// `agy` 1.5.26 on Ctrl-C (SIGINT) in print mode, as seen on a real Mac: it prints a result with
+/// status `ERROR` and error `interrupted` at once and exits shortly after.
+#[cfg(unix)]
+fn agy_on_interrupt(session: String) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+    extern "C" fn on_sigint(_: libc::c_int) {
+        INTERRUPTED.store(true, Ordering::SeqCst);
+    }
+    // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
+    unsafe {
+        libc::signal(libc::SIGINT, on_sigint as *const () as libc::sighandler_t);
+    }
+    std::thread::spawn(move || {
+        while !INTERRUPTED.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        emit(
+            json!({"event": "result", "result": {"conversation_id": session, "status": "ERROR", "error": "interrupted", "response": "", "num_turns": 1}}),
+        );
+        std::process::exit(0);
+    });
+}
+
+#[cfg(not(unix))]
+fn agy_on_interrupt(_session: String) {}
+
 /// `agy` 1.5.25 at a command that needs approval in headless mode: the turn ends at once with an
 /// empty `SUCCESS` result that lists the denial, a notice on stderr, and exit code 0.
 fn agy_deny_stop(script: &Script) -> i32 {
@@ -1292,6 +1319,12 @@ impl Iterator for Lines {
     }
 }
 
+/// The tokens one prompt turn used, on the `session/prompt` result (ACP's end-turn usage, as
+/// `agy acp` reports it). `usage_update` only says how full the context window is.
+fn acp_turn_usage() -> Value {
+    json!({"totalTokens": 1500, "inputTokens": 1200, "outputTokens": 300, "thoughtTokens": 50, "cachedReadTokens": 400})
+}
+
 fn acp(argv: &[String]) -> i32 {
     let mut lines = Lines::start();
     let mut cwd: Option<String> = None;
@@ -1412,7 +1445,7 @@ fn acp(argv: &[String]) -> i32 {
                             );
                         }
                         if cancelled {
-                            reply(&id, json!({"stopReason": "cancelled"}));
+                            reply(&id, json!({"stopReason": "cancelled", "usage": acp_turn_usage()}));
                             continue;
                         }
                     }
@@ -1492,7 +1525,7 @@ fn acp(argv: &[String]) -> i32 {
                     &session,
                     json!({"sessionUpdate": "usage_update", "used": 321, "size": 100000, "cost": {"amount": 0.03, "currency": "USD"}}),
                 );
-                reply(&id, json!({"stopReason": "end_turn"}));
+                reply(&id, json!({"stopReason": "end_turn", "usage": acp_turn_usage()}));
             }
             "session/cancel" => {}
             "" => {}
@@ -1573,6 +1606,7 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
             if script.scenario == "deny-stop" {
                 return agy_deny_stop(&script);
             }
+            agy_on_interrupt(script.resumed.clone().unwrap_or_else(|| "fake-session-1".to_string()));
             perform(&script, &mut Agy { session: String::new(), step: 0 })
         }
         "cursor" => {
