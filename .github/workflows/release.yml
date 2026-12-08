@@ -15,7 +15,9 @@ name: Release
 # `hufu update --version <tag>`.
 #
 # The release text is GitHub's generated list of changes. When doc/releases/<tag>.md exists, its
-# text comes first.
+# text comes first. Each release also brings the text of earlier releases in step with their
+# files in doc/releases, keeping GitHub's list of changes: a file corrected after its release is
+# carried over the next time a release is published.
 
 on:
   push:
@@ -291,6 +293,8 @@ jobs:
           fi
           # gh uploads the files to a draft and publishes it only when all of them are there.
           gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$title" --generate-notes "${notes[@]}" $channel
+      - name: Earlier releases' text follows doc/releases
+        run: python3 .github/scripts/sync_release_notes.py
 
   verify:
     name: Install the published release

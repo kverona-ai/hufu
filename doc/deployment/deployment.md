@@ -303,7 +303,9 @@ uploaded to a draft that becomes visible only when all of them are there. The in
 1. Set `version` in `src/Cargo.toml` (the workspace version and the six crate entries below it),
    run `cargo build` so that `Cargo.lock` follows, and merge.
 2. Optionally write the release text in `doc/releases/v<version>.md`. The workflow puts it before
-   GitHub's generated list of changes.
+   GitHub's generated list of changes. The files of earlier releases stay the source of their text:
+   one corrected after its release is carried over to GitHub when the next release is published
+   (`.github/scripts/sync_release_notes.py`; the list of changes and `latest` are left as they are).
 3. In the Actions tab, run the **Release** workflow on `main`. Tick "dry run" first to see every
    check pass without publishing. Pushing the tag `v<version>` starts the same release.
 
