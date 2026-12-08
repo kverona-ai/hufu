@@ -215,8 +215,9 @@ fn sending_is_refused_for_empty_or_oversized_messages() {
     let job = done["job"].as_str().unwrap();
     let r = env.hufu(&["send", job, "   "]);
     assert_eq!(r.code, 2, "{}", r.stderr);
+    // Through stdin: a command line this long does not fit on Windows.
     let big = "x".repeat(70 * 1024);
-    let r = env.hufu(&["send", job, &big]);
+    let r = env.with_stdin(&["send", job, "-"], &big);
     assert_eq!(r.code, 2, "{}", r.stderr);
     assert!(r.stderr.contains("limit"), "{}", r.stderr);
 }
