@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | M0 to M5 are implemented, the adapters follow each agent's documentation as of 2026-12-07, and Hufu 1.2.0 is the current stable release (1.0.0 was the first). Every adapter has been verified by the maintainer against the real, logged-in agents on their own Mac |
-| **Last updated** | 2026-12-08 (1.2.0: talking to a running job, `codex-app`, a set lifetime for every file; 1.1.3: the caller as advisor, for hosts such as Claude Desktop; 2026-12-07, 1.1: Grok Build adapter after Cursor's merge into it, Codex approvals pinned, Fable 5.2, ACP speed option; every adapter verified against the real agents) |
+| **Status** | M0 to M5 are implemented, the adapters follow each agent's documentation as of 2026-12-08, and Hufu 1.2.1 is the current stable release (1.0.0 was the first). Every adapter has been verified by the maintainer against the real, logged-in agents on their own Mac |
+| **Last updated** | 2026-12-08 (1.2.1: fixes for messages to a running job after a check against every agent's newest documentation and a run with the real Antigravity; 1.2.0: talking to a running job, `codex-app`, a set lifetime for every file; 1.1.3: the caller as advisor, for hosts such as Claude Desktop; 2026-12-07, 1.1: Grok Build adapter after Cursor's merge into it, Codex approvals pinned, Fable 5.2, ACP speed option; every adapter verified against the real agents) |
 | **Related** | [Requirements](requirements/requirements.md), [Architecture](architecture/architecture.md), [User guide](guide/user-guide.md) |
 
 The milestones were planned so that each would be useful on its own. The project owner then asked
@@ -207,6 +207,7 @@ install scripts and `hufu update` now serve it.
 | The message goes into the running agent for Claude Code (streamed input), pi (RPC mode), Codex's app server (the new `codex-app` profile) and ACP agents; the other agents are paused after a tool call and continue their session | `live_input: false` on a profile runs an agent one prompt at a time |
 | A job never waits for messages, never loses one, and its time limit spans all its turns; a message to an ended job continues it in a new job, with a worktree that was cleaned up brought back from its branch | |
 | A set lifetime for everything Hufu writes: work nobody can finish ends as `abandoned`, branches with no commit of their own go with their worktree, logs are capped, leftovers are swept | [Storage](technical/storage.md) |
+| 1.2.1: a message to pi that arrives as its run ends starts the next run in the same process; Codex's app server gets answers to permission and form requests; one-shot agents are stopped for a message the way Ctrl-C stops them; Antigravity's report of that stop is not an error; ACP usage adds up each turn's tokens | Checked against every agent's newest documentation and, for Antigravity 1.5.26, `agy` and `agy acp` on the maintainer's Mac |
 
 ## Later
 
