@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Implemented in Hufu 1.1 (first in 0.1). How far each milestone has been verified is recorded in the [roadmap](../roadmap.md) |
-| **Last updated** | 2026-12-07 (Grok Build among the agents; earlier: many executors and accounts, one advisor, computer use assigned to any capable executor, one-command setup, configuration over MCP, three platforms) |
+| **Last updated** | 2026-12-08 (FR-67: the caller as advisor; 2026-12-07: Grok Build among the agents; earlier: many executors and accounts, one advisor, computer use assigned to any capable executor, one-command setup, configuration over MCP, three platforms) |
 | **Related** | [Research](../research/agent-landscape.md), [Architecture](../architecture/architecture.md), [Roadmap](../roadmap.md) |
 
 ## 1. Background
@@ -208,6 +208,7 @@ theme a requirement belongs to; all of them are in Hufu 0.1 and later.
 | FR-40 | A mission has budgets: maximum rounds, wall-clock time and, where usage is reported, tokens or cost. It stops when one is exhausted | P0 | M3 |
 | FR-41 | Any profile can be an advisor in one mission and an executor in another | P0 | M3 |
 | FR-42 | A mission can be inspected, paused and resumed; its plan and every verdict are on disk | P1 | M3 |
+| FR-67 | **Caller as advisor.** The advisor of a mission can be `caller`: whoever started it. Hufu then starts no advisor; it waits for the caller's plan and verdicts, given through MCP tools or the CLI, and checks them like an advisor's. An agent Hufu cannot start, such as Claude Desktop, can advise a mission this way | P1 | M3 |
 
 ### 7.7 Integration surfaces
 
@@ -249,7 +250,7 @@ Background in the [computer-use study](../research/computer-use.md) and
 
 | ID | Requirement | Pri | Milestone |
 |---|---|---|---|
-| FR-60 | Any number of executor profiles can be configured, mixing agents and API-backed models. The same agent can appear several times with different models, efforts or accounts. The default advisor is a single profile and cannot be a pool | P0 | M4 |
+| FR-60 | Any number of executor profiles can be configured, mixing agents and API-backed models. The same agent can appear several times with different models, efforts or accounts. The default advisor is a single profile, or `caller`, and cannot be a pool | P0 | M4 |
 | FR-61 | A profile selects an account without Hufu holding a credential: by the agent's own login directory (`home`), or by the names of environment variables to pass through or rename (`env`, `env_from`). A value that looks like a secret is refused in the configuration | P0 | M4 |
 | FR-62 | Profiles can be grouped into a pool with a strategy: `failover`, `round-robin` or `least-busy`. When the chosen member is not installed, not logged in or rate limited, the job moves to the next member. Other failures do not cause a move | P0 | M4 |
 

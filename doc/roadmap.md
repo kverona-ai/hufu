@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | M0 to M5 are implemented, the adapters follow each agent's documentation as of 2026-12-07, and Hufu 1.1.2 is the current stable release (1.0.0 was the first). Every adapter has been verified by the maintainer against the real, logged-in agents on their own Mac |
-| **Last updated** | 2026-12-07 (1.1: Grok Build adapter after Cursor's merge into it, Codex approvals pinned, Fable 5.2, ACP speed option; every adapter verified against the real agents) |
+| **Last updated** | 2026-12-08 (the caller as advisor, for hosts such as Claude Desktop; 2026-12-07, 1.1: Grok Build adapter after Cursor's merge into it, Codex approvals pinned, Fable 5.2, ACP speed option; every adapter verified against the real agents) |
 | **Related** | [Requirements](requirements/requirements.md), [Architecture](architecture/architecture.md), [User guide](guide/user-guide.md) |
 
 The milestones were planned so that each would be useful on its own. The project owner then asked
@@ -186,6 +186,16 @@ install scripts and `hufu update` now serve it.
 | Worktrees of finished jobs and missions are removed on their own once no job has used them for `retention.worktree_max_age` (30 days) | The daemon does it hourly; without a daemon, the runner of a job that ends. Branches stay; uncommitted changes are committed to the branch first |
 | `hufu prune` covers all of it: worktrees, records, leftovers without a record; it reports the space freed and what Hufu uses on disk | `--worktrees-older-than`, `--dry-run` |
 | `hufu_prune`: a connected agent can free Hufu's disk space, with a dry run first | FR-14 |
+
+## The caller as advisor
+
+**State: implemented.**
+
+| Delivered | Notes |
+|---|---|
+| `roles.advisor: caller`: whoever starts a mission plans and reviews it; Hufu asks and waits instead of starting an advisor | FR-67, [ADR-0014](adr/0014-the-caller-can-advise-a-mission.md). For an agent Hufu cannot start, such as Claude Desktop |
+| A plan can be given with the start (`plan`, `--plan`, `plan:` in a mission file), for any advisor | Checked before the mission is created |
+| `hufu_mission_wait`, `hufu_mission_answer`; `hufu mission answer`, and exit code 9 from `hufu mission wait` | 26 MCP tools |
 
 ## Later
 

@@ -196,7 +196,7 @@ How to act on a hint:
 | `profile X: the agent is not installed` | It matters only if the user wants that agent. Give them the install command from the hint |
 | `profile X: not logged in` | Ask the user to run the login command from the hint. Do not do it for them |
 | `profile X: set NAME in the shell that runs hufu` | Ask the user to export `NAME` in their shell profile. Do not ask them to paste the value to you |
-| `no default advisor` | `hufu config set roles.advisor <profile>` |
+| `no default advisor` | `hufu config set roles.advisor <profile>`, or `caller` when the user wants the agent they talk to to plan and review missions |
 
 Profiles marked `(preset)` in `hufu agents` are built in. They need no entry in the configuration
 file; they become usable as soon as their agent is installed and logged in.
@@ -286,7 +286,20 @@ hufu config set roles.executors "[codex, agy]"
 {"tool": "hufu_config_set", "arguments": {"key": "roles.executors", "value": ["codex", "agy"]}}
 ```
 
-There is one advisor, and it is a profile. Executors are any number of profiles and pools.
+There is one advisor, and it is a profile or `caller`. Executors are any number of profiles and
+pools.
+
+If the user wants **you** to plan and review missions, for example because you are an agent Hufu
+cannot start (Claude Desktop, or any host Hufu only knows through `--agent generic`), set the
+advisor to `caller`:
+
+```json
+{"tool": "hufu_config_set", "arguments": {"key": "roles.advisor", "value": "caller"}}
+```
+
+A mission then asks you instead of starting an agent: give the plan with `hufu_mission_start` or
+`hufu_mission_answer`, follow it with `hufu_mission_wait`, and answer each review with
+`hufu_mission_answer`. `caller` cannot be an executor.
 
 ### A second account of the same agent
 

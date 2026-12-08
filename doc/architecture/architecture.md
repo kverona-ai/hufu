@@ -165,14 +165,14 @@ flowchart LR
     P3 --> B2
 ```
 
-There are two ways to fill the advisor role, and both use the same core.
+There are three ways to fill the advisor role, and all use the same core.
 
-| | External advisor | Managed advisor |
-|---|---|---|
-| Who runs the advisor | The user's own session, for example Claude Code | Hufu, through an adapter |
-| How it dispatches | Calls `hufu run`, `hufu wait`, `hufu result` | Returns a plan as JSON; Hufu dispatches |
-| Who holds the loop | The host agent | The mission engine |
-| Best for | Interactive work where a person is steering | Unattended missions and non-Claude advisors |
+| | External advisor | Managed advisor | Caller-advised mission |
+|---|---|---|---|
+| Who runs the advisor | The user's own session, for example Claude Code | Hufu, through an adapter | The user's own session, including one Hufu cannot start, such as Claude Desktop |
+| How it dispatches | Calls `hufu run`, `hufu wait`, `hufu result` | Returns a plan as JSON; Hufu dispatches | Gives the plan and the verdicts through `hufu_mission_answer`; Hufu dispatches |
+| Who holds the loop | The host agent | The mission engine | The mission engine, which waits for the host's answers |
+| Best for | Interactive work where a person is steering | Unattended missions and non-Claude advisors | A host that wants to plan and judge itself, with Hufu's ordering, checks, rounds and budgets |
 
 An advisor normally runs at the `read-only` tier. It plans and judges; it does not edit.
 

@@ -59,7 +59,13 @@ one pool.
 `hufu_mission_start` runs a managed loop: an advisor profile plans, executors work, the advisor
 reviews, within budgets. There the advisor, not you, assigns each task to one of the `executors`
 you list (default: `roles.executors`). Use it when the user wants a goal carried out unattended.
-Follow it with `hufu_mission_status` and read the report when it ends.
+Follow it with `hufu_mission_wait` and read the report in `hufu_mission_status` when it ends.
+
+With `"advisor": "caller"` (or `roles.advisor: caller`) you are the advisor: Hufu runs the tasks
+in order, the checks, the rounds and the budgets, and asks you for the plan and the reviews. Pass
+`plan` with the start, or answer the planning question in `needs` with `hufu_mission_answer`. When
+`hufu_mission_wait` returns with a review in `needs`, read the job with `hufu_result` and answer
+with `hufu_mission_answer`: `accept`, `revise` with a `follow_up`, or `abort`.
 
 ## Setting Hufu up for the user
 

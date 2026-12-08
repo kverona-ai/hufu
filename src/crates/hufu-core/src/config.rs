@@ -154,11 +154,16 @@ impl Default for Limits {
     }
 }
 
+/// The advisor that is no profile: whoever started the mission, through the MCP tools or the
+/// command line, writes the plan and the reviews itself. Hufu cannot start that agent (Claude
+/// Desktop, for one), so it asks and waits instead.
+pub const CALLER: &str = "caller";
+
 /// Who plans and who does the work, when a command does not say.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Roles {
-    /// The profile that advises missions by default.
+    /// The profile that advises missions by default, or [`CALLER`].
     pub advisor: Option<String>,
     /// The default roster: profiles or pools a mission may dispatch to.
     pub executors: Vec<String>,
@@ -477,6 +482,9 @@ impl Config {
             if self.pools.contains_key(name) {
                 out.push(format!("{at}: a pool has the same name; profile and pool names share one namespace"));
             }
+            if name == CALLER {
+                out.push(format!("{at}: `{CALLER}` is reserved for `roles.advisor: {CALLER}`, the agent that calls Hufu; give the profile another name"));
+            }
             for (key, value) in &profile.vars {
                 if looks_secret(key, value) {
                     out.push(format!(
@@ -491,6 +499,9 @@ impl Config {
             }
         }
         for (name, pool) in &self.pools {
+            if name == CALLER {
+                out.push(format!("pools.{name}: `{CALLER}` is reserved for `roles.advisor: {CALLER}`, the agent that calls Hufu; give the pool another name"));
+            }
             if pool.members.is_empty() {
                 out.push(format!("pools.{name}.members: a pool needs at least one profile"));
             }
@@ -500,15 +511,19 @@ impl Config {
                 }
             }
         }
-        if let Some(advisor) = &self.roles.advisor {
+        if let Some(advisor) = self.roles.advisor.as_ref().filter(|a| *a != CALLER) {
             if self.pools.contains_key(advisor) {
                 out.push(format!("roles.advisor: `{advisor}` is a pool; the advisor is one profile, so that a mission keeps one planner from start to end"));
             } else if !self.profiles.contains_key(advisor) {
-                out.push(format!("roles.advisor: `{advisor}` is not a profile"));
+                out.push(format!(
+                    "roles.advisor: `{advisor}` is not a profile; name a profile, or `{CALLER}` to plan and review missions yourself"
+                ));
             }
         }
         for executor in &self.roles.executors {
-            if !self.profiles.contains_key(executor) && !self.pools.contains_key(executor) {
+            if executor == CALLER {
+                out.push(format!("roles.executors: `{CALLER}` can only be the advisor; Hufu cannot hand work to the agent that calls it"));
+            } else if !self.profiles.contains_key(executor) && !self.pools.contains_key(executor) {
                 out.push(format!("roles.executors: `{executor}` is neither a profile nor a pool"));
             }
         }
@@ -963,6 +978,28 @@ capabilities:
         }
         let unknown = check_raw(&parse_yaml("defaults: {tiemout: 3m}").unwrap(), &Kinds).unwrap_err().join("\n");
         assert!(unknown.contains("tiemout"), "{unknown}");
+    }
+
+    #[test]
+    fn the_caller_can_be_the_advisor_and_nothing_else() {
+        let config = check_raw(&parse_yaml("roles: {advisor: caller, executors: [codex]}").unwrap(), &Kinds).unwrap();
+        assert_eq!(config.roles.advisor.as_deref(), Some(CALLER));
+        let problems = check_raw(
+            &parse_yaml(
+                "profiles:\n  caller: {adapter: codex-cli}\npools:\n  caller2: {members: [codex]}\nroles: {executors: [caller]}\n",
+            )
+            .unwrap(),
+            &Kinds,
+        )
+        .unwrap_err()
+        .join("\n");
+        for needle in ["profiles.caller: `caller` is reserved", "roles.executors: `caller` can only be the advisor"] {
+            assert!(problems.contains(needle), "missing `{needle}` in:\n{problems}");
+        }
+        let pool = check_raw(&parse_yaml("pools:\n  caller: {members: [codex]}\n").unwrap(), &Kinds).unwrap_err();
+        assert!(pool.join("\n").contains("pools.caller: `caller` is reserved"), "{pool:?}");
+        let ghost = check_raw(&parse_yaml("roles: {advisor: ghost}").unwrap(), &Kinds).unwrap_err().join("\n");
+        assert!(ghost.contains("or `caller`"), "the error names the other choice: {ghost}");
     }
 
     #[test]

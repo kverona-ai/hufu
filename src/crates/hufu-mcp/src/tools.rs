@@ -57,6 +57,39 @@ fn submit_schema() -> Value {
     )
 }
 
+/// A mission plan as a caller writes it: only what each task needs is required.
+fn plan_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "The plan: tasks for the executors, each naming one of them. Checked before anything starts; a plan that cannot run is refused with every problem.",
+        "properties": {
+            "summary": {"type": "string", "description": "One or two sentences on the approach."},
+            "tasks": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "description": "Letters, digits, - and _."},
+                        "title": {"type": "string"},
+                        "prompt": {"type": "string", "description": "Self-contained: the executor sees only this and the workspace."},
+                        "agent": {"type": "string", "description": "One of the mission's executors."},
+                        "permission": {"type": ["string", "null"], "enum": ["read-only", "workspace-write", "full-access", null], "description": "Never above the mission's max_tier. Null: the agent's default."},
+                        "effort": {"type": ["string", "null"], "description": "low, medium, high, xhigh, max, or null."},
+                        "depends_on": {"type": "array", "items": {"type": "string"}, "description": "Ids of tasks that must be accepted first."},
+                        "acceptance": {"type": "array", "items": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"], "additionalProperties": false}, "description": "Commands that must exit 0; each must start with one of the mission's acceptance_commands."},
+                        "grants": {"type": "array", "items": {"type": "object", "properties": {"capability": {"type": "string"}, "apps": {"type": "array", "items": {"type": "string"}}}, "required": ["capability", "apps"], "additionalProperties": false}}
+                    },
+                    "required": ["id", "title", "prompt", "agent"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["tasks"],
+        "additionalProperties": false
+    })
+}
+
 const TOOLS: &[Tool] = &[
     Tool {
         name: "hufu_agents",
@@ -135,12 +168,13 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "hufu_mission_start",
         title: "Start a mission",
-        description: "Starts a managed loop: the advisor profile plans, executors do the work, the advisor reviews, within budgets. Advisor and executors default to `roles` in the configuration.",
+        description: "Starts a managed loop: the advisor plans, executors do the work, the advisor reviews, within budgets. Advisor and executors default to `roles` in the configuration. The advisor is a profile, or `caller`: then you plan and review yourself. Give the plan here with `plan`, or answer the planning question in `needs` with hufu_mission_answer; follow the mission with hufu_mission_wait, which also returns when the mission needs you.",
         schema: || {
             obj(
                 json!({
                     "goal": {"type": "string"},
-                    "advisor": {"type": "string"},
+                    "advisor": {"type": "string", "description": "A profile that plans and reviews, or `caller`: you do, through hufu_mission_answer. Default: roles.advisor."},
+                    "plan": plan_schema(),
                     "executors": {"type": "array", "items": {"type": "string"}},
                     "cwd": {"type": "string"},
                     "isolation": {"type": "string", "enum": ["none", "worktree"]},
@@ -158,8 +192,37 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "hufu_mission_status",
         title: "Mission status",
-        description: "With `mission`: its state, tasks and, once it ended, its report. Without: all missions.",
+        description: "With `mission`: its state, tasks, what it needs from you when its advisor is `caller` (`needs`), and, once it ended, its report. Without: all missions.",
         schema: || obj(json!({"mission": {"type": "string"}}), &[]),
+    },
+    Tool {
+        name: "hufu_mission_wait",
+        title: "Wait for a mission",
+        description: "Blocks until the mission ended, paused, or needs you (its advisor is `caller` and `needs` is not empty), or until the timeout. `wait_timed_out: true` means still running. Keep timeouts short and call again.",
+        schema: || {
+            obj(
+                json!({"mission": {"type": "string"}, "timeout_s": {"type": "integer", "minimum": 1, "maximum": 600, "description": "Default 50."}}),
+                &["mission"],
+            )
+        },
+    },
+    Tool {
+        name: "hufu_mission_answer",
+        title: "Answer a mission",
+        description: "For a mission whose advisor is `caller`: answers one entry of its `needs`. Either `plan` (the plan, checked at once: a plan that cannot run is refused with every problem), or `task` with `verdict` (accept: the task is done; revise: the same executor gets `follow_up`; abort: the whole mission stops) and `reason`. Read the task's job with hufu_result before you judge it. Failed acceptance checks outrank an accept.",
+        schema: || {
+            obj(
+                json!({
+                    "mission": {"type": "string"},
+                    "plan": plan_schema(),
+                    "task": {"type": "string", "description": "The task being reviewed."},
+                    "verdict": {"type": "string", "enum": ["accept", "revise", "abort"]},
+                    "reason": {"type": "string"},
+                    "follow_up": {"type": "string", "description": "For revise: what the executor must change. It goes to the executor as it is."}
+                }),
+                &["mission"],
+            )
+        },
     },
     Tool {
         name: "hufu_mission_abort",
@@ -211,7 +274,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "hufu_config_set",
         title: "Change configuration",
-        description: "Sets one key, for example roles.advisor, roles.executors, defaults.timeout, capabilities.computer_use.agent. A null value removes the key. The change is validated; an invalid one is refused and nothing is written.",
+        description: "Sets one key, for example roles.advisor (a profile, or `caller` to plan and review missions yourself), roles.executors, defaults.timeout, capabilities.computer_use.agent. A null value removes the key. The change is validated; an invalid one is refused and nothing is written.",
         schema: || {
             obj(
                 json!({"key": {"type": "string"}, "value": {}, "project": {"type": "boolean", "description": "Write to .hufu/config.yaml of the current project instead of the user-wide file."}}),
@@ -515,27 +578,75 @@ pub fn call(server: &Server, name: &str, args: &Value) -> Result<Value> {
             let ctx = Context { home, config: &loaded.config, adapters };
             let created = mission::create(&ctx, &spec, &server.cwd)?;
             mission::launch(home, &created.id)?;
-            Ok(
-                json!({"mission": created.id, "state": created.state.as_str(), "advisor": created.advisor, "executors": created.executors, "next": "call hufu_mission_status with this id"}),
-            )
+            let needs = mission::needs(&ctx, &created);
+            let next = if needs.is_empty() {
+                "call hufu_mission_wait with this id; read the outcome with hufu_mission_status"
+            } else {
+                "the mission waits for your plan: write it from needs[0].brief and call hufu_mission_answer"
+            };
+            let mut v = json!({"mission": created.id, "state": created.state.as_str(), "advisor": created.advisor, "executors": created.executors, "next": next});
+            if !needs.is_empty() {
+                v["needs"] = json!(needs);
+            }
+            Ok(v)
         }
         "hufu_mission_status" => match text(args, "mission") {
             None => Ok(
-                json!({"missions": mission::list(home).iter().map(|m| json!({"mission": m.id, "title": m.title, "state": m.state.as_str(), "tasks": m.tasks.len(), "created_at": m.created_at})).collect::<Vec<_>>()}),
+                json!({"missions": mission::list(home).iter().map(|m| json!({"mission": m.id, "title": m.title, "state": m.state.as_str(), "advisor": m.advisor, "tasks": m.tasks.len(), "waiting_for_you": !mission::questions(home, m).is_empty(), "created_at": m.created_at})).collect::<Vec<_>>()}),
             ),
             Some(partial) => {
                 let id = mission::resolve(home, partial)?;
-                let m = mission::load(home, &id)?;
-                let mut v = json!({
-                    "mission": m.id, "title": m.title, "state": m.state.as_str(), "reason": m.reason, "detail": m.detail, "advisor": m.advisor,
-                    "summary": m.summary, "tasks": m.tasks, "tokens": m.usage.tokens(), "branch": m.branch, "workdir": m.workdir,
-                });
-                if m.state.is_terminal() {
-                    v["report"] = json!(mission::report(home, &m));
-                }
-                Ok(v)
+                mission_view(server, &mission::load(home, &id)?)
             }
         },
+        "hufu_mission_wait" => {
+            let id = mission::resolve(home, need(args, "mission")?)?;
+            let limit = Duration::from_secs(args.get("timeout_s").and_then(Value::as_u64).unwrap_or(50).clamp(1, 600));
+            let started = Instant::now();
+            loop {
+                let m = mission::load(home, &id)?;
+                let settled = mission::settled(home, &m);
+                if settled || started.elapsed() >= limit {
+                    let mut v = mission_view(server, &m)?;
+                    v["wait_timed_out"] = json!(!settled);
+                    return Ok(v);
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+        "hufu_mission_answer" => {
+            let id = mission::resolve(home, need(args, "mission")?)?;
+            let m = if let Some(plan) = args.get("plan").filter(|p| !p.is_null()) {
+                if text(args, "task").is_some() {
+                    return Err(HufuError::usage("give either `plan` or `task` with `verdict`, not both"));
+                }
+                let plan: mission::Plan =
+                    serde_json::from_value(plan.clone()).map_err(|e| HufuError::usage(format!("invalid plan: {e}")))?;
+                let cwd = mission::load(home, &id)?.cwd;
+                let loaded = config::load(home, std::path::Path::new(&cwd))?;
+                let ctx = Context { home, config: &loaded.config, adapters };
+                mission::answer_plan(&ctx, &id, &plan)?
+            } else {
+                let task = text(args, "task").ok_or_else(|| {
+                    HufuError::usage(
+                        "give `plan`, or `task` with `verdict`: the answer to one entry of the mission's `needs`",
+                    )
+                })?;
+                mission::answer_review(
+                    home,
+                    &id,
+                    task,
+                    need(args, "verdict")?,
+                    text(args, "reason").unwrap_or(""),
+                    text(args, "follow_up"),
+                )?
+            };
+            let mut v = json!({"mission": id, "answered": true, "next": "call hufu_mission_wait with this id"});
+            if let Some(note) = mission::answer_note(&m) {
+                v["note"] = json!(note);
+            }
+            Ok(v)
+        }
         "hufu_mission_abort" => {
             let id = mission::resolve(home, need(args, "mission")?)?;
             let m = mission::abort(home, &id)?;
@@ -674,6 +785,25 @@ pub fn call(server: &Server, name: &str, args: &Value) -> Result<Value> {
         }
         other => Err(HufuError::usage(format!("unknown tool `{other}`"))),
     }
+}
+
+/// One mission for an agent's context: its state, its tasks, what it needs from the caller, and
+/// its report once it ended.
+fn mission_view(server: &Server, m: &mission::Mission) -> Result<Value> {
+    let home = &server.home;
+    let mut v = json!({
+        "mission": m.id, "title": m.title, "state": m.state.as_str(), "reason": m.reason, "detail": m.detail, "advisor": m.advisor,
+        "summary": m.summary, "tasks": m.tasks, "tokens": m.usage.tokens(), "branch": m.branch, "workdir": m.workdir,
+    });
+    if !mission::questions(home, m).is_empty() {
+        let loaded = config::load(home, std::path::Path::new(&m.cwd))?;
+        let ctx = Context { home, config: &loaded.config, adapters: server.adapters };
+        v["needs"] = json!(mission::needs(&ctx, m));
+    }
+    if m.state.is_terminal() {
+        v["report"] = json!(mission::report(home, m));
+    }
+    Ok(v)
 }
 
 /// The hand-over: one desktop step, carried out by the configured agent as a child job.

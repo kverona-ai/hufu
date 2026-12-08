@@ -8,6 +8,7 @@ use hufu_core::mission::Mission;
 use hufu_core::ops::{AgentView, ModelsView};
 use hufu_core::prune::{PruneReport, human_bytes};
 use hufu_core::store::{JobResult, JobState, State, Verdict};
+use serde_json::Value;
 
 /// Prints rows as aligned columns.
 pub fn table(headers: &[&str], rows: &[Vec<String>]) {
@@ -383,6 +384,36 @@ pub fn mission(m: &Mission) {
             })
             .collect();
         table(&["TASK", "STATE", "AGENT", "ROUNDS", "LAST JOB", "TITLE"], &rows);
+    }
+}
+
+/// What a mission whose advisor is `caller` waits for.
+pub fn mission_needs(id: &str, needs: &[Value]) {
+    for need in needs {
+        println!();
+        match need["kind"].as_str() {
+            Some("plan") => {
+                println!(
+                    "waiting for you: the plan. Write it as JSON or YAML and run: hufu mission answer {id} --plan <file>"
+                );
+                println!("\n{}", need["brief"].as_str().unwrap_or(""));
+                println!("Shape of a plan:\n{}", need["example"].as_str().unwrap_or(""));
+            }
+            _ => {
+                let task = need["task"].as_str().unwrap_or("?");
+                println!(
+                    "waiting for you: review of task {task} ({}), job {} ended {} / {}",
+                    need["title"].as_str().unwrap_or(""),
+                    need["job"].as_str().unwrap_or("-"),
+                    need["job_state"].as_str().unwrap_or("?"),
+                    need["job_verdict"].as_str().unwrap_or("?"),
+                );
+                println!(
+                    "  read it with: hufu result {}\n  then: hufu mission answer {id} --task {task} --verdict accept|revise|abort --reason \"...\" [--follow-up \"...\"]",
+                    need["job"].as_str().unwrap_or("<job>")
+                );
+            }
+        }
     }
 }
 

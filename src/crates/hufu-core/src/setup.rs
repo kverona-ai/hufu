@@ -532,10 +532,10 @@ pub fn init(home: &Home, adapters: &dyn AdapterRegistry, force: bool) -> Result<
          defaults:\n  permission: read-only      # read-only | workspace-write (full-access is asked for per task)\n  effort: default\n  timeout: 30m\n  inactivity_timeout: 10m\n\n\
          limits:\n  max_concurrent_jobs: 4\n\n",
     );
-    text.push_str("# Who plans and who does the work when a command does not say.\nroles:\n");
+    text.push_str("# Who plans and who does the work when a command does not say.\n# The advisor is a profile, or `caller`: the agent that calls Hufu plans and reviews missions itself.\nroles:\n");
     match &advisor {
         Some(a) => text.push_str(&format!("  advisor: {a}\n")),
-        None => text.push_str("  # advisor: <profile>\n"),
+        None => text.push_str("  # advisor: <profile>          # or: caller\n"),
     }
     text.push_str(&format!("  executors: [{}]\n\n", executors.join(", ")));
     text.push_str("# One entry per agent configuration. Several entries may drive the same agent with\n# different accounts: give each its own `home` (the agent's login directory) and `account` label.\nprofiles:\n");

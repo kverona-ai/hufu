@@ -136,7 +136,7 @@ pub fn doctor(home: &Home, loaded: &Loaded, adapters: &dyn AdapterRegistry, vers
     if any_installed && no_roles && loaded.global_path.exists() {
         hints.push("the configuration names no advisor and no executors although an agent is installed: `hufu init --force` rewrites it from the agents found, or set `roles.advisor` and `roles.executors` with `hufu config set`".into());
     } else if config.roles.advisor.is_none() {
-        hints.push("no default advisor: `hufu config set roles.advisor <profile>` lets `hufu mission start` run without `--advisor`".into());
+        hints.push("no default advisor: `hufu config set roles.advisor <profile>` lets `hufu mission start` run without `--advisor`; `hufu config set roles.advisor caller` instead lets the agent that calls Hufu (one Hufu cannot start, such as Claude Desktop) plan and review missions itself".into());
     }
     for p in profiles.iter().filter(|p| !p.builtin || !p.roles.is_empty()) {
         if !p.installed {

@@ -283,12 +283,14 @@ pub enum MissionCommand {
     List,
     /// Print the report of a mission.
     Report { mission: String },
-    /// Block until a mission ends.
+    /// Block until a mission ends, pauses, or waits for you (its advisor is `caller`).
     Wait {
         mission: String,
         #[arg(short, long)]
         timeout: Option<String>,
     },
+    /// Answer a mission whose advisor is `caller`: give its plan, or review one task.
+    Answer(MissionAnswerArgs),
     /// Finish the running jobs, then stop starting new ones.
     Pause { mission: String },
     /// Continue a paused or interrupted mission.
@@ -304,9 +306,12 @@ pub struct MissionStartArgs {
     /// A mission file (YAML). Flags override it.
     #[arg(short, long)]
     pub file: Option<PathBuf>,
-    /// The profile that plans and reviews. Default: roles.advisor.
+    /// The profile that plans and reviews, or `caller` to do both yourself. Default: roles.advisor.
     #[arg(long)]
     pub advisor: Option<String>,
+    /// The plan (JSON or YAML), written by you instead of the advisor. Checked before anything starts.
+    #[arg(long)]
+    pub plan: Option<PathBuf>,
     /// Profiles and pools the advisor may dispatch to, comma separated. Default: roles.executors.
     #[arg(long, value_delimiter = ',')]
     pub executors: Vec<String>,
@@ -329,6 +334,25 @@ pub struct MissionStartArgs {
     /// Wait for the mission and print its report.
     #[arg(short, long)]
     pub wait: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct MissionAnswerArgs {
+    pub mission: String,
+    /// The plan (JSON or YAML), when the mission waits for it.
+    #[arg(long, conflicts_with_all = ["task", "verdict", "reason", "follow_up"])]
+    pub plan: Option<PathBuf>,
+    /// The task you reviewed.
+    #[arg(long, requires = "verdict")]
+    pub task: Option<String>,
+    /// accept (the task is done), revise (the executor gets --follow-up) or abort (the mission stops).
+    #[arg(long, requires = "task")]
+    pub verdict: Option<String>,
+    #[arg(long)]
+    pub reason: Option<String>,
+    /// For revise: what the executor must change.
+    #[arg(long = "follow-up")]
+    pub follow_up: Option<String>,
 }
 
 #[derive(Args, Debug)]

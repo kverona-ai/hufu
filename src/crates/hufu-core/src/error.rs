@@ -13,6 +13,8 @@ pub mod exit {
     pub const WAIT_TIMED_OUT: i32 = 6;
     pub const JOB_LOST: i32 = 7;
     pub const JOB_REJECTED: i32 = 8;
+    /// `hufu mission wait`: the mission waits for the caller, its advisor, to plan or review.
+    pub const WAITS_FOR_CALLER: i32 = 9;
     pub const AGENT_UNAVAILABLE: i32 = 10;
 }
 

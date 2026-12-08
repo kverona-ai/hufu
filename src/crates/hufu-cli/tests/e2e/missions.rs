@@ -313,3 +313,171 @@ fn mission_requests_are_checked_before_anything_starts() {
     assert_eq!(strings(&m["executors"]), vec!["cursor"]);
     assert_eq!(m["tasks"][0]["agent"], "cursor");
 }
+
+/// Waits on a mission the way a caller does, and returns the exit code and the mission.
+fn wait(env: &Env, id: &str) -> (i32, Value) {
+    env.json(&["mission", "wait", id, "--timeout", "60s"])
+}
+
+fn need<'a>(mission: &'a Value, kind: &str) -> &'a Value {
+    let needs = mission["needs"].as_array().unwrap_or_else(|| panic!("the mission needs nothing: {mission}"));
+    assert_eq!(needs.len(), 1, "{mission}");
+    assert_eq!(needs[0]["kind"], kind, "{mission}");
+    &needs[0]
+}
+
+#[test]
+fn the_caller_can_plan_and_review_a_mission_itself() {
+    let env = Env::new("mission-caller");
+    roster(&env);
+    let (code, m) = env.json(&[
+        "mission",
+        "start",
+        "--advisor",
+        "caller",
+        "--executors",
+        "codex,crasher",
+        "--review",
+        "always",
+        "Ship the feature",
+    ]);
+    assert_eq!(code, 0, "{m}");
+    let id = m["id"].as_str().unwrap().to_string();
+    assert_eq!(m["advisor"], "caller");
+    // No agent is started to plan: the mission asks the caller, with the roster and the rules.
+    let brief = need(&m, "plan")["brief"].as_str().unwrap().to_string();
+    assert!(brief.contains("Ship the feature") && brief.contains("`crasher`"), "{brief}");
+    let (code, waiting) = wait(&env, &id);
+    assert_eq!(code, 9, "the mission waits for the caller: {waiting}");
+    need(&waiting, "plan");
+
+    // A plan that cannot run is refused at once and changes nothing.
+    std::fs::write(
+        env.work.join("bad.json"),
+        json!({"tasks": [{"id": "t1", "title": "T", "prompt": "p", "agent": "stranger"}]}).to_string(),
+    )
+    .unwrap();
+    let r = env.hufu(&["mission", "answer", &id, "--plan", "bad.json"]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(r.stderr.contains("stranger"), "{}", r.stderr);
+    need(&env.json(&["mission", "status", &id]).1, "plan");
+
+    // YAML works as well as JSON.
+    std::fs::write(
+        env.work.join("plan.yaml"),
+        "summary: two steps\ntasks:\n  - {id: t1, title: First, prompt: do the first part, agent: codex}\n  - {id: t2, title: Second, prompt: do the second part, agent: codex, depends_on: [t1]}\n",
+    )
+    .unwrap();
+    env.hufu(&["mission", "answer", &id, "--plan", "plan.yaml"]).expect(0);
+    let r = env.hufu(&["mission", "answer", &id, "--plan", "plan.yaml"]);
+    assert_eq!(r.code, 2, "a second plan is refused: {}", r.stdout);
+
+    // The first task ran and waits for the caller's review.
+    let (code, waiting) = wait(&env, &id);
+    assert_eq!(code, 9, "{waiting}");
+    assert_eq!(waiting["summary"], "two steps");
+    let review = need(&waiting, "review");
+    assert_eq!((review["task"].as_str(), review["job_state"].as_str()), (Some("t1"), Some("succeeded")));
+    let first_job = review["job"].as_str().unwrap().to_string();
+    assert_eq!(task(&waiting, "t2")["state"], "pending", "t2 waits for t1 to be accepted");
+    let r = env.hufu(&["mission", "answer", &id, "--task", "t2", "--verdict", "accept"]);
+    assert_eq!(r.code, 2, "only a task under review takes a verdict: {}", r.stderr);
+    let r = env.hufu(&["mission", "answer", &id, "--task", "t1", "--verdict", "maybe"]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+
+    // revise: the same executor continues, with the caller's follow-up.
+    env.hufu(&[
+        "mission",
+        "answer",
+        &id,
+        "--task",
+        "t1",
+        "--verdict",
+        "revise",
+        "--follow-up",
+        "Also cover the edge case",
+    ])
+    .expect(0);
+    let (code, waiting) = wait(&env, &id);
+    assert_eq!(code, 9, "{waiting}");
+    let review = need(&waiting, "review");
+    assert_eq!(review["task"], "t1");
+    assert_eq!(review["round"], 2);
+    let second_job = review["job"].as_str().unwrap();
+    assert_ne!(second_job, first_job);
+    let (_, second) = env.json(&["result", second_job]);
+    assert!(second["final_message"].as_str().unwrap().contains("resumed fake-session-1"), "{second}");
+
+    for t in ["t1", "t2"] {
+        env.hufu(&["mission", "answer", &id, "--task", t, "--verdict", "accept", "--reason", "looks right"]).expect(0);
+        let (code, now) = wait(&env, &id);
+        if t == "t1" {
+            assert_eq!(code, 9, "{now}");
+            assert_eq!(need(&now, "review")["task"], "t2");
+        } else {
+            assert_eq!(code, 0, "{now}");
+            assert_eq!(now["state"], "succeeded");
+        }
+    }
+    let report = env.hufu(&["mission", "report", &id]).expect(0).stdout;
+    assert!(report.contains("`caller`") && report.contains("looks right"), "{report}");
+    // No advisor job ran: every job of the mission is an executor's.
+    let (_, jobs) = env.json(&["status", "--mission", &id]);
+    assert_eq!(jobs["jobs"].as_array().unwrap().len(), 3, "{jobs}");
+    let r = env.hufu(&["mission", "answer", &id, "--task", "t1", "--verdict", "accept"]);
+    assert_eq!(r.code, 2, "an ended mission takes no answers: {}", r.stderr);
+}
+
+#[test]
+fn a_caller_can_give_the_plan_up_front_and_stop_the_mission() {
+    let env = Env::new("mission-caller-plan");
+    roster(&env);
+    env.hufu(&["config", "set", "roles.advisor", "caller"]).expect(0);
+    let plan = json!({"tasks": [{"id": "t1", "title": "Only", "prompt": "p", "agent": "codex"}]});
+    std::fs::write(env.work.join("plan.json"), plan.to_string()).unwrap();
+    let (code, m) = start(&env, &["--plan", "plan.json", "--review", "never", "Do it"]);
+    assert_eq!(code, 0, "{m}");
+    assert_eq!((m["advisor"].as_str(), m["state"].as_str()), (Some("caller"), Some("succeeded")));
+    assert!(m.get("needs").is_none(), "{m}");
+
+    // A plan that cannot run never makes a mission.
+    std::fs::write(
+        env.work.join("bad.json"),
+        json!({"tasks": [{"id": "t1", "title": "T", "prompt": "p", "agent": "codex", "permission": "full-access"}]})
+            .to_string(),
+    )
+    .unwrap();
+    let r = env.hufu(&["mission", "start", "--plan", "bad.json", "Do it"]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(r.stderr.contains("full-access") && r.stderr.contains("no mission was started"), "{}", r.stderr);
+    assert_eq!(env.json(&["mission", "list"]).1["missions"].as_array().unwrap().len(), 1);
+
+    // abort as a verdict stops the whole mission.
+    let (code, m) = start(&env, &["--plan", "plan.json", "--review", "always", "Do it again"]);
+    assert_eq!(code, 9, "{m}");
+    let id = m["id"].as_str().unwrap();
+    env.hufu(&["mission", "answer", id, "--task", "t1", "--verdict", "abort", "--reason", "wrong approach"]).expect(0);
+    let (code, m) = wait(&env, id);
+    assert_eq!(code, 3, "{m}");
+    assert_eq!(m["reason"], "advisor_abort");
+    assert!(m["detail"].as_str().unwrap().contains("wrong approach"), "{m}");
+
+    // A mission waiting for its plan can be aborted.
+    let (_, m) = env.json(&["mission", "start", "Plan me"]);
+    let id = m["id"].as_str().unwrap();
+    need(&m, "plan");
+    env.hufu(&["mission", "abort", id]).expect(0);
+    let (code, m) = wait(&env, id);
+    assert_eq!((code, m["state"].as_str()), (4, Some("aborted")), "{m}");
+
+    // Only a mission advised by `caller` takes answers; `caller` cannot execute.
+    let (_, m) = start(&env, &["--advisor", "claude", "--plan", "plan.json", "Advised"]);
+    let r = env.hufu(&["mission", "answer", m["id"].as_str().unwrap(), "--plan", "plan.json"]);
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains("only a mission whose advisor is `caller`"), "{}", r.stderr);
+    let r = env.hufu(&["mission", "start", "--executors", "caller", "x"]);
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains("can only be the advisor"), "{}", r.stderr);
+    let r = env.hufu(&["config", "set", "roles.executors", "[codex, caller]"]);
+    assert_eq!(r.code, 2, "{}", r.stdout);
+}

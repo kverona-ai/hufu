@@ -1,5 +1,9 @@
 //! Missions: an advisor profile plans the work, executor profiles do it, and the advisor reviews
 //! the results. Hufu drives the loop, enforces the limits and keeps the ledger.
+//!
+//! The advisor may also be [`CALLER`]: whoever started the mission. Hufu cannot start that agent,
+//! so it asks instead. The driver waits for a plan and for reviews, the caller reads the open
+//! questions with [`needs`] and answers with [`answer_plan`] and [`answer_review`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -12,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::capability;
-use crate::config::{AgentRef, Budgets, Config, Grant, Home, Isolation, ReviewPolicy};
+use crate::config::{AgentRef, Budgets, CALLER, Config, Grant, Home, Isolation, ReviewPolicy};
 use crate::error::{HufuError, IoContext, Result};
 use crate::spec::{Check, JobSpec, OutputSpec, SchemaRef, TaskSpec};
 use crate::store::{self, JobResult, State, Verdict};
@@ -22,6 +26,14 @@ use crate::{runner, workspace};
 /// Marker lines in advisor prompts. Test doubles key on them; real agents ignore them.
 pub const PLAN_MARKER: &str = "hufu:mission-plan";
 pub const REVIEW_MARKER: &str = "hufu:mission-review";
+
+/// The plan the caller gave, until the driver takes it.
+const CALLER_PLAN: &str = "caller-plan.json";
+
+/// The caller's review of one task, until the driver takes it.
+fn caller_review(task: &str) -> String {
+    format!("caller-review-{task}.json")
+}
 
 /// What a user writes in a mission file. Every field but the goal has a default in `config.yaml`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -33,7 +45,7 @@ pub struct MissionSpec {
     pub goal: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// The profile that plans and reviews. Default: `roles.advisor`.
+    /// The profile that plans and reviews, or `caller`. Default: `roles.advisor`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advisor: Option<String>,
     /// Profiles and pools the advisor may dispatch to. Default: `roles.executors`.
@@ -59,6 +71,10 @@ pub struct MissionSpec {
     /// Checks the user wants on every task that may write, on top of what the advisor asks for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub acceptance: Vec<Check>,
+    /// The plan, written by whoever starts the mission, in the shape an advisor answers with. It
+    /// is checked before the mission is created, and the advisor then only reviews.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Plan>,
 }
 
 impl MissionSpec {
@@ -244,8 +260,31 @@ pub struct Mission {
     pub active_s: u64,
 }
 
+impl Mission {
+    /// Whether whoever started the mission is its advisor, so that Hufu asks instead of starting one.
+    pub fn caller_advises(&self) -> bool {
+        self.advisor == CALLER
+    }
+}
+
 fn file(home: &Home, id: &str, name: &str) -> PathBuf {
     home.mission(id).join(name)
+}
+
+fn records(plan: &Plan) -> Vec<TaskRecord> {
+    plan.tasks
+        .iter()
+        .map(|t| TaskRecord {
+            id: t.id.clone(),
+            title: t.title.clone(),
+            agent: t.agent.clone(),
+            state: TaskState::Pending,
+            jobs: Vec::new(),
+            reviews: Vec::new(),
+            rounds: 0,
+            note: None,
+        })
+        .collect()
 }
 
 pub fn load(home: &Home, id: &str) -> Result<Mission> {
@@ -329,22 +368,24 @@ pub fn create(ctx: &Context, spec: &MissionSpec, base_dir: &Path) -> Result<Miss
     }
     let config = ctx.config;
     let advisor = spec.advisor.clone().or_else(|| config.roles.advisor.clone()).ok_or_else(|| {
-        HufuError::usage("no advisor: pass `--advisor <profile>`, or set a default once with `hufu config set roles.advisor <profile>`")
+        HufuError::usage("no advisor: pass `--advisor <profile>` (or `--advisor caller` to plan and review yourself), or set a default once with `hufu config set roles.advisor <profile>`")
     })?;
-    let Some(advisor_profile) = config.profile(&advisor) else {
-        return Err(HufuError::usage(format!(
-            "advisor `{advisor}` is not a profile; an advisor is one profile, not a pool (see `hufu agents`)"
-        )));
-    };
-    let advisor_caps = ctx.adapters.get(&advisor_profile.adapter).map(|a| a.capabilities(advisor_profile));
-    let Some(advisor_caps) = advisor_caps else {
-        return Err(HufuError::usage(format!(
-            "advisor `{advisor}` uses unknown adapter `{}`",
-            advisor_profile.adapter
-        )));
-    };
-    if advisor_caps.permission_tiers.is_empty() {
-        return Err(HufuError::usage(format!("advisor `{advisor}` cannot run at any permission tier")));
+    if advisor != CALLER {
+        let Some(advisor_profile) = config.profile(&advisor) else {
+            return Err(HufuError::usage(format!(
+                "advisor `{advisor}` is not a profile; an advisor is one profile, not a pool (see `hufu agents`), or `{CALLER}` to plan and review yourself"
+            )));
+        };
+        let advisor_caps = ctx.adapters.get(&advisor_profile.adapter).map(|a| a.capabilities(advisor_profile));
+        let Some(advisor_caps) = advisor_caps else {
+            return Err(HufuError::usage(format!(
+                "advisor `{advisor}` uses unknown adapter `{}`",
+                advisor_profile.adapter
+            )));
+        };
+        if advisor_caps.permission_tiers.is_empty() {
+            return Err(HufuError::usage(format!("advisor `{advisor}` cannot run at any permission tier")));
+        }
     }
     let executors = if spec.executors.is_empty() { config.roles.executors.clone() } else { spec.executors.clone() };
     if executors.is_empty() {
@@ -353,6 +394,11 @@ pub fn create(ctx: &Context, spec: &MissionSpec, base_dir: &Path) -> Result<Miss
         ));
     }
     for name in &executors {
+        if name == CALLER {
+            return Err(HufuError::usage(format!(
+                "`{CALLER}` can only be the advisor; Hufu cannot hand work to the agent that calls it"
+            )));
+        }
         config.agent(name)?;
     }
     let raw_cwd = proc::expand_tilde(spec.cwd.as_deref().unwrap_or("."));
@@ -403,6 +449,19 @@ pub fn create(ctx: &Context, spec: &MissionSpec, base_dir: &Path) -> Result<Miss
         usage: Usage::default(),
         active_s: 0,
     };
+    // A plan given up front is checked before anything is written: the mission's own worktree
+    // would be a copy of the same checkout, so the checks hold there too.
+    if let Some(plan) = &spec.plan {
+        let problems = check_plan(plan, &mission, ctx);
+        if !problems.is_empty() {
+            return Err(HufuError::usage(format!(
+                "the plan cannot run, so no mission was started: {}",
+                problems.join("; ")
+            )));
+        }
+        mission.summary = Some(plan.summary.clone());
+        mission.tasks = records(plan);
+    }
     ctx.home.ensure()?;
     let dir = ctx.home.mission(&id);
     std::fs::create_dir_all(&dir).at(&dir)?;
@@ -412,6 +471,9 @@ pub fn create(ctx: &Context, spec: &MissionSpec, base_dir: &Path) -> Result<Miss
         mission.branch = Some(wt.branch);
         mission.base = Some(wt.base);
     }
+    if let Some(plan) = &spec.plan {
+        store::write_json(&file(ctx.home, &id, "plan.json"), plan)?;
+    }
     save(ctx.home, &mission)?;
     ledger(
         ctx.home,
@@ -419,6 +481,14 @@ pub fn create(ctx: &Context, spec: &MissionSpec, base_dir: &Path) -> Result<Miss
         "mission.created",
         json!({"advisor": mission.advisor, "executors": mission.executors, "goal": mission.goal}),
     );
+    if let Some(plan) = &spec.plan {
+        ledger(
+            ctx.home,
+            &id,
+            "plan.accepted",
+            json!({"by": CALLER, "tasks": plan.tasks.len(), "summary": plan.summary}),
+        );
+    }
     Ok(mission)
 }
 
@@ -534,12 +604,8 @@ pub fn roster(config: &Config, adapters: &dyn AdapterRegistry, executors: &[Stri
     out
 }
 
-fn plan_prompt(
-    mission: &Mission,
-    config: &Config,
-    adapters: &dyn AdapterRegistry,
-    errors: Option<&[String]>,
-) -> String {
+/// What anyone who plans a mission needs to know: the goal, the roster and the rules.
+pub fn plan_brief(mission: &Mission, config: &Config, adapters: &dyn AdapterRegistry) -> String {
     let p = &mission.policy;
     let commands = if p.acceptance_commands.is_empty() {
         "Acceptance commands are not enabled for this mission: leave every `acceptance` list empty.".to_string()
@@ -549,11 +615,8 @@ fn plan_prompt(
             p.acceptance_commands.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", ")
         )
     };
-    let mut text = format!(
-        "<!-- {PLAN_MARKER} -->\n\
-         You are the advisor of a Hufu mission. You plan the work; other agents carry it out and you review their results later.\n\
-         You are running read-only: inspect the workspace as needed, but change nothing.\n\n\
-         ## Goal\n{goal}\n\n\
+    format!(
+        "## Goal\n{goal}\n\n\
          ## Roster (the only agents you may assign)\n{roster}\n\
          ## Rules\n\
          - At most {max_tasks} tasks. Fewer, larger tasks are better than many small ones.\n\
@@ -562,14 +625,32 @@ fn plan_prompt(
          - `effort` is one of low, medium, high, xhigh, max, or null. Use a level the chosen agent supports.\n\
          - `depends_on` lists task ids that must be accepted first. No cycles.\n\
          - Each `prompt` must stand alone: the executor sees nothing but that prompt and the workspace.\n\
-         - {commands}\n\n\
-         ## Answer\n\
-         Answer with one JSON object and nothing else:\n\
-         {{\"v\": 1, \"summary\": \"...\", \"tasks\": [{{\"id\": \"t1\", \"title\": \"...\", \"prompt\": \"...\", \"agent\": \"...\", \"permission\": null, \"effort\": null, \"depends_on\": [], \"acceptance\": []}}]}}\n",
+         - {commands}\n",
         goal = mission.goal,
         roster = roster(config, adapters, &mission.executors),
         max_tasks = p.budgets.max_tasks,
         max_tier = p.max_tier,
+    )
+}
+
+/// The one example of a plan that every prompt and brief shows.
+const PLAN_EXAMPLE: &str = r#"{"v": 1, "summary": "...", "tasks": [{"id": "t1", "title": "...", "prompt": "...", "agent": "...", "permission": null, "effort": null, "depends_on": [], "acceptance": []}]}"#;
+
+fn plan_prompt(
+    mission: &Mission,
+    config: &Config,
+    adapters: &dyn AdapterRegistry,
+    errors: Option<&[String]>,
+) -> String {
+    let mut text = format!(
+        "<!-- {PLAN_MARKER} -->\n\
+         You are the advisor of a Hufu mission. You plan the work; other agents carry it out and you review their results later.\n\
+         You are running read-only: inspect the workspace as needed, but change nothing.\n\n\
+         {brief}\n\
+         ## Answer\n\
+         Answer with one JSON object and nothing else:\n\
+         {PLAN_EXAMPLE}\n",
+        brief = plan_brief(mission, config, adapters),
     );
     if let Some(errors) = errors {
         text.push_str(
@@ -926,9 +1007,79 @@ impl Driver<'_> {
         }
     }
 
+    /// Makes a checked plan the mission's plan.
+    fn adopt(&mut self, plan: &Plan, by: &str) {
+        let _ = store::write_json(&file(self.home(), &self.mission.id, "plan.json"), plan);
+        self.mission.summary = Some(plan.summary.clone());
+        self.mission.tasks = records(plan);
+        self.note("plan.accepted", json!({"by": by, "tasks": plan.tasks.len(), "summary": plan.summary}));
+    }
+
+    /// Waits for the caller's plan, while watching for pause and abort requests and budgets.
+    fn plan_from_caller(&mut self) -> std::result::Result<Plan, Halt> {
+        self.note("plan.requested", json!({"by": CALLER}));
+        let path = file(self.home(), &self.mission.id, CALLER_PLAN);
+        let mut last_save = Instant::now();
+        loop {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                // Checked again: the configuration may have changed since the caller answered.
+                // The answer goes only once the plan is on disk, so that it is never asked for twice.
+                let problems = match serde_json::from_str::<Plan>(&text) {
+                    Ok(plan) => {
+                        let problems = check_plan(&plan, &self.mission, &self.ctx);
+                        if problems.is_empty() {
+                            self.adopt(&plan, CALLER);
+                            let _ = std::fs::remove_file(&path);
+                            return Ok(plan);
+                        }
+                        problems
+                    }
+                    Err(e) => vec![format!("the plan does not have the expected shape: {e}")],
+                };
+                let _ = std::fs::remove_file(&path);
+                self.note("plan.rejected", json!({"by": CALLER, "errors": problems}));
+            }
+            if self.marker("abort.request") {
+                return Err(Halt::Aborted("aborted on request".into()));
+            }
+            if self.marker("pause.request") {
+                return Err(Halt::Paused);
+            }
+            if let Some(why) = self.over_budget() {
+                return Err(Halt::Failed("budget_exceeded".into(), why));
+            }
+            if last_save.elapsed() > Duration::from_secs(5) {
+                self.save();
+                last_save = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// The caller's answer about the current round of a task, once it has given one. The file
+    /// stays until the verdict is applied and saved (see [`Driver::drop_caller_review`]), so that
+    /// the review is not asked for again in between; an answer about an earlier round goes at once.
+    fn caller_review_of(&self, task: &str, job: &str) -> Option<Value> {
+        let path = file(self.home(), &self.mission.id, &caller_review(task));
+        let text = std::fs::read_to_string(&path).ok()?;
+        let answer =
+            serde_json::from_str::<Value>(&text).ok().filter(|v| v.get("job").and_then(Value::as_str) == Some(job));
+        if answer.is_none() {
+            let _ = std::fs::remove_file(&path);
+        }
+        answer
+    }
+
+    fn drop_caller_review(&self, task: &str) {
+        let _ = std::fs::remove_file(file(self.home(), &self.mission.id, &caller_review(task)));
+    }
+
     fn plan(&mut self) -> std::result::Result<Plan, Halt> {
         if let Some(plan) = load_plan(self.home(), &self.mission.id) {
             return Ok(plan);
+        }
+        if self.mission.caller_advises() {
+            return self.plan_from_caller();
         }
         let fail = |why: &str, detail: String| Halt::Failed(why.to_string(), detail);
         let mut errors: Option<Vec<String>> = None;
@@ -967,23 +1118,8 @@ impl Driver<'_> {
                 Err(e) => vec![e.clone()],
             };
             if let (Ok(plan), true) = (parsed, problems.is_empty()) {
-                let _ = store::write_json(&file(self.home(), &self.mission.id, "plan.json"), &plan);
-                self.mission.summary = Some(plan.summary.clone());
-                self.mission.tasks = plan
-                    .tasks
-                    .iter()
-                    .map(|t| TaskRecord {
-                        id: t.id.clone(),
-                        title: t.title.clone(),
-                        agent: t.agent.clone(),
-                        state: TaskState::Pending,
-                        jobs: Vec::new(),
-                        reviews: Vec::new(),
-                        rounds: 0,
-                        note: None,
-                    })
-                    .collect();
-                self.note("plan.accepted", json!({"tasks": plan.tasks.len(), "summary": plan.summary}));
+                let advisor = self.mission.advisor.clone();
+                self.adopt(&plan, &advisor);
                 return Ok(plan);
             }
             self.note("plan.rejected", json!({"job": job, "errors": problems}));
@@ -1095,6 +1231,13 @@ impl Driver<'_> {
                         self.settle(index, if good { TaskState::Accepted } else { TaskState::Failed }, note);
                         continue;
                     }
+                    if self.mission.caller_advises() {
+                        // The caller reviews: the task waits until it answers.
+                        self.mission.tasks[index].state = TaskState::Reviewing;
+                        self.note("review.requested", json!({"task": task.id, "job": job, "by": CALLER}));
+                        self.save();
+                        continue;
+                    }
                     let result = store::load_result(self.home(), &job).ok().flatten();
                     let prompt = review_prompt(&self.mission, task, &self.mission.tasks[index], result.as_ref());
                     let previous = self.mission.tasks[index]
@@ -1123,27 +1266,36 @@ impl Driver<'_> {
                     }
                 }
                 TaskState::Reviewing => {
-                    let Some(review_job) = self.mission.tasks[index].reviews.last().cloned() else {
-                        continue;
-                    };
-                    let Ok(review_state) = store::load_state(self.home(), &review_job) else {
-                        continue;
-                    };
-                    if !review_state.state.is_terminal() {
-                        continue;
-                    }
-                    self.add_usage(&review_job);
                     let job = self.mission.tasks[index].jobs.last().cloned().unwrap_or_default();
+                    // Who reviewed: the advisor's review job, or the caller.
+                    let (reviewer, answer) = if self.mission.caller_advises() {
+                        match self.caller_review_of(&task.id, &job) {
+                            Some(answer) => (CALLER.to_string(), Some(answer)),
+                            None => continue,
+                        }
+                    } else {
+                        let Some(review_job) = self.mission.tasks[index].reviews.last().cloned() else {
+                            continue;
+                        };
+                        let Ok(review_state) = store::load_state(self.home(), &review_job) else {
+                            continue;
+                        };
+                        if !review_state.state.is_terminal() {
+                            continue;
+                        }
+                        self.add_usage(&review_job);
+                        let answer = store::load_result(self.home(), &review_job)
+                            .ok()
+                            .flatten()
+                            .filter(|r| r.state == State::Succeeded)
+                            .and_then(|r| r.structured_output);
+                        (review_job, answer)
+                    };
                     let job_state = store::load_state(self.home(), &job).ok();
                     let good = job_state
                         .as_ref()
                         .map(|s| s.state == State::Succeeded && s.verdict != Verdict::Rejected)
                         .unwrap_or(false);
-                    let answer = store::load_result(self.home(), &review_job)
-                        .ok()
-                        .flatten()
-                        .filter(|r| r.state == State::Succeeded)
-                        .and_then(|r| r.structured_output);
                     let verdict = answer
                         .as_ref()
                         .and_then(|a| a.get("verdict"))
@@ -1158,21 +1310,24 @@ impl Driver<'_> {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    self.note(
-                        "review.finished",
-                        json!({"task": task.id, "job": review_job, "verdict": verdict, "reason": why}),
-                    );
+                    let mut event = json!({"task": task.id, "verdict": verdict, "reason": why});
+                    event[if reviewer == CALLER { "by" } else { "job" }] = json!(reviewer);
+                    self.note("review.finished", event);
                     let rounds = self.mission.tasks[index].rounds;
                     match verdict.as_str() {
                         "abort" => {
                             self.settle(
                                 index,
                                 TaskState::Failed,
-                                Some(format!("the advisor aborted the mission: {why}")),
+                                Some(format!("the advisor `{}` aborted the mission: {why}", self.mission.advisor)),
                             );
+                            self.drop_caller_review(&task.id);
                             return Err(Halt::Failed(
                                 "advisor_abort".into(),
-                                format!("the advisor stopped the mission at task `{}`: {why}", task.id),
+                                format!(
+                                    "the advisor `{}` stopped the mission at task `{}`: {why}",
+                                    self.mission.advisor, task.id
+                                ),
                             ));
                         }
                         // The deterministic checks outrank the advisor: it cannot accept work that failed them.
@@ -1211,11 +1366,13 @@ impl Driver<'_> {
                         _ => {
                             // The review itself failed. The job's own outcome stands.
                             let note = format!(
-                                "the review did not produce a verdict (job {review_job}); the job's own outcome stands"
+                                "the review did not produce a verdict (job {reviewer}); the job's own outcome stands"
                             );
                             self.settle(index, if good { TaskState::Accepted } else { TaskState::Failed }, Some(note));
                         }
                     }
+                    // Settled or sent back, and saved: the caller's answer has served.
+                    self.drop_caller_review(&task.id);
                 }
                 _ => {}
             }
@@ -1261,7 +1418,15 @@ impl Driver<'_> {
         let active =
             self.mission.tasks.iter().filter(|t| matches!(t.state, TaskState::Running | TaskState::Reviewing)).count();
         if self.marker("pause.request") {
-            return if active == 0 { Err(Halt::Paused) } else { Ok(true) };
+            // A pause waits for running jobs, not for the caller: a review it owes keeps until it resumes.
+            let caller = self.mission.caller_advises();
+            let busy = self
+                .mission
+                .tasks
+                .iter()
+                .filter(|t| t.state == TaskState::Running || (t.state == TaskState::Reviewing && !caller))
+                .count();
+            return if busy == 0 { Err(Halt::Paused) } else { Ok(true) };
         }
 
         // Start what is ready.
@@ -1447,6 +1612,183 @@ pub fn abort(home: &Home, id: &str) -> Result<Mission> {
     Ok(mission)
 }
 
+// ---------------------------------------------------------------------------------------------
+// The caller as advisor
+// ---------------------------------------------------------------------------------------------
+
+/// What a mission whose advisor is `caller` is waiting for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Question {
+    /// The plan.
+    Plan,
+    /// The review of the current round of one task.
+    Review { task: String, job: String },
+}
+
+/// The questions a mission is waiting on the caller to answer. Empty for any other advisor, for
+/// a mission that ended or is being aborted, and for a question whose answer was given and not
+/// yet taken up.
+pub fn questions(home: &Home, mission: &Mission) -> Vec<Question> {
+    if !mission.caller_advises() || mission.state.is_terminal() || file(home, &mission.id, "abort.request").exists() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if mission.tasks.is_empty()
+        && load_plan(home, &mission.id).is_none()
+        && !file(home, &mission.id, CALLER_PLAN).exists()
+    {
+        out.push(Question::Plan);
+    }
+    for t in mission.tasks.iter().filter(|t| t.state == TaskState::Reviewing) {
+        if let Some(job) = t.jobs.last()
+            && !file(home, &mission.id, &caller_review(&t.id)).exists()
+        {
+            out.push(Question::Review { task: t.id.clone(), job: job.clone() });
+        }
+    }
+    out
+}
+
+/// Whether someone waiting on a mission should stop waiting: it ended, it paused, or it waits for
+/// the caller. A mission on its way to a pause is waited for until it paused.
+pub fn settled(home: &Home, mission: &Mission) -> bool {
+    let pausing = mission.state != MissionState::Paused && file(home, &mission.id, "pause.request").exists();
+    mission.state.is_terminal()
+        || mission.state == MissionState::Paused
+        || (!pausing && !questions(home, mission).is_empty())
+}
+
+/// The open questions, each with what the caller needs to answer it.
+pub fn needs(ctx: &Context, mission: &Mission) -> Vec<Value> {
+    let id = &mission.id;
+    questions(ctx.home, mission)
+        .into_iter()
+        .map(|q| match q {
+            Question::Plan => json!({
+                "kind": "plan",
+                "brief": plan_brief(mission, ctx.config, ctx.adapters),
+                "example": PLAN_EXAMPLE,
+                "answer": format!("hufu_mission_answer with `mission` and `plan`; on the command line: hufu mission answer {id} --plan <file>"),
+            }),
+            Question::Review { task, job } => {
+                let record = mission.tasks.iter().find(|t| t.id == task);
+                let mut need = json!({
+                    "kind": "review",
+                    "task": task,
+                    "title": record.map(|t| t.title.clone()),
+                    "agent": record.map(|t| t.agent.clone()),
+                    "round": record.map(|t| t.rounds),
+                    "job": job,
+                    "answer": format!("read the job with hufu_result, then hufu_mission_answer with `mission`, `task`, `verdict` (accept, revise or abort), `reason`, and for revise a `follow_up` for the executor; on the command line: hufu mission answer {id} --task {task} --verdict <verdict> --reason <text>"),
+                });
+                if let Ok(state) = store::load_state(ctx.home, &job) {
+                    need["job_state"] = json!(state.state.as_str());
+                    need["job_verdict"] = json!(state.verdict.as_str());
+                    if let Some(why) = state.detail.or(state.reason) {
+                        need["job_detail"] = json!(clip(&why, 600));
+                    }
+                }
+                need
+            }
+        })
+        .collect()
+}
+
+fn caller_may_answer(mission: &Mission) -> Result<()> {
+    if !mission.caller_advises() {
+        return Err(HufuError::usage(format!(
+            "mission `{}` is advised by `{}`, which answers by itself; only a mission whose advisor is `{CALLER}` takes answers",
+            mission.id, mission.advisor
+        )));
+    }
+    if mission.state.is_terminal() {
+        return Err(HufuError::usage(format!(
+            "mission `{}` has already ended ({})",
+            mission.id,
+            mission.state.as_str()
+        )));
+    }
+    Ok(())
+}
+
+/// Gives a mission whose advisor is `caller` its plan. The plan is checked here, so that one that
+/// cannot run is refused at once with every problem, and nothing is written.
+pub fn answer_plan(ctx: &Context, id: &str, plan: &Plan) -> Result<Mission> {
+    let mission = load(ctx.home, id)?;
+    caller_may_answer(&mission)?;
+    if !mission.tasks.is_empty() || load_plan(ctx.home, id).is_some() {
+        return Err(HufuError::usage(format!("mission `{id}` has its plan already")));
+    }
+    let path = file(ctx.home, id, CALLER_PLAN);
+    if path.exists() {
+        return Err(HufuError::usage(format!("a plan for mission `{id}` is already waiting to be taken up")));
+    }
+    let problems = check_plan(plan, &mission, ctx);
+    if !problems.is_empty() {
+        return Err(HufuError::usage(format!("the plan cannot run, nothing was changed: {}", problems.join("; "))));
+    }
+    store::write_json(&path, plan)?;
+    ledger(ctx.home, id, "plan.answered", json!({"by": CALLER, "tasks": plan.tasks.len()}));
+    Ok(mission)
+}
+
+/// The caller's review of the current round of one task.
+pub fn answer_review(
+    home: &Home,
+    id: &str,
+    task: &str,
+    verdict: &str,
+    reason: &str,
+    follow_up: Option<&str>,
+) -> Result<Mission> {
+    let mission = load(home, id)?;
+    caller_may_answer(&mission)?;
+    let Some(record) = mission.tasks.iter().find(|t| t.id == task) else {
+        return Err(HufuError::usage(format!(
+            "mission `{id}` has no task `{task}`; its tasks: {}",
+            mission.tasks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join(", ")
+        )));
+    };
+    if record.state != TaskState::Reviewing {
+        return Err(HufuError::usage(format!("task `{task}` is {}, not waiting for a review", record.state.as_str())));
+    }
+    if !["accept", "revise", "abort"].contains(&verdict) {
+        return Err(HufuError::usage(format!("unknown verdict `{verdict}`; accepted: accept, revise, abort")));
+    }
+    let follow_up = follow_up.map(str::trim).filter(|f| !f.is_empty());
+    if verdict == "revise" && follow_up.is_none() && reason.trim().is_empty() {
+        return Err(HufuError::usage("a `revise` verdict needs a follow-up: what the executor must change"));
+    }
+    let path = file(home, id, &caller_review(task));
+    if path.exists() {
+        return Err(HufuError::usage(format!("a review of task `{task}` is already waiting to be taken up")));
+    }
+    let job = record.jobs.last().cloned().unwrap_or_default();
+    store::write_json(
+        &path,
+        &json!({"job": job, "verdict": verdict, "reason": reason.trim(), "follow_up": follow_up}),
+    )?;
+    ledger(home, id, "review.answered", json!({"by": CALLER, "task": task, "job": job, "verdict": verdict}));
+    Ok(mission)
+}
+
+/// What the caller should know after answering, when the answer will not be taken up at once.
+pub fn answer_note(mission: &Mission) -> Option<String> {
+    if mission.state == MissionState::Paused {
+        return Some(format!(
+            "the mission is paused; it takes the answer up once it is resumed (hufu_mission_resume, or: hufu mission resume {})",
+            mission.id
+        ));
+    }
+    if mission.driver_pid.map(|pid| !proc::pid_alive(pid)).unwrap_or(false) {
+        return Some(format!(
+            "the mission's driver has stopped, for example after a restart; continue it with hufu_mission_resume, or: hufu mission resume {}",
+            mission.id
+        ));
+    }
+    None
+}
+
 /// The mission report, in Markdown.
 pub fn report(home: &Home, mission: &Mission) -> String {
     let mut out = format!("# Mission {}: {}\n\n", mission.id, mission.title);
@@ -1459,8 +1801,9 @@ pub fn report(home: &Home, mission: &Mission) -> String {
         out.push_str(&format!("- Detail: {detail}\n"));
     }
     out.push_str(&format!(
-        "- Advisor: `{}`\n- Executors: {}\n",
+        "- Advisor: `{}`{}\n- Executors: {}\n",
         mission.advisor,
+        if mission.caller_advises() { " (whoever started the mission planned and reviewed it)" } else { "" },
         mission.executors.iter().map(|e| format!("`{e}`")).collect::<Vec<_>>().join(", ")
     ));
     out.push_str(&format!("- Workspace: `{}`\n", mission.workdir));

@@ -28,7 +28,8 @@ limits:
 
 # Who plans and who does the work when a command does not say.
 roles:
-  advisor: claude                         # one advisor: a profile, not a pool
+  advisor: claude                         # one advisor: a profile, not a pool; or `caller`:
+                                          # whoever starts a mission plans and reviews it
   executors: [codex-any, agy-fast, kimi]  # any number of executors: profiles or pools
 
 profiles:
