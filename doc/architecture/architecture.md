@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Describes Hufu 1.1 as implemented |
-| **Last updated** | 2026-12-07 (Grok Build adapter; earlier: as built, with an optional daemon, MCP server in the core, accounts and pools, setup, three platforms) |
+| **Status** | Describes Hufu 1.2 as implemented |
+| **Last updated** | 2026-12-08 (1.2.0: the `codex-app` adapter and messages to a running job; 2026-12-07: Grok Build adapter; earlier: as built, with an optional daemon, MCP server in the core, accounts and pools, setup, three platforms) |
 | **Related** | [Requirements](../requirements/requirements.md), [Technical design](../technical/technical-design.md), [ADRs](../adr/README.md) |
 
 This document describes the shape of the system: its parts, how they talk to each other, what
@@ -191,7 +191,7 @@ without the core knowing that they are "the same".
 stateDiagram-v2
     [*] --> queued: submit
     queued --> starting: slot free and dependencies met
-    queued --> cancelled: cancel
+    queued --> cancelled: cancel, or abandoned past retention
     starting --> running: agent session established
     starting --> failed: launch or auth error
     running --> succeeded: agent finished, no denied actions
@@ -248,6 +248,21 @@ sequenceDiagram
 
 The caller and the runner never talk to each other directly after step 4. Everything flows through
 the store. That is what lets a different session pick up the result.
+
+### 5.3 Messages while it runs
+
+Since 1.2, the caller can add to a running job (`hufu send`, `hufu_send`), still through the store:
+a message is a file in the job's `inbox/`, and the runner takes it by moving it to `messages/`.
+The runner hands it to the agent in one of three ways, depending on the adapter: into the running
+agent (Claude Code's streamed input, pi's RPC mode, Codex's app server, the ACP session), by
+stopping the agent at a tool-call boundary and continuing its session, or as the next turn. A job
+is then a run of turns in one session, with one time limit, one result and one tally check.
+
+A job never waits for messages. When a turn ends with none waiting, the runner closes the inbox and
+looks once more; a sender that finds it closed takes its message back and starts a job that
+continues the session instead. Both sides move the same file, so each message is delivered exactly
+once or carried forward. Every file a job or mission leaves has a set lifetime, listed in
+[Storage](../technical/storage.md).
 
 ## 6. Life of a mission
 

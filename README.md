@@ -9,7 +9,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-d9931f"></a>
   <a href="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="Release: 1.1.3" src="https://img.shields.io/badge/release-1.1.3-2e7d32"></a>
+  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="Release: 1.2.0" src="https://img.shields.io/badge/release-1.2.0-2e7d32"></a>
   <a href="doc/deployment/deployment.md"><img alt="Linux, macOS, Windows" src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-4b6bfb"></a>
   <a href="doc/adr/0007-implement-in-rust.md"><img alt="Written in Rust" src="https://img.shields.io/badge/built%20with-Rust-b7410e"></a>
   <a href="https://github.com/kverona-ai/hufu/issues"><img alt="Issues welcome" src="https://img.shields.io/badge/issues-welcome-8e44ad"></a>
@@ -22,7 +22,7 @@ act as the advisor that plans and reviews, and so can the agent you are talking 
 cannot start itself, such as Claude Desktop. Any other agent can be dispatched to do the work. One
 task spec, one set of commands and one result format, whichever agents are on either side.
 
-Hufu 1.1 drives Codex, Claude Code, Antigravity, Grok Build (which Cursor's CLI became on 30 November
+Hufu 1.2 drives Codex, Claude Code, Antigravity, Grok Build (which Cursor's CLI became on 30 November
 2026), Cursor, Kimi Code, pi (and through it OpenRouter, DeepSeek, Z.ai and other model APIs) and
 any agent that speaks the Agent Client Protocol. It runs on Linux, macOS and Windows as one
 self-contained program, every release comes with prebuilt binaries for six platforms, and it is in
@@ -642,7 +642,7 @@ and when it goes: [storage](doc/technical/storage.md).
 | **1.1** | Grok Build adapter (Cursor's CLI became Grok Build), Fable 5.2, Codex approvals pinned, ACP speed option | ✅ Released |
 | **1.1.2** | Disk cleanup: old worktrees removed on their own, `hufu prune` for all of Hufu's disk use, `hufu_prune` for agents | ✅ Released |
 | **1.1.3** | The caller as advisor: Claude Desktop, or any agent that calls Hufu, plans and reviews a mission itself | ✅ Released |
-| **Since 1.1.3** | Talk to a running job (`hufu send`, `hufu_send`), with input into the running agent for Claude Code, pi, Codex's app server and ACP; a set lifetime for every job and every file Hufu writes | ✅ Implemented |
+| **1.2.0** | Talk to a running job (`hufu send`, `hufu_send`), with input into the running agent for Claude Code, pi, Codex's app server and ACP; a set lifetime for every job and every file Hufu writes | ✅ Released |
 
 Details: [doc/roadmap.md](doc/roadmap.md).
 

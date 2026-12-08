@@ -9,7 +9,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="许可证：Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-d9931f"></a>
   <a href="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="版本：1.1.3" src="https://img.shields.io/badge/release-1.1.3-2e7d32"></a>
+  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="版本：1.2.0" src="https://img.shields.io/badge/release-1.2.0-2e7d32"></a>
   <a href="doc/deployment/deployment.md"><img alt="Linux、macOS、Windows" src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-4b6bfb"></a>
   <a href="doc/adr/0007-implement-in-rust.md"><img alt="使用 Rust 编写" src="https://img.shields.io/badge/built%20with-Rust-b7410e"></a>
   <a href="https://github.com/kverona-ai/hufu/issues"><img alt="欢迎提 issue" src="https://img.shields.io/badge/issues-welcome-8e44ad"></a>
@@ -21,7 +21,7 @@
 advisor，正在和你对话的 Agent 也可以，哪怕虎符自己启动不了它，比如 Claude Desktop。任意其他 Agent
 都可以被派去执行任务。无论两端是哪些 Agent，用的都是同一份任务规格、同一组命令和同一种结果格式。
 
-虎符 1.1 可以驱动 Codex、Claude Code、Antigravity、Grok Build（Cursor 的 CLI 已于 2026 年 11 月 30 日
+虎符 1.2 可以驱动 Codex、Claude Code、Antigravity、Grok Build（Cursor 的 CLI 已于 2026 年 11 月 30 日
 并入它）、Cursor、Kimi Code、pi（以及通过 pi 接入的 OpenRouter、DeepSeek、Z.ai 等模型 API），以及任何
 支持 Agent Client Protocol 的 Agent。它在 Linux、macOS、Windows 上都是一个自包含的程序，每个版本都
 带有六个平台的预编译程序。维护者已经在自己的 Mac 上实际使用虎符，调度真实登录的 Agent。
@@ -598,7 +598,7 @@ $ hufu prune --worktrees-older-than 7d
 | **1.1** | Grok Build 适配器（Cursor 的 CLI 已并入 Grok Build）、Fable 5.2、固定 Codex 的审批策略、ACP 速度选项 | ✅ 已发布 |
 | **1.1.2** | 磁盘清理：旧 worktree 自动删除，`hufu prune` 覆盖虎符的全部磁盘占用，Agent 可用 `hufu_prune` | ✅ 已发布 |
 | **1.1.3** | 调用方当 advisor：Claude Desktop 或任何调用虎符的 Agent 可以自己规划和复核 mission | ✅ 已发布 |
-| **1.1.3 之后** | 作业运行中插话（`hufu send`、`hufu_send`），Claude Code、pi、Codex app server 和 ACP 直接把消息送进运行中的 Agent；每个作业、虎符写下的每个文件都有明确的寿命 | ✅ 已实现 |
+| **1.2.0** | 作业运行中插话（`hufu send`、`hufu_send`），Claude Code、pi、Codex app server 和 ACP 直接把消息送进运行中的 Agent；每个作业、虎符写下的每个文件都有明确的寿命 | ✅ 已发布 |
 
 详见 [doc/roadmap.md](doc/roadmap.md)。
 

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Implemented in Hufu 1.1 (first in 0.1). How far each milestone has been verified is recorded in the [roadmap](../roadmap.md) |
+| **Status** | Implemented in Hufu 1.2 (first in 0.1). How far each milestone has been verified is recorded in the [roadmap](../roadmap.md) |
 | **Last updated** | 2026-12-08 (FR-68: talking to a running job, and FR-13/FR-14 extended to a set lifetime for every job and file; FR-67: the caller as advisor; 2026-12-07: Grok Build among the agents; earlier: many executors and accounts, one advisor, computer use assigned to any capable executor, one-command setup, configuration over MCP, three platforms) |
 | **Related** | [Research](../research/agent-landscape.md), [Architecture](../architecture/architecture.md), [Roadmap](../roadmap.md) |
 
