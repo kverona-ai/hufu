@@ -222,6 +222,21 @@ fn sending_is_refused_for_empty_or_oversized_messages() {
 }
 
 #[test]
+fn a_job_takes_a_bounded_number_of_messages() {
+    let env = Env::new("talk-cap");
+    let job = env.start(&["-a", "codex", "[[fake:hang]] wait"]);
+    running(&env, &job);
+    // Queued messages stay in the inbox while the turn runs, so each one counts.
+    for i in 0..50 {
+        send(&env, &[&job, "--queue", &format!("note {i}")]);
+    }
+    let r = env.hufu(&["send", &job, "--queue", "one too many"]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(r.stderr.contains("most messages"), "{}", r.stderr);
+    env.hufu(&["cancel", &job]).expect(0);
+}
+
+#[test]
 fn an_acp_agent_gets_messages_in_the_same_process() {
     let env = Env::new("talk-acp");
     let job = env.start(&["-a", "acp", "[[fake:work=40x250]] survey the code"]);
