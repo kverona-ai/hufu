@@ -355,8 +355,9 @@ relative to the workspace.
 7. **Timeouts.** The watchdog also holds a wall-clock timer per attempt and an inactivity timer.
    Either one firing cancels the agent and ends the job as `timed_out`.
 8. **Cancel.** `hufu cancel` writes `cancel.request`; the watchdog sees it within a second. The
-   adapter is asked to stop: ACP `session/cancel`, or `SIGTERM` to the agent's process group. After
-   the grace period (ten seconds) the whole tree is killed: the process group and, found through
+   adapter is asked to stop: ACP `session/cancel`, or `SIGTERM` to the agent's process group (for a
+   stop that hands the agent a message, `SIGINT` first, as Ctrl-C would, then `SIGTERM` after the
+   grace period). After the grace period (ten seconds) the whole tree is killed: the process group and, found through
    the process table, descendants that left it. On Windows there is no polite signal for a hidden
    console process, so the tree is ended at once with `taskkill /T /F`. `--force` kills from the
    outside without waiting.

@@ -8,7 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crate::types::{CancelToken, EventSink, RawStream};
+use crate::types::{CancelReason, CancelToken, EventSink, RawStream};
 
 // ---------------------------------------------------------------------------------------------
 // Finding programs
@@ -520,6 +520,8 @@ pub struct Streamed {
     open_streams: u8,
     stderr_tail: String,
     stop_requested_at: Option<Instant>,
+    /// When the process group was sent an interrupt (Ctrl-C) instead of a stop.
+    interrupted_at: Option<Instant>,
     killed: bool,
     exited_at: Option<Instant>,
     exit_code: Option<i32>,
@@ -580,6 +582,7 @@ impl Streamed {
             open_streams: 2,
             stderr_tail: String::new(),
             stop_requested_at: None,
+            interrupted_at: None,
             killed: false,
             exited_at: None,
             exit_code: None,
@@ -621,6 +624,24 @@ impl Streamed {
         self.stop_requested_at.is_some()
     }
 
+    /// Interrupts the process group the way Ctrl-C does, so that an agent ends its turn properly
+    /// and keeps its session (Claude Code and Antigravity document SIGINT for this, Codex treats
+    /// it as an interrupt of the turn). If the process is still there after the grace period, the
+    /// polite stop follows, and then the forced one. Windows has no such signal for a process
+    /// started without a console of its own, so there this is [`Streamed::request_stop`].
+    pub fn request_interrupt(&mut self) {
+        if self.interrupted_at.is_some() || self.stop_requested_at.is_some() {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            self.interrupted_at = Some(Instant::now());
+            signal_group(self.child.id(), libc::SIGINT);
+        }
+        #[cfg(windows)]
+        self.request_stop();
+    }
+
     /// Waits up to `poll` for the next line, enforcing the stop grace period as it goes.
     pub fn next(&mut self, sink: &dyn EventSink, poll: Duration) -> Step {
         if self.exited_at.is_none()
@@ -628,6 +649,14 @@ impl Streamed {
         {
             self.exited_at = Some(Instant::now());
             self.exit_code = status.code();
+        }
+        if let Some(at) = self.interrupted_at
+            && self.stop_requested_at.is_none()
+            && self.exited_at.is_none()
+            && at.elapsed() >= kill_grace()
+        {
+            // The interrupt was not enough.
+            self.request_stop();
         }
         if let Some(at) = self.stop_requested_at
             && !self.killed
@@ -717,8 +746,12 @@ pub fn run_streamed(
         }
     };
     loop {
-        if cancel.is_cancelled() && !proc.stop_requested() {
-            proc.request_stop();
+        match cancel.reason() {
+            // Stopped to hand the agent the requester's message: end the turn the way Ctrl-C
+            // does, so that the session can go on.
+            Some(CancelReason::Redirect) => proc.request_interrupt(),
+            Some(_) => proc.request_stop(),
+            None => {}
         }
         match proc.next(sink, Duration::from_millis(100)) {
             Step::Line(which, line) => handler(which, &line),
@@ -780,6 +813,30 @@ mod tests {
         assert_eq!(sink.0.lock().unwrap().len(), 2);
         let missing = run_streamed(Command::new("hufu-no-such-program-xyz"), None, &sink, &cancel, &mut |_, _| {});
         assert!(missing.spawn_error.is_some());
+    }
+
+    /// A redirect ends the agent's turn the way Ctrl-C does; any other cancel terminates it.
+    #[cfg(unix)]
+    #[test]
+    fn a_redirect_interrupts_and_a_cancel_terminates() {
+        let script = r#"trap 'echo interrupted; exit 0' INT; trap 'echo terminated; exit 0' TERM; echo ready; while :; do sleep 0.1; done"#;
+        for (why, expected) in [(CancelReason::Redirect, "interrupted"), (CancelReason::User, "terminated")] {
+            let sink = Collect::default();
+            let cancel = CancelToken::new();
+            let mut seen = Vec::new();
+            // The shell may also report the killed `sleep` on stderr.
+            let r = run_streamed(shell_command(script), None, &sink, &cancel, &mut |which, l| {
+                if l.trim() == "ready" {
+                    cancel.cancel(why);
+                }
+                if which == RawStream::Stdout {
+                    seen.push(l.trim().to_string());
+                }
+            });
+            assert_eq!(seen, ["ready", expected], "{why:?}");
+            assert_eq!(r.exit_code, Some(0), "{why:?}");
+            assert!(r.cancelled);
+        }
     }
 
     #[test]

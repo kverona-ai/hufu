@@ -312,6 +312,31 @@ fn claude_code_gets_messages_as_streamed_input_in_one_process() {
     assert!(answer.contains("then count back") && !answer.contains("(resumed"), "{r}");
 }
 
+/// A message sent as pi's run ends starts the next run before pi reports the old one settled;
+/// that late report must not end the job while the new run works.
+#[test]
+fn pi_keeps_the_job_open_for_a_message_that_starts_its_next_run() {
+    let env = Env::new("talk-pi-late");
+    let job = env.start(&["-a", "pi", "[[fake:late-settle=8000]] finish quickly"]);
+    running(&env, &job);
+    let sent = send(&env, &[&job, "[[fake:work=8x300]] now the docs"]);
+    assert!(sent["continued_as"].is_null(), "{sent}");
+    // While that run works, a queued message still reaches the same job.
+    std::thread::sleep(Duration::from_millis(600));
+    let sent = send(&env, &[&job, "--queue", "[[fake:reply=all done]] wrap up"]);
+    assert!(sent["continued_as"].is_null(), "the job closed its inbox while pi worked: {sent}");
+    let r = result(&env, &job);
+    assert_eq!((r["state"].as_str(), r["turns"].as_u64()), (Some("succeeded"), Some(3)), "{r}");
+    assert_eq!(r["final_message"], "all done", "{r}");
+    // All three turns ran in the one pi process.
+    let out = std::fs::read_to_string(env.job_file(&job, "raw/stdout.log")).unwrap();
+    assert_eq!(out.matches("\"hufu-prompt-1\"").count(), 1, "pi was started again: {out}");
+    let all = events(&env, &job);
+    let delivered = of_type(&all, "requester.message");
+    assert!(delivered.iter().any(|e| e["status"] == "delivered" && e["via"] == "turn"), "{all:?}");
+    assert!(delivered.iter().all(|e| e["status"] != "undelivered"), "{all:?}");
+}
+
 #[test]
 fn pi_gets_messages_through_its_rpc_mode_in_one_process() {
     let env = Env::new("talk-pi");
@@ -391,4 +416,17 @@ fn codex_through_its_app_server_takes_messages_into_the_running_turn() {
     assert_eq!(r["denied_actions"].as_array().map(Vec::len), Some(1), "{r}");
     // Usage is the thread's running total.
     assert_eq!(r["usage"]["input_tokens"], 120, "{r}");
+
+    // A request for more than the sandbox allows gets nothing below full-access and counts as
+    // a denied action; an MCP server's form is declined, since nobody is there to fill it in.
+    let (_, r) = env.run(&["-a", "codex-app", "-p", "workspace-write", "[[fake:ask]] fix /etc/hosts"]);
+    assert_eq!(r["state"], "succeeded", "{r}");
+    assert_eq!(r["final_message"], "permissions={} elicitation=\"decline\"", "{r}");
+    let denied = r["denied_actions"].as_array().unwrap();
+    assert_eq!(denied.len(), 1, "{r}");
+    assert_eq!((denied[0]["tool"].as_str(), denied[0]["kind"].as_str()), (Some("permissions"), Some("other")), "{r}");
+    let (_, r) = env.run(&["-a", "codex-app", "-p", "full-access", "[[fake:ask]] fix /etc/hosts"]);
+    assert_eq!(r["state"], "succeeded", "{r}");
+    assert!(r["final_message"].as_str().unwrap().contains("/etc"), "{r}");
+    assert_eq!(r["denied_actions"].as_array().map(Vec::len), Some(0), "{r}");
 }

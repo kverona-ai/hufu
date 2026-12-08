@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use hufu_contract::proc::{self, Step, Streamed};
 use hufu_contract::{
     Adapter, AdapterError, CancelToken, Capabilities, Delivery, Effort, EventBody, EventSink, LaunchPlan, Mailbox,
-    ModelInfo, ModelList, ProbeResult, Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Usage,
+    ModelInfo, ModelList, Note, ProbeResult, Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Usage,
     json::instruct_json, mailbox,
 };
 use serde_json::{Value, json};
@@ -170,7 +170,7 @@ impl Adapter for Pi {
             resume_after_stop: true,
             provides: Vec::new(),
             notes: vec![
-                "messages sent with `hufu send` reach pi through its RPC mode (`--mode rpc`): `steer` when its current tool calls finish, `abort` then a new prompt for an interrupt, in the same process and session".into(),
+                "messages sent with `hufu send` reach pi through its RPC mode (`--mode rpc`): a prompt with `streamingBehavior: steer` joins the turn when its current tool calls finish, `abort` then a new prompt for an interrupt, in the same process and session".into(),
                 "pi has no permission system: full-access is unrestricted, so run it with worktree isolation or in a container".into(),
                 "read-only limits pi to its `read` tool (`--tools read --no-mcp`)".into(),
                 "effort is `--thinking`, from off through minimal (native:minimal) to max; pi clamps a level to what the model supports".into(),
@@ -272,9 +272,10 @@ fn first_prompt(req: &RunRequest) -> String {
     }
 }
 
-/// Runs pi in RPC mode and hands it the requester's messages: `steer` for steer messages (pi
-/// delivers them when its current tool calls finish), `abort` and then a new prompt for an
-/// interrupt, a new prompt for queued ones once pi has settled. When pi settles with nothing
+/// Runs pi in RPC mode and hands it the requester's messages: a prompt with
+/// `streamingBehavior: steer` for steer messages (pi delivers them when its current tool calls
+/// finish, or starts a turn with them when the last one has just ended), `abort` and then a new
+/// prompt for an interrupt, a new prompt for queued ones once pi has settled. When pi settles with nothing
 /// waiting, stdin closes and pi shuts down.
 fn run_live(
     profile: &Profile,
@@ -309,6 +310,12 @@ fn run_live(
     // pi settled by our count (the probe or the answer to `abort`) before its `agent_settled`,
     // which then needs no action.
     let mut early = false;
+    // Steer messages sent as prompts and not yet answered, by request id. pi queues such a
+    // prompt into the running turn, or starts a turn with it when the last one has just ended,
+    // so a message is never left in a queue that no turn reads.
+    let mut steering: BTreeMap<String, Vec<Note>> = BTreeMap::new();
+    // After pi refused a message (for example while it compacts), the next try waits a moment.
+    let mut hold_until: Option<Instant> = None;
     loop {
         if cancel.is_cancelled() && !p.stop_requested() {
             p.request_stop();
@@ -340,6 +347,40 @@ fn run_live(
                                     }
                                     if aborting.take().is_some() {
                                         interrupted = true;
+                                    }
+                                }
+                            }
+                            "prompt" if steering.contains_key(id) => {
+                                let notes = steering.remove(id).unwrap_or_default();
+                                // A pi that does not say what it did started a run only if it was idle.
+                                let disposition = v
+                                    .pointer("/data/disposition")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(if busy { "queued" } else { "started" });
+                                if !ok {
+                                    // Not taken: the messages wait for the next chance.
+                                    mailbox.give_back(notes);
+                                    hold_until = Some(Instant::now() + Duration::from_secs(1));
+                                } else if disposition == "started" {
+                                    // The turn had just ended: the messages begin the next one.
+                                    // pi was idle, so the `agent_settled` of the turn before
+                                    // may still be on its way; it needs no action.
+                                    if busy {
+                                        early = true;
+                                    }
+                                    busy = true;
+                                    probe = None;
+                                    sink.emit(EventBody::Turn {
+                                        n: 0,
+                                        resumed: true,
+                                        messages: notes.iter().map(|n| n.id.clone()).collect(),
+                                    });
+                                    for note in &notes {
+                                        mailbox::delivered(sink, note, "turn");
+                                    }
+                                } else {
+                                    for note in &notes {
+                                        mailbox::delivered(sink, note, "steer");
                                     }
                                 }
                             }
@@ -407,6 +448,10 @@ fn run_live(
             }
             continue;
         }
+        if hold_until.is_some_and(|t| Instant::now() < t) {
+            continue;
+        }
+        hold_until = None;
         if busy {
             match mailbox.most_urgent() {
                 Some(Delivery::Interrupt) => {
@@ -417,13 +462,17 @@ fn run_live(
                     }
                 }
                 Some(Delivery::Steer) => {
+                    // A prompt with `streamingBehavior: steer` rather than the `steer` command:
+                    // `steer` only queues, and a message queued just as the turn ends would wait
+                    // for a turn that never comes.
                     let notes = mailbox.take_urgent();
-                    let line = json!({"type": "steer", "message": mailbox::prompt_of(&notes)}).to_string();
+                    sent += 1;
+                    let id = format!("hufu-steer-{sent}");
+                    let line = json!({"id": id, "type": "prompt", "message": mailbox::prompt_of(&notes), "streamingBehavior": "steer"})
+                        .to_string();
                     if p.send_line(&line).is_ok() {
                         probe = None;
-                        for note in &notes {
-                            mailbox::delivered(sink, note, "steer");
-                        }
+                        steering.insert(id, notes);
                     } else {
                         mailbox.give_back(notes);
                         input_open = false;
@@ -431,6 +480,10 @@ fn run_live(
                 }
                 _ => {}
             }
+            continue;
+        }
+        if !steering.is_empty() {
+            // pi has not said yet whether a message joined the turn or starts the next one.
             continue;
         }
         // pi settled and waits for input.
