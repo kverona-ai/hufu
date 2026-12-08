@@ -140,6 +140,8 @@ impl Adapter for AgyCli {
             reports_usage: true,
             reports_denials: true,
             accepts_mcp_servers: false,
+            live_input: false,
+            resume_after_stop: true,
             provides: Vec::new(),
             notes: vec![
                 "read-only uses `--mode plan --sandbox`; Hufu also checks afterwards that the workspace did not change".into(),

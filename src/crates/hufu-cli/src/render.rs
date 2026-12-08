@@ -430,6 +430,24 @@ pub fn prune(r: &PruneReport) {
     for path in &r.removed_worktrees {
         println!("  worktree {path}");
     }
+    if !r.removed_branches.is_empty() {
+        println!(
+            "{verb} {} branch(es) whose commits are all on other branches too: {}",
+            r.removed_branches.len(),
+            r.removed_branches.join(", ")
+        );
+    }
+    if !r.abandoned.is_empty() {
+        println!(
+            "{} {} job(s) or mission(s) nobody could finish (no runner, paused or driverless past the record limit): {}",
+            if r.dry_run { "would end" } else { "ended" },
+            r.abandoned.len(),
+            r.abandoned.join(", ")
+        );
+    }
+    for path in &r.removed_leftovers {
+        println!("  leftover {path}");
+    }
     println!(
         "limits: worktrees unused for {}, records older than {}, at most {} finished jobs",
         r.limits.worktrees, r.limits.records, r.limits.keep_jobs

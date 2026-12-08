@@ -26,8 +26,14 @@ Use the `hufu_*` MCP tools when they are available. The `hufu` command line does
      `acceptance` (commands that must exit 0, path rules), `output_schema`, and `dry_run: true`
      to see the command line without starting anything.
 3. Keep working. Check with `hufu_status`, or block for a bounded time with `hufu_wait`.
+   If the user corrects or adds to the task while it runs, do not submit a new job: `hufu_send`
+   gives the message to the running job, in the same session and workspace. The default (`steer`)
+   reaches the agent when its current tool calls finish; `"mode": "interrupt"` stops it first,
+   like Esc; `"mode": "queue"` waits for its turn to end. Sent to a job that has already ended, it
+   continues the job in a new one (`continued_as`).
 4. `hufu_result` – the final message, changed files, skipped actions, tally outcomes, usage.
-5. Judge the result yourself. If it needs changes, `hufu_resume` sends a follow-up to the same session.
+5. Judge the result yourself. If it needs changes, `hufu_send` (or `hufu_resume`) sends a follow-up
+   to the same session.
 
 ## Who gets a task
 
@@ -87,4 +93,5 @@ hufu run -a codex -p workspace-write --isolation worktree "Refactor the token re
 hufu run -a codex -m <model> -e high "Review src/auth for race conditions"
 hufu status            hufu wait <job>            hufu result <job>
 hufu logs <job> -f     hufu cancel <job>          hufu resume <job> "Also update the docs"
+hufu send <job> "Leave the public API alone"     hufu send --interrupt <job> "Stop, wrong file"
 ```

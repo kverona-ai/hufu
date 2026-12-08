@@ -6,13 +6,15 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use hufu_contract::proc::{self, Step, Streamed};
 use hufu_contract::{
-    Adapter, AdapterError, CancelToken, Capabilities, Effort, EventBody, EventSink, LaunchPlan, ModelInfo, ModelList,
-    ProbeResult, Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Usage, json::instruct_json,
+    Adapter, AdapterError, CancelToken, Capabilities, Delivery, Effort, EventBody, EventSink, LaunchPlan, Mailbox,
+    ModelInfo, ModelList, ProbeResult, Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Usage,
+    json::instruct_json, mailbox,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::common::{self, Collected};
 
@@ -152,7 +154,7 @@ impl Adapter for Pi {
         probe
     }
 
-    fn capabilities(&self, _profile: &Profile) -> Capabilities {
+    fn capabilities(&self, profile: &Profile) -> Capabilities {
         Capabilities {
             permission_tiers: vec![Tier::ReadOnly, Tier::FullAccess],
             efforts: Effort::SCALE.to_vec(),
@@ -164,8 +166,11 @@ impl Adapter for Pi {
             reports_usage: true,
             reports_denials: false,
             accepts_mcp_servers: false,
+            live_input: profile.wants_live_input(),
+            resume_after_stop: true,
             provides: Vec::new(),
             notes: vec![
+                "messages sent with `hufu send` reach pi through its RPC mode (`--mode rpc`): `steer` when its current tool calls finish, `abort` then a new prompt for an interrupt, in the same process and session".into(),
                 "pi has no permission system: full-access is unrestricted, so run it with worktree isolation or in a container".into(),
                 "read-only limits pi to its `read` tool (`--tools read --no-mcp`)".into(),
                 "effort is `--thinking`, from off through minimal (native:minimal) to max; pi clamps a level to what the model supports".into(),
@@ -181,7 +186,10 @@ impl Adapter for Pi {
         }
         let mut plan = common::plan_start(profile, DEFAULT);
         let a = &mut plan.args;
-        a.extend(["--mode".into(), "json".into()]);
+        // With a mailbox, pi runs in RPC mode: the prompt and the requester's messages go in on
+        // stdin, and the events are the same as in JSON mode.
+        let live = req.mailbox.is_some();
+        a.extend(["--mode".into(), if live { "rpc" } else { "json" }.into()]);
         match req.permission {
             Tier::ReadOnly => a.extend(["--tools".into(), "read".into(), "--no-mcp".into()]),
             Tier::FullAccess => {}
@@ -211,10 +219,9 @@ impl Adapter for Pi {
             a.extend(["--session".into(), session.clone()]);
         }
         a.extend(profile.args.iter().cloned());
-        a.push(match &req.output_schema {
-            Some(schema) => instruct_json(&req.prompt, schema),
-            None => req.prompt.clone(),
-        });
+        if !live {
+            a.push(first_prompt(req));
+        }
         Ok(plan)
     }
 
@@ -242,17 +249,223 @@ impl Adapter for Pi {
             Err(e) => return RunOutcome::failed(hufu_contract::reason::UNSUPPORTED, e.0),
         };
         let mut s = State::default();
-        let ended = common::run_plan(profile, DEFAULT, req, &plan, sink, cancel, &mut |stream, line| {
-            if stream == RawStream::Stdout {
-                parse_line(&mut s, sink, line);
-            }
-        });
+        let ended = match &req.mailbox {
+            Some(mailbox) => run_live(profile, req, &plan, sink, cancel, mailbox, &mut s),
+            None => common::run_plan(profile, DEFAULT, req, &plan, sink, cancel, &mut |stream, line| {
+                if stream == RawStream::Stdout {
+                    parse_line(&mut s, sink, line);
+                }
+            }),
+        };
         let hint = match profile.provider.as_deref().and_then(provider_key_var) {
             Some(var) => format!("set {var} and list it in the profile's `env`"),
             None => "set the provider's API key and list it in the profile's `env`".to_string(),
         };
         s.c.outcome(sink, ended, req, true, &hint)
     }
+}
+
+fn first_prompt(req: &RunRequest) -> String {
+    match &req.output_schema {
+        Some(schema) => instruct_json(&req.prompt, schema),
+        None => req.prompt.clone(),
+    }
+}
+
+/// Runs pi in RPC mode and hands it the requester's messages: `steer` for steer messages (pi
+/// delivers them when its current tool calls finish), `abort` and then a new prompt for an
+/// interrupt, a new prompt for queued ones once pi has settled. When pi settles with nothing
+/// waiting, stdin closes and pi shuts down.
+fn run_live(
+    profile: &Profile,
+    req: &RunRequest,
+    plan: &LaunchPlan,
+    sink: &dyn EventSink,
+    cancel: &CancelToken,
+    mailbox: &Mailbox,
+    s: &mut State,
+) -> proc::StreamResult {
+    let cmd = match common::command_from_plan(profile, DEFAULT, req, plan) {
+        Ok(cmd) => cmd,
+        Err(e) => return proc::StreamResult { spawn_error: Some(e), ..proc::StreamResult::default() },
+    };
+    let start = format!(
+        "{}\n{}\n",
+        json!({"id": "hufu-prompt-1", "type": "prompt", "message": first_prompt(req)}),
+        json!({"id": "hufu-state", "type": "get_state"}),
+    );
+    let mut p = match Streamed::spawn(cmd, Some(&start), true, sink) {
+        Ok(p) => p,
+        Err(e) => return proc::StreamResult { spawn_error: Some(e), ..proc::StreamResult::default() },
+    };
+    let mut busy = true;
+    let mut sent = 1u32;
+    // After `agent_end`, a `get_state` asks whether pi will go on by itself (for a pi that does
+    // not report `agent_settled`).
+    let mut probe: Option<String> = None;
+    let mut aborting: Option<Instant> = None;
+    let mut interrupted = false;
+    let mut input_open = true;
+    // pi settled by our count (the probe or the answer to `abort`) before its `agent_settled`,
+    // which then needs no action.
+    let mut early = false;
+    loop {
+        if cancel.is_cancelled() && !p.stop_requested() {
+            p.request_stop();
+        }
+        match p.next(sink, Duration::from_millis(100)) {
+            Step::Line(RawStream::Stdout, line) => {
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                match v.get("type").and_then(Value::as_str).unwrap_or("") {
+                    "response" => {
+                        let ok = v.get("success").and_then(Value::as_bool).unwrap_or(false);
+                        let id = v.get("id").and_then(Value::as_str).unwrap_or("");
+                        match v.get("command").and_then(Value::as_str).unwrap_or("") {
+                            "get_state" => {
+                                let data = v.get("data").cloned().unwrap_or(Value::Null);
+                                if let Some(sid) =
+                                    data.get("sessionId").and_then(Value::as_str).filter(|x| !x.is_empty())
+                                {
+                                    s.c.session = Some(sid.to_string());
+                                }
+                                let settled = !data.get("isStreaming").and_then(Value::as_bool).unwrap_or(true)
+                                    && data.get("pendingMessageCount").and_then(Value::as_u64).unwrap_or(0) == 0;
+                                if probe.as_deref() == Some(id) && settled {
+                                    probe = None;
+                                    if busy {
+                                        busy = false;
+                                        early = true;
+                                    }
+                                    if aborting.take().is_some() {
+                                        interrupted = true;
+                                    }
+                                }
+                            }
+                            "prompt" => {
+                                let handled = v.pointer("/data/disposition").and_then(Value::as_str) == Some("handled");
+                                if !ok {
+                                    let why = v.get("error").and_then(Value::as_str).unwrap_or("pi refused the prompt");
+                                    s.c.fail(sink, why);
+                                }
+                                if !ok || handled {
+                                    busy = false;
+                                }
+                            }
+                            // pi answers `abort` once the session is idle.
+                            "abort" if aborting.is_some() => {
+                                aborting = None;
+                                if ok {
+                                    interrupted = true;
+                                    if busy {
+                                        busy = false;
+                                        early = true;
+                                    }
+                                } else {
+                                    // It could not stop: stop the process; the runner continues
+                                    // the session with the messages.
+                                    p.request_stop();
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    "agent_settled" => {
+                        probe = None;
+                        if !std::mem::take(&mut early) {
+                            busy = false;
+                            if aborting.take().is_some() {
+                                interrupted = true;
+                            }
+                        }
+                    }
+                    "agent_end" => {
+                        parse_line(s, sink, &line);
+                        if v.get("willRetry").and_then(Value::as_bool) != Some(true) {
+                            let id = format!("hufu-settled-{sent}");
+                            if p.send_line(&json!({"id": id, "type": "get_state"}).to_string()).is_ok() {
+                                probe = Some(id);
+                            }
+                        }
+                    }
+                    _ => parse_line(s, sink, &line),
+                }
+            }
+            Step::Line(RawStream::Stderr, _) | Step::Idle => {}
+            Step::Done => break,
+        }
+        if p.stop_requested() || !input_open {
+            continue;
+        }
+        if let Some(at) = aborting {
+            if at.elapsed() >= proc::kill_grace() {
+                // pi did not settle: the messages wait for the runner, which continues the
+                // session in a new process.
+                aborting = None;
+                p.request_stop();
+            }
+            continue;
+        }
+        if busy {
+            match mailbox.most_urgent() {
+                Some(Delivery::Interrupt) => {
+                    if p.send_line(&json!({"id": "hufu-abort", "type": "abort"}).to_string()).is_ok() {
+                        aborting = Some(Instant::now());
+                    } else {
+                        input_open = false;
+                    }
+                }
+                Some(Delivery::Steer) => {
+                    let notes = mailbox.take_urgent();
+                    let line = json!({"type": "steer", "message": mailbox::prompt_of(&notes)}).to_string();
+                    if p.send_line(&line).is_ok() {
+                        probe = None;
+                        for note in &notes {
+                            mailbox::delivered(sink, note, "steer");
+                        }
+                    } else {
+                        mailbox.give_back(notes);
+                        input_open = false;
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        // pi settled and waits for input.
+        let notes = if interrupted {
+            mailbox.take()
+        } else if s.c.error.is_some() {
+            Vec::new()
+        } else {
+            mailbox.take_or_close().unwrap_or_default()
+        };
+        if notes.is_empty() {
+            input_open = false;
+            p.close_stdin();
+            continue;
+        }
+        let via = if interrupted { "interrupt" } else { "turn" };
+        let text = mailbox::turn_prompt(&notes, false, std::mem::take(&mut interrupted));
+        sent += 1;
+        // `followUp` in case pi is still at work after all: the prompt then waits for it.
+        let line =
+            json!({"id": format!("hufu-prompt-{sent}"), "type": "prompt", "message": text, "streamingBehavior": "followUp"})
+                .to_string();
+        if p.send_line(&line).is_ok() {
+            busy = true;
+            probe = None;
+            sink.emit(EventBody::Turn { n: 0, resumed: true, messages: notes.iter().map(|n| n.id.clone()).collect() });
+            for note in &notes {
+                mailbox::delivered(sink, note, via);
+            }
+        } else {
+            mailbox.give_back(notes);
+            input_open = false;
+        }
+    }
+    p.finish(cancel)
 }
 
 fn add_usage(c: &mut Collected, u: &Value) {
@@ -284,8 +497,10 @@ fn parse_line(s: &mut State, sink: &dyn EventSink, line: &str) {
             if let Some(u) = v.get("usage") {
                 s.message_usage = Some(u.clone());
             }
+            // An aborted stream ends with an error event too; an abort is Hufu's own doing.
             if let Some(ev) = v.get("assistantMessageEvent")
                 && ev.get("type").and_then(Value::as_str) == Some("error")
+                && ev.get("reason").and_then(Value::as_str) != Some("aborted")
             {
                 let msg = ev
                     .get("error")
@@ -393,6 +608,11 @@ mod tests {
         req.permission = Tier::ReadOnly;
         let ro = Pi.plan(&p, &req).unwrap();
         assert!(ro.args.windows(2).any(|w| w == ["--tools", "read"]));
+        // With a mailbox pi runs in RPC mode, and the prompt goes in on stdin instead.
+        req.mailbox = Some(hufu_contract::Mailbox::new());
+        let live = Pi.plan(&p, &req).unwrap();
+        assert!(live.args.windows(2).any(|w| w == ["--mode", "rpc"]));
+        assert!(!live.args.contains(&req.prompt));
         req.permission = Tier::WorkspaceWrite;
         assert!(Pi.plan(&p, &req).is_err());
         assert_eq!(provider_key_var("deepseek"), Some("DEEPSEEK_API_KEY"));

@@ -265,6 +265,18 @@ pub struct Profile {
     pub auth_method: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub provides: BTreeMap<String, Provided>,
+    /// For agents that take input while they work (Claude Code, pi, Codex's app server, ACP):
+    /// `false` runs them one prompt at a time instead. A message sent to a job then reaches the
+    /// agent by stopping it after a tool call and continuing its session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_input: Option<bool>,
+}
+
+impl Profile {
+    /// Whether an agent that can take input while it works should be run that way.
+    pub fn wants_live_input(&self) -> bool {
+        self.live_input != Some(false)
+    }
 }
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
@@ -306,6 +318,16 @@ pub struct Capabilities {
     pub provides: Vec<String>,
     /// Caveats a caller should know about.
     pub notes: Vec<String>,
+    /// The adapter takes the requester's messages while the agent works (`RunRequest::mailbox`)
+    /// and hands them over within the turn. Without it the runner stops the turn at a safe point
+    /// and continues the session with them.
+    #[serde(default)]
+    pub live_input: bool,
+    /// A turn stopped part-way leaves a session that can be continued: the agent reports its
+    /// session as it starts, not only at the end. Lets the runner deliver a message at a tool-call
+    /// boundary by stopping the agent there and continuing its session.
+    #[serde(default)]
+    pub resume_after_stop: bool,
 }
 
 impl Capabilities {
@@ -362,6 +384,9 @@ pub struct RunRequest {
     pub mcp_servers: Vec<McpServerSpec>,
     /// A directory the adapter may write helper files into (the job directory).
     pub scratch_dir: PathBuf,
+    /// Messages from the requester while the job runs. Only for adapters with
+    /// `Capabilities::live_input`; the others get `None`.
+    pub mailbox: Option<crate::mailbox::Mailbox>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -389,6 +414,9 @@ pub mod reason {
     pub const TIMEOUT: &str = "timeout";
     pub const INACTIVITY: &str = "inactivity_timeout";
     pub const CANCELLED: &str = "cancelled";
+    /// Ended by the cleanup: it could not go on by itself and nobody touched it for longer than
+    /// finished records are kept (a job that never got a runner, a paused or driverless mission).
+    pub const ABANDONED: &str = "abandoned";
     pub const DEPENDENCY_FAILED: &str = "dependency_failed";
     pub const WORKSPACE_ERROR: &str = "workspace_error";
     pub const RUNNER_DIED: &str = "runner_died";
@@ -544,6 +572,9 @@ pub enum CancelReason {
     User,
     Timeout,
     Inactivity,
+    /// The runner stopped the turn to deliver a message from the requester. The job goes on.
+    /// The weakest reason: any of the others replaces it.
+    Redirect,
 }
 
 /// A flag shared between the runner and an adapter. Once set it stays set.
@@ -555,13 +586,18 @@ impl CancelToken {
         CancelToken::default()
     }
 
+    /// Sets the reason. The first one stays, except that a redirect gives way to any other
+    /// reason: a cancel or timeout that comes while a turn is being redirected must win.
     pub fn cancel(&self, why: CancelReason) {
         let v = match why {
             CancelReason::User => 1,
             CancelReason::Timeout => 2,
             CancelReason::Inactivity => 3,
+            CancelReason::Redirect => 4,
         };
-        let _ = self.0.compare_exchange(0, v, Ordering::SeqCst, Ordering::SeqCst);
+        if self.0.compare_exchange(0, v, Ordering::SeqCst, Ordering::SeqCst).is_err() && v != 4 {
+            let _ = self.0.compare_exchange(4, v, Ordering::SeqCst, Ordering::SeqCst);
+        }
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -573,6 +609,7 @@ impl CancelToken {
             1 => Some(CancelReason::User),
             2 => Some(CancelReason::Timeout),
             3 => Some(CancelReason::Inactivity),
+            4 => Some(CancelReason::Redirect),
             _ => None,
         }
     }
@@ -714,6 +751,13 @@ mod tests {
         t.cancel(CancelReason::Timeout);
         t.cancel(CancelReason::User);
         assert_eq!(t.reason(), Some(CancelReason::Timeout));
+        // A redirect gives way to a real stop, never the other way round.
+        let r = CancelToken::new();
+        r.cancel(CancelReason::Redirect);
+        assert_eq!(r.reason(), Some(CancelReason::Redirect));
+        r.cancel(CancelReason::User);
+        r.cancel(CancelReason::Redirect);
+        assert_eq!(r.reason(), Some(CancelReason::User));
     }
 
     #[test]

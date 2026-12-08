@@ -1,10 +1,13 @@
-//! Cleaning up what Hufu keeps on disk: the git worktrees of isolated jobs and missions, and the
-//! records of finished jobs and missions.
+//! Cleaning up what Hufu keeps on disk: the git worktrees of isolated jobs and missions, the
+//! records of finished jobs and missions, and leftovers.
 //!
 //! It runs on demand (`hufu prune`, the `hufu_prune` tool) and on its own: the daemon runs it once
 //! an hour, and without a daemon a job's runner runs it when its job ends, at most once an hour.
-//! Work that has not ended is never touched, a worktree's branch is always kept, and uncommitted
-//! changes in a worktree are committed to its branch before the worktree goes.
+//! Work that has not ended is never touched. Uncommitted changes in a worktree are committed to
+//! its branch before the worktree goes, and the branch stays unless no commit is on it alone.
+//! Work that cannot end by itself and that nobody touched for longer than records are kept (a job
+//! that never got a runner, a paused or driverless mission) is ended as `abandoned` first, and
+//! then goes the way of any finished record. `doc/technical/storage.md` lists every file.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -77,10 +80,23 @@ pub struct LastRun {
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PruneReport {
+    /// Jobs and missions ended as `abandoned`: they could not go on by themselves and nobody
+    /// touched them for longer than records are kept. Their records go in a later run.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub abandoned: Vec<String>,
     pub removed_jobs: Vec<String>,
     pub removed_missions: Vec<String>,
-    /// The removed worktrees. Their branches `hufu/<id>` are kept.
+    /// The removed worktrees. Their branches `hufu/<id>` are kept, except those in
+    /// `removed_branches`.
     pub removed_worktrees: Vec<String>,
+    /// Branches `hufu/<id>` removed with their worktree because no commit was on them alone:
+    /// the job changed nothing, or its work is already on another branch.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub removed_branches: Vec<String>,
+    /// Files and directories left by interrupted runs: a self-test or update in the temporary
+    /// directory, the rotation counter of a pool that no longer exists.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub removed_leftovers: Vec<String>,
     /// Worktrees whose uncommitted changes were committed to their branch before they went.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub saved_worktrees: Vec<String>,
@@ -134,6 +150,9 @@ pub fn prune(home: &Home, config: &Config, opts: &PruneOptions) -> Result<PruneR
         ..PruneReport::default()
     };
 
+    // 0. Work that cannot end by itself and that nobody touched for longer than records are kept.
+    report.abandoned = abandon(home, record_limit, opts.dry_run);
+
     let missions = mission::list(home);
     let live: BTreeSet<&str> = missions.iter().filter(|m| !m.state.is_terminal()).map(|m| m.id.as_str()).collect();
     let jobs = store::list_jobs(home);
@@ -179,13 +198,21 @@ pub fn prune(home: &Home, config: &Config, opts: &PruneOptions) -> Result<PruneR
                     continue;
                 }
             }
-            let removed = match tree.repo.filter(|r| r.is_dir()).or_else(|| workspace::main_repo_of(&tree.path)) {
-                Some(repo) => workspace::remove_worktree(&repo, &tree.path),
+            let repo = tree.repo.clone().filter(|r| r.is_dir()).or_else(|| workspace::main_repo_of(&tree.path));
+            let removed = match &repo {
+                Some(repo) => workspace::remove_worktree(repo, &tree.path),
                 None => remove_dir(&tree.path),
             };
             if !removed {
                 report.errors.push(format!("{shown}: could not be removed"));
                 continue;
+            }
+            // The branch holds the work. It goes only when every commit on it is also elsewhere.
+            let branch = format!("hufu/{}", tree.id);
+            if let Some(repo) = &repo
+                && workspace::delete_branch_if_redundant(repo, &branch)
+            {
+                report.removed_branches.push(branch);
             }
         }
         report.freed_bytes += bytes;
@@ -254,11 +281,99 @@ pub fn prune(home: &Home, config: &Config, opts: &PruneOptions) -> Result<PruneR
         }
     }
 
+    // 5. Leftovers of interrupted runs.
+    report.removed_leftovers = leftovers(home, config, opts.dry_run, now);
+
     report.remaining_jobs = jobs.len().saturating_sub(removed_jobs);
     if opts.measure {
         report.disk = Some(usage(home));
     }
     Ok(report)
+}
+
+/// Ends what cannot end by itself and that nobody touched for longer than `limit`: a job still
+/// queued without a runner (held, or left for a daemon that is gone), and a mission that is
+/// paused or whose driver is gone. Returns their ids.
+fn abandon(home: &Home, limit: Duration, dry_run: bool) -> Vec<String> {
+    let now = now_ms();
+    let idle = |at: Option<&str>, created: &str| {
+        let last = at.or(Some(created)).and_then(parse_rfc3339).unwrap_or(now);
+        now.saturating_sub(last) > limit.as_millis() as u64
+    };
+    let spelled = spell(limit);
+    let mut out = Vec::new();
+    for job in store::list_jobs(home) {
+        if job.state != store::State::Queued
+            || job.runner_pid.is_some()
+            || !idle(job.heartbeat_at.as_deref(), &job.created_at)
+        {
+            continue;
+        }
+        if !dry_run {
+            let mut state = job.clone();
+            state.state = store::State::Cancelled;
+            state.reason = Some(hufu_contract::reason::ABANDONED.into());
+            state.detail =
+                Some(format!("it waited to start for over {spelled} without a runner; the cleanup ended it"));
+            state.finished_at = Some(now_rfc3339());
+            state.queue = None;
+            if store::save_state(home, &state).is_err() {
+                continue;
+            }
+            store::close_inbox(home, &job.id);
+        }
+        out.push(job.id);
+    }
+    for m in mission::list(home) {
+        if m.state.is_terminal() {
+            continue;
+        }
+        let driven =
+            m.state != mission::MissionState::Paused && m.driver_pid.is_some_and(hufu_contract::proc::pid_alive);
+        if driven || !idle(m.heartbeat_at.as_deref(), &m.created_at) {
+            continue;
+        }
+        if !dry_run {
+            let why = format!(
+                "it was {} for over {spelled}; the cleanup ended it",
+                if m.state == mission::MissionState::Paused { "paused" } else { "left without a driver" }
+            );
+            if mission::abandon(home, &m.id, why).is_err() {
+                continue;
+            }
+        }
+        out.push(m.id);
+    }
+    out
+}
+
+/// Removes what interrupted runs left: a self-test or update scratch directory in the temporary
+/// directory older than a day, and the rotation counter of a pool that is no longer configured.
+fn leftovers(home: &Home, config: &Config, dry_run: bool, now: u64) -> Vec<String> {
+    let mut out = Vec::new();
+    let day = Duration::from_secs(24 * 3600).as_millis() as u64;
+    for entry in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ours = name.starts_with("hufu-selftest-") || name.starts_with("hufu-update_");
+        if !ours || !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        if modified(&entry.path()).is_some_and(|at| now.saturating_sub(at) > day)
+            && (dry_run || remove_dir(&entry.path()))
+        {
+            out.push(entry.path().display().to_string());
+        }
+    }
+    for entry in std::fs::read_dir(home.run()).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(pool) = name.strip_prefix("rr-")
+            && !config.pools.contains_key(pool)
+            && (dry_run || std::fs::remove_file(entry.path()).is_ok())
+        {
+            out.push(entry.path().display().to_string());
+        }
+    }
+    out
 }
 
 /// Every worktree under the home, with who uses it and when it was last used.
@@ -585,8 +700,11 @@ mod tests {
         assert_eq!(done.removed_jobs, ["j_reused"], "a record goes once its worktree has gone");
         assert!(home.job("j_recent").exists(), "a young record stays");
         assert!(home.job("j_partial").exists(), "a record being written stays");
+        // A branch with work of its own stays; one whose commits are all elsewhere goes along.
+        assert_eq!(done.removed_branches, ["hufu/j_recent", "hufu/j_reused"], "{done:?}");
         let branches = workspace::git(&work, &["branch", "--list", "hufu/*"]).unwrap().stdout;
-        assert_eq!(branches.lines().count(), 4, "every branch stays: {branches}");
+        let left: Vec<&str> = branches.lines().map(|l| l.trim_start_matches(['*', '+', ' '])).collect();
+        assert_eq!(left, ["hufu/j_old", "hufu/j_running"], "{branches}");
 
         // `off` keeps worktrees even when their records go along.
         let off = PruneOptions {
@@ -597,6 +715,65 @@ mod tests {
         let done = prune(&home, &config, &off).unwrap();
         assert!(done.removed_worktrees.is_empty() && running.path.exists());
         assert_eq!(done.limits.worktrees, "off");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn work_nobody_can_finish_is_ended_and_then_reclaimed() {
+        let root = std::env::temp_dir().join(format!("hufu-abandon-{}", hufu_contract::time::new_id("t")));
+        let home = Home::at(root.join("home"));
+        home.ensure().unwrap();
+        let queued = |id: &str, days: u64| {
+            let doc = json!({
+                "v": 1, "id": id, "state": "queued", "title": id, "agent": "codex", "profile": "codex",
+                "adapter": "codex-cli", "permission": "read-only", "cwd": root.display().to_string(),
+                "created_at": ago(days),
+            });
+            std::fs::create_dir_all(home.job(id)).unwrap();
+            store::write_json(&home.job(id).join("state.json"), &doc).unwrap();
+        };
+        // Held 40 days ago and never started; held yesterday.
+        queued("j_stuck", 40);
+        queued("j_fresh", 1);
+        // A mission paused 40 days ago, one paused yesterday.
+        let mission = |id: &str, days: u64| {
+            let doc = json!({
+                "v": 1, "id": id, "title": id, "goal": "g", "advisor": "caller", "executors": ["codex"],
+                "cwd": root.display().to_string(), "workdir": root.display().to_string(), "state": "paused",
+                "policy": {"review": "never", "max_tier": "read-only", "acceptance_commands": [], "allowed_grants": [],
+                           "budgets": serde_json::to_value(crate::config::Budgets::default()).unwrap(), "max_parallel": 1},
+                "created_at": ago(days + 1), "heartbeat_at": ago(days),
+            });
+            std::fs::create_dir_all(home.mission(id)).unwrap();
+            store::write_json(&home.mission(id).join("mission.json"), &doc).unwrap();
+        };
+        mission("m_stuck", 40);
+        mission("m_fresh", 1);
+        // Leftovers: a rotation counter of a pool that is gone.
+        std::fs::write(home.run().join("rr-gone"), "3").unwrap();
+
+        let config = Config::default();
+        let dry = prune(&home, &config, &PruneOptions { dry_run: true, ..PruneOptions::default() }).unwrap();
+        assert_eq!(dry.abandoned, ["j_stuck", "m_stuck"], "{dry:?}");
+        assert_eq!(store::load_state(&home, "j_stuck").unwrap().state, store::State::Queued, "a dry run changed it");
+
+        let done = prune(&home, &config, &PruneOptions::default()).unwrap();
+        assert_eq!(done.abandoned, ["j_stuck", "m_stuck"], "{done:?}");
+        let job = store::load_state(&home, "j_stuck").unwrap();
+        assert_eq!((job.state, job.reason.as_deref()), (store::State::Cancelled, Some("abandoned")));
+        assert!(store::inbox_closed(&home, "j_stuck"), "a message to it now continues it in a new job");
+        assert_eq!(store::load_state(&home, "j_fresh").unwrap().state, store::State::Queued);
+        let m = mission::load(&home, "m_stuck").unwrap();
+        assert!(m.state.is_terminal() && m.reason.as_deref() == Some("abandoned"), "{m:?}");
+        assert!(!mission::load(&home, "m_fresh").unwrap().state.is_terminal());
+        assert!(done.removed_leftovers.iter().any(|p| p.ends_with("rr-gone")), "{done:?}");
+        assert!(!home.run().join("rr-gone").exists());
+
+        // Ended, they are finished records: the next cleanup past the limit takes them.
+        let now = PruneOptions { older_than: Some(Duration::ZERO), ..PruneOptions::default() };
+        let later = prune(&home, &config, &now).unwrap();
+        assert!(later.removed_jobs.contains(&"j_stuck".to_string()), "{later:?}");
+        assert!(later.removed_missions.contains(&"m_stuck".to_string()), "{later:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

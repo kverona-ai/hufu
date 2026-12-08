@@ -8,7 +8,8 @@
 //! What a fake does is chosen by a directive in the prompt, `[[fake:<scenario>]]` or
 //! `[[fake:<scenario>=<argument>]]`, or by the `HUFU_FAKE_SCENARIO` variable. Scenarios:
 //! `ok` (default), `write[=file]`, `deny`, `json[=text]`, `reply=text`, `env=VAR`, `args`,
-//! `slow[=ms]`, `hang`, `silent`, `crash`, `empty`, `malformed`, `auth`, `rate-limit`,
+//! `slow[=ms]`, `work[=<calls>x<ms>]` (tool calls spaced in time), `hang`, `silent`, `crash`,
+//! `empty`, `malformed`, `auth`, `rate-limit`,
 //! `permission` and `refuse` (ACP only), and `deny-stop` (agy only: the turn ends at a denied
 //! command without an answer, as `agy` 1.5.25 does).
 
@@ -53,9 +54,10 @@ fn flag(args: &[String], names: &[&str]) -> Option<String> {
     args.iter().position(|a| names.contains(&a.as_str())).and_then(|i| args.get(i + 1)).cloned()
 }
 
+/// The last directive with this key: a message sent during a job comes after the task, and wins.
 fn directive(prompt: &str, key: &str) -> Option<String> {
     let open = format!("[[{key}");
-    let start = prompt.find(&open)? + open.len();
+    let start = prompt.rfind(&open)? + open.len();
     let rest = &prompt[start..];
     let end = rest.find("]]")?;
     let body = rest[..end].trim();
@@ -127,7 +129,14 @@ impl Script {
             };
             return json!({"v": 1, "verdict": verdict, "reason": format!("fake review, round {round}"), "follow_up": "Please address the review."}).to_string();
         }
-        let clip: String = self.prompt.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
+        let words = self.prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut clip: String = words.chars().take(80).collect();
+        let total = words.chars().count();
+        if total > 80 {
+            // The end of a long prompt too, where messages sent during a job land.
+            let tail: String = words.chars().skip(total.saturating_sub(120).max(80)).collect();
+            clip = format!("{clip} … {tail}");
+        }
         let base = match self.scenario.as_str() {
             "json" => self.arg.clone().unwrap_or_else(|| json!({"ok": true, "summary": "fake"}).to_string()),
             "reply" => self.arg.clone().unwrap_or_default(),
@@ -186,6 +195,18 @@ fn perform(script: &Script, voice: &mut dyn Voice) -> i32 {
         "slow" => std::thread::sleep(Duration::from_millis(
             script.arg.as_deref().and_then(|a| a.parse().ok()).unwrap_or(1500),
         )),
+        "work" => {
+            let (calls, pause) = script
+                .arg
+                .as_deref()
+                .and_then(|a| a.split_once('x'))
+                .and_then(|(c, p)| Some((c.trim().parse().ok()?, p.trim().parse().ok()?)))
+                .unwrap_or((4u32, 400u64));
+            for i in 1..=calls {
+                std::thread::sleep(Duration::from_millis(pause));
+                voice.tool(&format!("w{i}"), "read", &format!("step {i}"), false);
+            }
+        }
         _ => {}
     }
     voice.tool("t1", "read", "README.md", false);
@@ -428,12 +449,17 @@ impl Voice for Kimi {
     }
 }
 
-struct Pi;
+struct Pi {
+    /// RPC mode: no session header, and `agent_end` before `agent_settled`.
+    rpc: bool,
+}
 impl Voice for Pi {
     fn start(&mut self, session: &str) {
-        emit(
-            json!({"type": "session", "version": 3, "id": session, "timestamp": "2026-01-01T00:00:00.000Z", "cwd": "."}),
-        );
+        if !self.rpc {
+            emit(
+                json!({"type": "session", "version": 3, "id": session, "timestamp": "2026-01-01T00:00:00.000Z", "cwd": "."}),
+            );
+        }
         emit(json!({"type": "agent_start"}));
     }
     fn tool(&mut self, id: &str, kind: &str, title: &str, denied: bool) {
@@ -460,6 +486,9 @@ impl Voice for Pi {
         );
     }
     fn finish(&mut self, _text: Option<&str>) {
+        if self.rpc {
+            emit(json!({"type": "agent_end", "messages": [], "willRetry": false}));
+        }
         emit(json!({"type": "agent_settled", "aborted": false}));
     }
     fn auth_error(&mut self) -> i32 {
@@ -473,10 +502,18 @@ impl Voice for Pi {
 struct Claude {
     session: String,
     denied: Vec<Value>,
+    /// With streamed input: the user messages this turn answers, and the running cost.
+    answered: Option<Vec<String>>,
+    cost: f64,
+    /// The turn's `init` line is out.
+    started: bool,
 }
 impl Voice for Claude {
     fn start(&mut self, session: &str) {
         self.session = session.to_string();
+        if std::mem::replace(&mut self.started, true) {
+            return;
+        }
         emit(
             json!({"type": "system", "subtype": "init", "session_id": session, "model": "fake", "tools": ["Read", "Edit", "Bash"]}),
         );
@@ -503,10 +540,13 @@ impl Voice for Claude {
         );
     }
     fn finish(&mut self, text: Option<&str>) {
-        emit(
-            json!({"type": "result", "subtype": "success", "is_error": false, "result": text.unwrap_or(""), "session_id": self.session, "total_cost_usd": 0.02,
-            "usage": {"input_tokens": 50, "output_tokens": 70, "cache_read_input_tokens": 3}, "permission_denials": self.denied}),
-        );
+        self.cost += 0.02;
+        let mut result = json!({"type": "result", "subtype": "success", "is_error": false, "result": text.unwrap_or(""), "session_id": self.session, "total_cost_usd": self.cost,
+            "usage": {"input_tokens": 50, "output_tokens": 70, "cache_read_input_tokens": 3}, "permission_denials": self.denied});
+        if let Some(uuids) = &self.answered {
+            result["user_message_uuids"] = json!(uuids);
+        }
+        emit(result);
     }
     fn auth_error(&mut self) -> i32 {
         emit(
@@ -585,12 +625,600 @@ fn external(args: &[String]) -> i32 {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Claude Code with streamed input
+// ---------------------------------------------------------------------------------------------
+
+/// A line Claude Code reads on its streamed input.
+enum Input {
+    /// A user message: its uuid and text.
+    User(String, String),
+    /// An `interrupt` control request, by request id.
+    Interrupt(String),
+    Other,
+}
+
+fn claude_input(line: &str) -> Input {
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return Input::Other;
+    };
+    match v["type"].as_str() {
+        Some("user") => {
+            Input::User(v["uuid"].as_str().unwrap_or_default().to_string(), input_text(&v["message"]["content"]))
+        }
+        Some("control_request") if v["request"]["subtype"] == "interrupt" => {
+            Input::Interrupt(v["request_id"].as_str().unwrap_or_default().to_string())
+        }
+        _ => Input::Other,
+    }
+}
+
+fn input_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(blocks) => blocks.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn control_ok(request_id: &str) {
+    emit(json!({"type": "control_response", "response": {"subtype": "success", "request_id": request_id}}));
+}
+
+/// `claude -p --input-format stream-json`: one process for the whole session. A message that
+/// arrives during a tool call is read when the call finishes, within the turn; one that arrives
+/// otherwise starts the next turn; an interrupt ends the turn with `error_during_execution`.
+/// Each result lists the uuids of the messages it answered. Closing stdin ends the process once
+/// nothing is left to answer.
+fn claude_live(argv: &[String]) -> i32 {
+    let lines = Lines::start();
+    let resumed = flag(argv, &["--resume"]);
+    let mut voice =
+        Claude { session: String::new(), denied: Vec::new(), answered: Some(Vec::new()), cost: 0.0, started: false };
+    let mut waiting: Vec<(String, String)> = Vec::new();
+    let mut closed = false;
+    loop {
+        while waiting.is_empty() {
+            if closed {
+                return 0;
+            }
+            match lines.0.recv() {
+                Ok(line) => match claude_input(&line) {
+                    Input::User(uuid, text) => waiting.push((uuid, text)),
+                    Input::Interrupt(id) => control_ok(&id),
+                    Input::Other => {}
+                },
+                Err(_) => closed = true,
+            }
+        }
+        // Everything already sent goes into this turn.
+        while let Ok(line) = lines.0.try_recv() {
+            match claude_input(&line) {
+                Input::User(uuid, text) => waiting.push((uuid, text)),
+                Input::Interrupt(id) => control_ok(&id),
+                Input::Other => {}
+            }
+        }
+        let batch: Vec<(String, String)> = std::mem::take(&mut waiting);
+        let mut answered: Vec<String> = batch.iter().map(|(u, _)| u.clone()).collect();
+        let mut prompt = batch.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n\n");
+        let mut script = Script::new("claude", prompt.clone(), None, resumed.clone(), argv);
+        let session = resumed.clone().unwrap_or_else(|| "fake-session-1".to_string());
+        voice.denied.clear();
+        voice.started = false;
+        // Waits up to `pause` for input. Returns the request id of an interrupt that ends the turn.
+        let listen = |pause: Duration, injected: &mut Vec<(String, String)>, closed: &mut bool| -> Option<String> {
+            let until = std::time::Instant::now() + pause;
+            while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+                if *closed {
+                    std::thread::sleep(left);
+                    break;
+                }
+                match lines.0.recv_timeout(left) {
+                    Ok(line) => match claude_input(&line) {
+                        Input::User(uuid, text) => injected.push((uuid, text)),
+                        Input::Interrupt(id) => return Some(id),
+                        Input::Other => {}
+                    },
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(_) => *closed = true,
+                }
+            }
+            None
+        };
+        let stopped = |id: &str, answered: &[String], voice: &mut Claude| {
+            control_ok(id);
+            voice.cost += 0.01;
+            emit(
+                json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "session_id": voice.session,
+                "total_cost_usd": voice.cost, "usage": {"input_tokens": 20, "output_tokens": 5}, "user_message_uuids": answered}),
+            );
+        };
+        match script.scenario.as_str() {
+            "hang" => {
+                voice.start(&session);
+                // A long answer with no tool calls: a message waits for the turn to end.
+                loop {
+                    let mut later = Vec::new();
+                    let id = listen(Duration::from_secs(3600), &mut later, &mut closed);
+                    waiting.extend(later);
+                    if let Some(id) = id {
+                        stopped(&id, &answered, &mut voice);
+                        break;
+                    }
+                }
+                continue;
+            }
+            "work" => {
+                voice.start(&session);
+                let (calls, pause) = script
+                    .arg
+                    .as_deref()
+                    .and_then(|a| a.split_once('x'))
+                    .and_then(|(c, p)| Some((c.trim().parse().ok()?, p.trim().parse().ok()?)))
+                    .unwrap_or((4u32, 400u64));
+                let mut interrupted = None;
+                let mut injected = Vec::new();
+                for i in 1..=calls {
+                    let call = format!("w{i}");
+                    emit(
+                        json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": call, "name": "Read", "input": {"file_path": format!("step {i}")}}]}, "session_id": session}),
+                    );
+                    if let Some(id) = listen(Duration::from_millis(pause), &mut injected, &mut closed) {
+                        interrupted = Some(id);
+                        break;
+                    }
+                    emit(
+                        json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call, "is_error": false}]}, "session_id": session}),
+                    );
+                    // The call finished: Claude reads what arrived meanwhile, within this turn.
+                    if !injected.is_empty() {
+                        for (uuid, text) in injected.drain(..) {
+                            answered.push(uuid);
+                            prompt = format!("{prompt}\n\n{text}");
+                        }
+                        script = Script::new("claude", prompt.clone(), None, resumed.clone(), argv);
+                        if script.scenario != "work" {
+                            break;
+                        }
+                    }
+                }
+                waiting.extend(injected);
+                if let Some(id) = interrupted {
+                    stopped(&id, &answered, &mut voice);
+                    continue;
+                }
+                if script.scenario == "work" {
+                    script.scenario = "ok".into();
+                }
+            }
+            _ => {}
+        }
+        voice.answered = Some(answered);
+        let code = perform(&script, &mut voice);
+        if code != 0 || script.scenario == "malformed" {
+            return code;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// pi in RPC mode
+// ---------------------------------------------------------------------------------------------
+
+/// `pi --mode rpc`: JSONL commands on stdin (`prompt`, `steer`, `follow_up`, `abort`,
+/// `get_state`), each answered by a `response`; the JSON-mode events without the session header.
+/// A steer message is read when the current tool call finishes; `abort` stops the run and is
+/// answered once pi is idle. Closing stdin shuts pi down once its work is done.
+fn pi_rpc(argv: &[String]) -> i32 {
+    let lines = Lines::start();
+    let resumed = flag(argv, &["--session"]);
+    let session = resumed.clone().unwrap_or_else(|| "fake-pi-session".to_string());
+    let respond = |v: &Value, data: Value| {
+        let mut r = json!({"type": "response", "command": v["type"], "success": true});
+        if !v["id"].is_null() {
+            r["id"] = v["id"].clone();
+        }
+        if !data.is_null() {
+            r["data"] = data;
+        }
+        emit(r);
+    };
+    let state = |streaming: bool, pending: usize| json!({"sessionId": session, "sessionFile": format!("/tmp/{session}.jsonl"), "isStreaming": streaming, "pendingMessageCount": pending});
+    let mut waiting: Vec<String> = Vec::new();
+    let mut closed = false;
+    loop {
+        while waiting.is_empty() {
+            if closed {
+                return 0;
+            }
+            let Ok(line) = lines.0.recv() else {
+                closed = true;
+                continue;
+            };
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            match v["type"].as_str().unwrap_or("") {
+                "prompt" | "steer" | "follow_up" => {
+                    respond(&v, json!({"disposition": "started"}));
+                    waiting.push(v["message"].as_str().unwrap_or_default().to_string());
+                }
+                "get_state" => respond(&v, state(false, 0)),
+                "abort" => respond(&v, Value::Null),
+                _ => {}
+            }
+        }
+        let mut prompt = waiting.remove(0);
+        let mut script = Script::new("pi", prompt.clone(), None, resumed.clone(), argv);
+        let mut voice = Pi { rpc: true };
+        // Waits up to `pause` for commands. Returns the `abort` command when one stops the run.
+        let listen = |pause: Duration,
+                      steered: &mut Vec<String>,
+                      later: &mut Vec<String>,
+                      closed: &mut bool|
+         -> Option<Value> {
+            let until = std::time::Instant::now() + pause;
+            while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+                if *closed {
+                    std::thread::sleep(left);
+                    break;
+                }
+                match lines.0.recv_timeout(left) {
+                    Ok(line) => {
+                        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                        match v["type"].as_str().unwrap_or("") {
+                            "steer" => {
+                                respond(&v, json!({"disposition": "queued"}));
+                                steered.push(v["message"].as_str().unwrap_or_default().to_string());
+                            }
+                            "follow_up" => {
+                                respond(&v, json!({"disposition": "queued"}));
+                                later.push(v["message"].as_str().unwrap_or_default().to_string());
+                            }
+                            "prompt" if v["streamingBehavior"].is_string() => {
+                                respond(&v, json!({"disposition": "queued"}));
+                                later.push(v["message"].as_str().unwrap_or_default().to_string());
+                            }
+                            "prompt" => emit(
+                                json!({"id": v["id"], "type": "response", "command": "prompt", "success": false, "error": "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message."}),
+                            ),
+                            "get_state" => respond(&v, state(true, steered.len() + later.len())),
+                            "abort" => return Some(v),
+                            _ => {}
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(_) => *closed = true,
+                }
+            }
+            None
+        };
+        let aborted = |abort: &Value| {
+            emit(
+                json!({"type": "message_update", "assistantMessageEvent": {"type": "error", "reason": "aborted", "error": {"stopReason": "aborted"}}}),
+            );
+            emit(
+                json!({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "aborted"}}),
+            );
+            emit(json!({"type": "agent_end", "messages": [], "willRetry": false}));
+            emit(json!({"type": "agent_settled", "aborted": true}));
+            respond(abort, Value::Null);
+        };
+        let mut later = Vec::new();
+        match script.scenario.as_str() {
+            "hang" => {
+                voice.start(&session);
+                loop {
+                    let mut steered = Vec::new();
+                    let abort = listen(Duration::from_secs(3600), &mut steered, &mut later, &mut closed);
+                    later.extend(steered);
+                    if let Some(abort) = abort {
+                        aborted(&abort);
+                        break;
+                    }
+                }
+                waiting.extend(later);
+                continue;
+            }
+            "work" => {
+                voice.start(&session);
+                let (calls, pause) = script
+                    .arg
+                    .as_deref()
+                    .and_then(|a| a.split_once('x'))
+                    .and_then(|(c, p)| Some((c.trim().parse().ok()?, p.trim().parse().ok()?)))
+                    .unwrap_or((4u32, 400u64));
+                let mut stop = None;
+                let mut steered = Vec::new();
+                for i in 1..=calls {
+                    let call = format!("w{i}");
+                    emit(
+                        json!({"type": "tool_execution_start", "toolCallId": call, "toolName": "read", "args": {"path": format!("step {i}")}}),
+                    );
+                    if let Some(abort) = listen(Duration::from_millis(pause), &mut steered, &mut later, &mut closed) {
+                        stop = Some(abort);
+                        break;
+                    }
+                    emit(
+                        json!({"type": "tool_execution_end", "toolCallId": call, "toolName": "read", "result": {"content": []}, "isError": false, "durationMs": pause}),
+                    );
+                    // The tool call finished: pi hands the steer messages to the model now.
+                    if !steered.is_empty() {
+                        for text in steered.drain(..) {
+                            prompt = format!("{prompt}\n\n{text}");
+                        }
+                        script = Script::new("pi", prompt.clone(), None, resumed.clone(), argv);
+                        if script.scenario != "work" {
+                            break;
+                        }
+                    }
+                }
+                later.extend(steered);
+                if let Some(abort) = stop {
+                    aborted(&abort);
+                    waiting.extend(later);
+                    continue;
+                }
+                if script.scenario == "work" {
+                    script.scenario = "ok".into();
+                }
+            }
+            _ => {}
+        }
+        let code = perform(&script, &mut voice);
+        waiting.extend(later);
+        if code != 0 || script.scenario == "malformed" {
+            return code;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Codex app server
+// ---------------------------------------------------------------------------------------------
+
+/// What the fake app server prints for one turn.
+struct CodexApp<'a> {
+    lines: &'a Lines,
+    turn: String,
+    totals: &'a mut (u64, u64),
+    approvals: u32,
+}
+
+impl Voice for CodexApp<'_> {
+    fn start(&mut self, _session: &str) {}
+    fn tool(&mut self, id: &str, kind: &str, title: &str, denied: bool) {
+        let item = if kind == "edit" {
+            json!({"id": id, "type": "fileChange", "changes": [{"path": title, "kind": "add", "diff": ""}], "status": "inProgress"})
+        } else {
+            json!({"id": id, "type": "commandExecution", "command": title, "cwd": ".", "status": "inProgress"})
+        };
+        emit(json!({"method": "item/started", "params": {"item": item, "turnId": self.turn}}));
+        let mut status = "completed";
+        if denied {
+            // Outside the sandbox: ask, the way Codex does when its approval policy lets it.
+            self.approvals += 1;
+            let id = format!("approval-{}", self.approvals);
+            emit(
+                json!({"id": id, "method": "item/commandExecution/requestApproval", "params": {"itemId": item["id"], "turnId": self.turn, "command": title}}),
+            );
+            for line in self.lines.0.iter() {
+                let Ok(answer) = serde_json::from_str::<Value>(&line) else { continue };
+                if answer["id"] == id.as_str() {
+                    if answer["result"]["decision"] != "accept" {
+                        status = "declined";
+                    }
+                    break;
+                }
+            }
+        }
+        let mut done = item;
+        done["status"] = json!(status);
+        emit(json!({"method": "item/completed", "params": {"item": done, "turnId": self.turn}}));
+    }
+    fn say(&mut self, text: &str) {
+        emit(
+            json!({"method": "item/completed", "params": {"item": {"id": "msg", "type": "agentMessage", "text": text}, "turnId": self.turn}}),
+        );
+    }
+    fn finish(&mut self, _text: Option<&str>) {
+        self.totals.0 += 120;
+        self.totals.1 += 30;
+        emit(json!({"method": "thread/tokenUsage/updated", "params": {"turnId": self.turn, "tokenUsage": {
+            "total": {"inputTokens": self.totals.0, "cachedInputTokens": 20, "outputTokens": self.totals.1, "reasoningOutputTokens": 5, "totalTokens": self.totals.0 + self.totals.1},
+            "last": {"inputTokens": 120, "outputTokens": 30}}}}));
+        emit(json!({"method": "turn/completed", "params": {"turn": {"id": self.turn, "status": "completed"}}}));
+    }
+    fn auth_error(&mut self) -> i32 {
+        emit(
+            json!({"method": "turn/completed", "params": {"turn": {"id": self.turn, "status": "failed", "error": {"message": "401 Unauthorized: not logged in, run `codex login`"}}}}),
+        );
+        0
+    }
+}
+
+/// `codex app-server`: JSON-RPC without the `jsonrpc` field, one message per line. A steer joins
+/// the running turn when its current tool call finishes; an interrupt ends the turn as
+/// `interrupted`. The server exits when its input closes.
+fn codex_app_server(argv: &[String]) -> i32 {
+    let lines = Lines::start();
+    let reply = |id: &Value, result: Value| emit(json!({"id": id, "result": result}));
+    let refuse = |id: &Value, message: &str| emit(json!({"id": id, "error": {"code": -32600, "message": message}}));
+    let mut thread: Option<String> = None;
+    let mut resumed: Option<String> = None;
+    let mut waiting: Vec<(Value, String)> = Vec::new();
+    let mut turns = 0u32;
+    let mut totals = (0u64, 0u64);
+    let text_of = |params: &Value| -> String {
+        params["input"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| i["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    loop {
+        while waiting.is_empty() {
+            let Ok(line) = lines.0.recv() else { return 0 };
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+            let id = msg["id"].clone();
+            let params = &msg["params"];
+            match msg["method"].as_str().unwrap_or("") {
+                "initialize" => reply(&id, json!({"userAgent": "fake-codex/0.0.1"})),
+                "thread/start" => {
+                    if std::env::var("HUFU_FAKE_SCENARIO").as_deref() == Ok("auth") {
+                        emit(
+                            json!({"id": id, "error": {"code": -32603, "message": "401 Unauthorized: not logged in, run `codex login`"}}),
+                        );
+                        continue;
+                    }
+                    let t = "thr_fake".to_string();
+                    thread = Some(t.clone());
+                    reply(&id, json!({"thread": {"id": t}}));
+                    emit(json!({"method": "thread/started", "params": {"thread": {"id": t}}}));
+                }
+                "thread/resume" => {
+                    let t = params["threadId"].as_str().unwrap_or("thr_fake").to_string();
+                    thread = Some(t.clone());
+                    resumed = Some(t.clone());
+                    reply(&id, json!({"thread": {"id": t}}));
+                }
+                "turn/start" if thread.is_some() => waiting.push((id, text_of(params))),
+                "turn/start" => refuse(&id, "thread not found"),
+                "turn/steer" | "turn/interrupt" => refuse(&id, "no active turn"),
+                _ => {}
+            }
+        }
+        let (id, mut prompt) = waiting.remove(0);
+        turns += 1;
+        let turn = format!("turn_{turns}");
+        reply(&id, json!({"turn": {"id": turn, "status": "inProgress", "items": []}}));
+        emit(json!({"method": "turn/started", "params": {"turn": {"id": turn, "status": "inProgress"}}}));
+        let mut script = Script::new("codex", prompt.clone(), None, resumed.clone(), argv);
+        // Waits up to `pause` for requests. Returns true when an interrupt ended the turn.
+        let listen = |pause: Duration, steered: &mut Vec<String>, waiting: &mut Vec<(Value, String)>| -> bool {
+            let until = std::time::Instant::now() + pause;
+            while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+                match lines.0.recv_timeout(left) {
+                    Ok(line) => {
+                        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                        let id = msg["id"].clone();
+                        let params = &msg["params"];
+                        match msg["method"].as_str().unwrap_or("") {
+                            "turn/steer" if params["expectedTurnId"] == turn.as_str() => {
+                                reply(&id, json!({"turnId": turn}));
+                                steered.push(text_of(params));
+                            }
+                            "turn/steer" => refuse(&id, "expectedTurnId does not match the active turn"),
+                            "turn/interrupt" => {
+                                reply(&id, json!({}));
+                                return true;
+                            }
+                            "turn/start" => waiting.push((id, text_of(params))),
+                            _ => {}
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(_) => {
+                        std::thread::sleep(left);
+                        break;
+                    }
+                }
+            }
+            false
+        };
+        let interrupted = |turn: &str| {
+            emit(json!({"method": "turn/completed", "params": {"turn": {"id": turn, "status": "interrupted"}}}));
+        };
+        match script.scenario.as_str() {
+            "hang" => {
+                let mut steered = Vec::new();
+                while !listen(Duration::from_secs(3600), &mut steered, &mut waiting) {}
+                interrupted(&turn);
+                continue;
+            }
+            "work" => {
+                let (calls, pause) = script
+                    .arg
+                    .as_deref()
+                    .and_then(|a| a.split_once('x'))
+                    .and_then(|(c, p)| Some((c.trim().parse().ok()?, p.trim().parse().ok()?)))
+                    .unwrap_or((4u32, 400u64));
+                let mut stopped = false;
+                let mut steered = Vec::new();
+                for i in 1..=calls {
+                    let item = json!({"id": format!("w{i}"), "type": "commandExecution", "command": format!("step {i}"), "cwd": ".", "status": "inProgress"});
+                    emit(json!({"method": "item/started", "params": {"item": item, "turnId": turn}}));
+                    if listen(Duration::from_millis(pause), &mut steered, &mut waiting) {
+                        stopped = true;
+                        break;
+                    }
+                    let mut done = item;
+                    done["status"] = json!("completed");
+                    emit(json!({"method": "item/completed", "params": {"item": done, "turnId": turn}}));
+                    // The call finished: the steer joins the turn now.
+                    if !steered.is_empty() {
+                        for text in steered.drain(..) {
+                            prompt = format!("{prompt}\n\n{text}");
+                        }
+                        script = Script::new("codex", prompt.clone(), None, resumed.clone(), argv);
+                        if script.scenario != "work" {
+                            break;
+                        }
+                    }
+                }
+                if stopped {
+                    interrupted(&turn);
+                    continue;
+                }
+                if script.scenario == "work" {
+                    script.scenario = "ok".into();
+                }
+            }
+            _ => {}
+        }
+        let mut voice = CodexApp { lines: &lines, turn: turn.clone(), totals: &mut totals, approvals: 0 };
+        let code = perform(&script, &mut voice);
+        if code != 0 || script.scenario == "malformed" {
+            return code;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // ACP
 // ---------------------------------------------------------------------------------------------
 
+/// Lines from stdin, read on their own thread so that a fake at work can notice `session/cancel`.
+struct Lines(std::sync::mpsc::Receiver<String>);
+
+impl Lines {
+    fn start() -> Lines {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Lines(rx)
+    }
+
+    fn by_ref(&mut self) -> &mut Self {
+        self
+    }
+}
+
+impl Iterator for Lines {
+    type Item = std::io::Result<String>;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.recv().ok().map(Ok)
+    }
+}
+
 fn acp(argv: &[String]) -> i32 {
-    let stdin = std::io::stdin();
-    let mut lines = stdin.lock().lines();
+    let mut lines = Lines::start();
     let mut cwd: Option<String> = None;
     let mut resumed: Option<String> = None;
     let mut next_id = 1000u64;
@@ -677,6 +1305,42 @@ fn acp(argv: &[String]) -> i32 {
                     "slow" => std::thread::sleep(Duration::from_millis(
                         script.arg.as_deref().and_then(|a| a.parse().ok()).unwrap_or(1500),
                     )),
+                    "work" => {
+                        let (calls, pause) = script
+                            .arg
+                            .as_deref()
+                            .and_then(|a| a.split_once('x'))
+                            .and_then(|(c, p)| Some((c.trim().parse().ok()?, p.trim().parse().ok()?)))
+                            .unwrap_or((4u32, 400u64));
+                        let mut cancelled = false;
+                        'work: for i in 1..=calls {
+                            let until = std::time::Instant::now() + Duration::from_millis(pause);
+                            while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+                                match lines.0.recv_timeout(left) {
+                                    Ok(line) if line.contains("session/cancel") => {
+                                        cancelled = true;
+                                        break 'work;
+                                    }
+                                    Ok(_) => {}
+                                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                                    Err(_) => return 0,
+                                }
+                            }
+                            let call = format!("w{i}");
+                            update(
+                                &session,
+                                json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": format!("step {i}"), "kind": "read", "status": "in_progress"}),
+                            );
+                            update(
+                                &session,
+                                json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed"}),
+                            );
+                        }
+                        if cancelled {
+                            reply(&id, json!({"stopReason": "cancelled"}));
+                            continue;
+                        }
+                    }
                     _ => {}
                 }
                 update(
@@ -688,7 +1352,7 @@ fn acp(argv: &[String]) -> i32 {
                     json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "README.md", "kind": "read", "status": "completed"}),
                 );
                 // Ask before acting, the way a real agent does: once for an edit, once for a command.
-                let mut ask = |call: Value, lines: &mut std::io::Lines<std::io::StdinLock<'_>>| -> bool {
+                let mut ask = |call: Value, lines: &mut Lines| -> bool {
                     next_id += 1;
                     emit(
                         json!({"jsonrpc": "2.0", "id": next_id, "method": "session/request_permission", "params": {"sessionId": session, "toolCall": call,
@@ -810,6 +1474,9 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
                 ]}).to_string());
                 return 0;
             }
+            if rest.iter().any(|a| a == "app-server") {
+                return codex_app_server(rest);
+            }
             if rest.first().map(String::as_str) != Some("exec") {
                 return 0; // `login status` and friends
             }
@@ -881,9 +1548,12 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
                 out("deepseek    fake-deep       128K     8K       no        no");
                 return 0;
             }
+            if rest.windows(2).any(|w| w[0] == "--mode" && w[1] == "rpc") {
+                return pi_rpc(rest);
+            }
             let prompt = rest.last().cloned().unwrap_or_default();
             let script = Script::new("pi", prompt, None, flag(rest, &["--session"]), rest);
-            perform(&script, &mut Pi)
+            perform(&script, &mut Pi { rpc: false })
         }
         "claude" => {
             if rest.first().map(String::as_str) == Some("auth") {
@@ -892,8 +1562,14 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
             if rest.first().map(String::as_str) == Some("mcp") {
                 return 0;
             }
+            if rest.windows(2).any(|w| w[0] == "--input-format" && w[1] == "stream-json") {
+                return claude_live(rest);
+            }
             let script = Script::new("claude", read_stdin(), None, flag(rest, &["--resume"]), rest);
-            perform(&script, &mut Claude { session: String::new(), denied: Vec::new() })
+            perform(
+                &script,
+                &mut Claude { session: String::new(), denied: Vec::new(), answered: None, cost: 0.0, started: false },
+            )
         }
         other => {
             eprintln!("unknown fake agent `{other}`; accepted: {}", FLAVORS.join(", "));

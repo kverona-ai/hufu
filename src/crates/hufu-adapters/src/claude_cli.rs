@@ -3,10 +3,13 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
+use hufu_contract::proc::{self, Step, Streamed};
 use hufu_contract::{
-    Adapter, AdapterError, CancelToken, Capabilities, Effort, EventBody, EventSink, LaunchPlan, ModelInfo, ModelList,
-    ProbeResult, Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Usage,
+    Adapter, AdapterError, CancelToken, Capabilities, Delivery, Effort, EventBody, EventSink, LaunchPlan, Mailbox,
+    ModelInfo, ModelList, Note, ProbeResult, Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Usage,
+    mailbox, time,
 };
 use serde_json::{Value, json};
 
@@ -86,7 +89,7 @@ impl Adapter for ClaudeCli {
         probe
     }
 
-    fn capabilities(&self, _profile: &Profile) -> Capabilities {
+    fn capabilities(&self, profile: &Profile) -> Capabilities {
         Capabilities {
             permission_tiers: Tier::ALL.to_vec(),
             efforts: Effort::LOW_TO_MAX.to_vec(),
@@ -98,8 +101,11 @@ impl Adapter for ClaudeCli {
             reports_usage: true,
             reports_denials: true,
             accepts_mcp_servers: true,
+            live_input: profile.wants_live_input(),
+            resume_after_stop: true,
             provides: Vec::new(),
             notes: vec![
+                "messages sent with `hufu send` go to the running Claude Code process as streamed input (`--input-format stream-json`): a steer message reaches Claude when its current tool calls finish, an interrupt stops the turn the way Esc does, and the session goes on in the same process".into(),
                 "read-only is plan mode; workspace-write is acceptEdits (file edits allowed, other tools need Claude Code's own allow rules); both pass `--permission-prompts none`, which needs Claude Code 2.1.259 or later".into(),
                 "models: an alias (best, fable, opus, sonnet, haiku, opus[1m], sonnet[1m], opusplan) or a full id such as claude-opus-5-5 or claude-fable-5-2".into(),
                 "a model without a level falls back to the highest level it has below it (Opus 4.6 and Sonnet 4.6 have no xhigh); `native:ultracode` is xhigh with ultracode on".into(),
@@ -112,6 +118,11 @@ impl Adapter for ClaudeCli {
         let mut plan = common::plan_start(profile, DEFAULT);
         let a = &mut plan.args;
         a.extend(["-p".into(), "--output-format".into(), "stream-json".into(), "--verbose".into()]);
+        // With a mailbox the prompt goes in as the first streamed user message, and stdin stays
+        // open for the requester's messages.
+        if req.mailbox.is_some() {
+            a.extend(["--input-format".into(), "stream-json".into()]);
+        }
         // `--permission-prompts none` (Claude Code 2.1.259 and later): nobody answers a prompt in
         // print mode, so anything that would ask is denied at once, and the mode decides the rest.
         match req.permission {
@@ -156,7 +167,7 @@ impl Adapter for ClaudeCli {
             a.extend(["--mcp-config".into(), json!({"mcpServers": servers}).to_string()]);
         }
         a.extend(profile.args.iter().cloned());
-        plan.stdin = Some(req.prompt.clone());
+        plan.stdin = if req.mailbox.is_some() { None } else { Some(req.prompt.clone()) };
         Ok(plan)
     }
 
@@ -196,18 +207,249 @@ impl Adapter for ClaudeCli {
             Err(e) => return RunOutcome::failed(hufu_contract::reason::UNSUPPORTED, e.0),
         };
         let mut c = Collected::default();
-        let ended = common::run_plan(profile, DEFAULT, req, &plan, sink, cancel, &mut |stream, line| {
-            if stream == RawStream::Stdout {
-                parse_line(&mut c, sink, line);
+        let ended = match &req.mailbox {
+            Some(mailbox) => run_live(profile, req, &plan, sink, cancel, mailbox, &mut c),
+            None => common::run_plan(profile, DEFAULT, req, &plan, sink, cancel, &mut |stream, line| {
+                if stream == RawStream::Stdout {
+                    parse_line(&mut c, sink, line);
+                }
+            }),
+        };
+        c.outcome(sink, ended, req, true, LOGIN)
+    }
+}
+
+const LOGIN: &str = "run `claude` and sign in with /login, or pass ANTHROPIC_API_KEY through the profile's `env`";
+
+/// One user message on Claude Code's streamed input. The uuid comes back in the
+/// `user_message_uuids` of the result that answered it.
+fn user_line(text: &str, uuid: &str) -> String {
+    json!({
+        "type": "user",
+        "uuid": uuid,
+        "session_id": "",
+        "parent_tool_use_id": null,
+        "message": {"role": "user", "content": text},
+    })
+    .to_string()
+}
+
+/// A message sent to Claude Code that no result has answered yet.
+struct Sent {
+    uuid: String,
+    /// The requester's messages it carries (none for the task itself).
+    notes: Vec<String>,
+}
+
+/// Runs Claude Code with streamed input, the way its own SDK does, and hands it the requester's
+/// messages as they come: steer and interrupt messages at once (Claude Code reads them when its
+/// current tool calls finish), an interrupt after stopping the turn like Esc, queued ones when
+/// the turn ends. When a turn ends with nothing waiting, stdin closes and Claude Code exits.
+fn run_live(
+    profile: &Profile,
+    req: &RunRequest,
+    plan: &LaunchPlan,
+    sink: &dyn EventSink,
+    cancel: &CancelToken,
+    mailbox: &Mailbox,
+    c: &mut Collected,
+) -> proc::StreamResult {
+    let cmd = match common::command_from_plan(profile, DEFAULT, req, plan) {
+        Ok(cmd) => cmd,
+        Err(e) => return proc::StreamResult { spawn_error: Some(e), ..proc::StreamResult::default() },
+    };
+    let first = time::new_uuid();
+    let mut p = match Streamed::spawn(cmd, Some(&format!("{}\n", user_line(&req.prompt, &first))), true, sink) {
+        Ok(p) => p,
+        Err(e) => return proc::StreamResult { spawn_error: Some(e), ..proc::StreamResult::default() },
+    };
+    let mut outstanding = vec![Sent { uuid: first, notes: Vec::new() }];
+    // The interrupt sent and not yet answered by the end of the turn.
+    let mut interrupting: Option<(String, Instant)> = None;
+    let mut interrupted = false;
+    let mut input_open = true;
+    let mut usage = Usage::default();
+    let mut cost: Option<f64> = None;
+    loop {
+        if cancel.is_cancelled() && !p.stop_requested() {
+            p.request_stop();
+        }
+        match p.next(sink, Duration::from_millis(100)) {
+            Step::Line(RawStream::Stdout, line) => {
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                match v.get("type").and_then(Value::as_str) {
+                    Some("result") => {
+                        usage.add(&result_usage(&v));
+                        if let Some(total) = v.get("total_cost_usd").and_then(Value::as_f64) {
+                            // A running total for the whole process, not per turn.
+                            cost = Some(total);
+                        }
+                        let ok = v.get("subtype").and_then(Value::as_str).unwrap_or("success") == "success"
+                            && !v.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+                        if interrupting.take().is_some() && !ok {
+                            // The turn we stopped: not a failure, the session goes on.
+                            interrupted = true;
+                            if let Some(id) = v.get("session_id").and_then(Value::as_str).filter(|x| !x.is_empty()) {
+                                c.session = Some(id.to_string());
+                            }
+                        } else {
+                            if ok {
+                                // A later turn that went well supersedes an earlier failure.
+                                c.error = None;
+                            }
+                            parse_line(c, sink, &line);
+                        }
+                        match v.get("user_message_uuids").and_then(Value::as_array) {
+                            Some(done) => {
+                                outstanding.retain(|s| !done.iter().any(|d| d.as_str() == Some(s.uuid.as_str())))
+                            }
+                            None => outstanding.clear(),
+                        }
+                        // Claude Code answers what is still outstanding in a turn of its own
+                        // (after an interrupt, together with the interrupting message).
+                        if !outstanding.is_empty() && !interrupted {
+                            let ids: Vec<String> = outstanding.iter().flat_map(|s| s.notes.clone()).collect();
+                            if !ids.is_empty() {
+                                sink.emit(EventBody::Turn { n: 0, resumed: true, messages: ids });
+                            }
+                        }
+                    }
+                    Some("control_response") => {
+                        let answered = v.pointer("/response/request_id").and_then(Value::as_str);
+                        let failed = v.pointer("/response/subtype").and_then(Value::as_str) == Some("error");
+                        if failed && interrupting.as_ref().map(|(id, _)| Some(id.as_str())) == Some(answered) {
+                            // It cannot stop this turn: stop the process, and the runner continues
+                            // the session with the messages.
+                            interrupting = None;
+                            p.request_stop();
+                        }
+                    }
+                    _ => parse_line(c, sink, &line),
+                }
             }
-        });
-        c.outcome(
-            sink,
-            ended,
-            req,
-            true,
-            "run `claude` and sign in with /login, or pass ANTHROPIC_API_KEY through the profile's `env`",
-        )
+            Step::Line(RawStream::Stderr, _) | Step::Idle => {}
+            Step::Done => break,
+        }
+        if p.stop_requested() || !input_open {
+            continue;
+        }
+        if let Some((_, at)) = &interrupting {
+            if at.elapsed() >= proc::kill_grace() {
+                // No end to the turn: the messages wait in the mailbox for the runner, which
+                // continues the session in a new process.
+                interrupting = None;
+                p.request_stop();
+            }
+            continue;
+        }
+        if interrupted {
+            // The stopped turn ended: everything waiting goes in now, led by the interrupt.
+            interrupted = false;
+            let notes = mailbox.take();
+            if !notes.is_empty() {
+                let mut ids: Vec<String> = outstanding.iter().flat_map(|s| s.notes.clone()).collect();
+                ids.extend(notes.iter().map(|n| n.id.clone()));
+                sink.emit(EventBody::Turn { n: 0, resumed: true, messages: ids });
+                let text = mailbox::turn_prompt(&notes, false, true);
+                if !send(&mut p, sink, mailbox, &mut outstanding, notes, text, "interrupt") {
+                    input_open = false;
+                }
+            }
+            continue;
+        }
+        if !outstanding.is_empty() {
+            // At work: steer messages go in at once, an interrupt stops the turn first.
+            match mailbox.most_urgent() {
+                Some(Delivery::Interrupt) => {
+                    let id = format!("hufu-{}", time::new_uuid());
+                    let stop =
+                        json!({"type": "control_request", "request_id": id, "request": {"subtype": "interrupt"}});
+                    if p.send_line(&stop.to_string()).is_ok() {
+                        interrupting = Some((id, Instant::now()));
+                    } else {
+                        input_open = false;
+                    }
+                }
+                Some(Delivery::Steer) => {
+                    let notes = mailbox.take_urgent();
+                    let text = mailbox::prompt_of(&notes);
+                    if !send(&mut p, sink, mailbox, &mut outstanding, notes, text, "steer") {
+                        input_open = false;
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        // The turn ended and Claude Code waits for input.
+        if c.error.is_some() {
+            input_open = false;
+            p.close_stdin();
+            continue;
+        }
+        match mailbox.take_or_close() {
+            Some(notes) => {
+                sink.emit(EventBody::Turn {
+                    n: 0,
+                    resumed: true,
+                    messages: notes.iter().map(|n| n.id.clone()).collect(),
+                });
+                let text = mailbox::prompt_of(&notes);
+                if !send(&mut p, sink, mailbox, &mut outstanding, notes, text, "turn") {
+                    input_open = false;
+                }
+            }
+            None => {
+                input_open = false;
+                p.close_stdin();
+            }
+        }
+    }
+    let ended = p.finish(cancel);
+    usage.cost_usd = cost.or(usage.cost_usd);
+    c.usage = usage;
+    ended
+}
+
+/// Writes the requester's messages to Claude Code as one user message.
+fn send(
+    p: &mut Streamed,
+    sink: &dyn EventSink,
+    mailbox: &Mailbox,
+    outstanding: &mut Vec<Sent>,
+    notes: Vec<Note>,
+    text: String,
+    via: &str,
+) -> bool {
+    if notes.is_empty() {
+        return true;
+    }
+    let uuid = time::new_uuid();
+    if p.send_line(&user_line(&text, &uuid)).is_err() {
+        // Claude Code is gone: the runner gets the messages back.
+        mailbox.give_back(notes);
+        return false;
+    }
+    for note in &notes {
+        mailbox::delivered(sink, note, via);
+    }
+    outstanding.push(Sent { uuid, notes: notes.iter().map(|n| n.id.clone()).collect() });
+    true
+}
+
+fn result_usage(v: &Value) -> Usage {
+    let Some(u) = v.get("usage") else {
+        return Usage::default();
+    };
+    Usage {
+        input_tokens: common::num(u, "input_tokens"),
+        output_tokens: common::num(u, "output_tokens"),
+        cached_input_tokens: common::num(u, "cache_read_input_tokens"),
+        reasoning_tokens: None,
+        total_tokens: None,
+        cost_usd: None,
     }
 }
 
@@ -280,15 +522,8 @@ pub(crate) fn parse_line(c: &mut Collected, sink: &dyn EventSink, line: &str) {
             }
         }
         "result" => {
-            if let Some(u) = v.get("usage") {
-                c.usage = Usage {
-                    input_tokens: common::num(u, "input_tokens"),
-                    output_tokens: common::num(u, "output_tokens"),
-                    cached_input_tokens: common::num(u, "cache_read_input_tokens"),
-                    reasoning_tokens: None,
-                    total_tokens: None,
-                    cost_usd: None,
-                };
+            if v.get("usage").is_some() {
+                c.usage = result_usage(&v);
             }
             if let Some(cost) = v.get("total_cost_usd").and_then(Value::as_f64) {
                 c.usage.cost_usd = Some(cost);
@@ -349,6 +584,19 @@ mod tests {
         assert!(ClaudeCli.plan(&p, &req).unwrap().args.windows(2).any(|w| w == ["--effort", "xhigh"]));
         req.effort = Effort::Native("ultracode".into());
         assert!(ClaudeCli.plan(&p, &req).unwrap().args.windows(2).any(|w| w == ["--effort", "ultracode"]));
+        // With a mailbox the prompt is streamed input, so stdin stays open for messages.
+        req.mailbox = Some(hufu_contract::Mailbox::new());
+        let live = ClaudeCli.plan(&p, &req).unwrap();
+        assert!(live.args.windows(2).any(|w| w == ["--input-format", "stream-json"]));
+        assert!(live.stdin.is_none());
+        let line: Value = serde_json::from_str(&user_line("hi", "u-1")).unwrap();
+        assert_eq!((line["type"].as_str(), line["uuid"].as_str()), (Some("user"), Some("u-1")));
+        assert_eq!(line["message"]["content"], "hi");
+        // A profile can turn streamed input off; messages then go by stopping and resuming.
+        assert!(ClaudeCli.capabilities(&p).live_input);
+        let mut one_shot = profile("claude-cli");
+        one_shot.live_input = Some(false);
+        assert!(!ClaudeCli.capabilities(&one_shot).live_input);
     }
 
     #[test]

@@ -368,6 +368,8 @@ mod tests {
                 reports_usage: false,
                 reports_denials: false,
                 accepts_mcp_servers: self.1,
+                live_input: false,
+                resume_after_stop: false,
                 provides: Vec::new(),
                 notes: Vec::new(),
             }
@@ -380,8 +382,9 @@ mod tests {
         }
     }
     struct Reg;
-    static FAKES: [Fake; 9] = [
+    static FAKES: [Fake; 10] = [
         Fake("codex-cli", true),
+        Fake("codex-app", true),
         Fake("kimi-cli", false),
         Fake("acp", true),
         Fake("agy-cli", false),

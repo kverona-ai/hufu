@@ -7,6 +7,7 @@
 pub mod acp;
 pub mod agy_cli;
 pub mod claude_cli;
+pub mod codex_app;
 pub mod codex_cli;
 pub mod common;
 pub mod cursor_cli;
@@ -27,6 +28,7 @@ impl Registry {
         Registry {
             adapters: vec![
                 Box::new(codex_cli::CodexCli),
+                Box::new(codex_app::CodexApp),
                 Box::new(agy_cli::AgyCli),
                 Box::new(cursor_cli::CursorCli),
                 Box::new(grok_cli::GrokCli),
@@ -57,9 +59,18 @@ mod tests {
     #[test]
     fn every_documented_adapter_kind_is_registered() {
         let r = Registry::builtin();
-        for kind in
-            ["acp", "codex-cli", "agy-cli", "cursor-cli", "grok-cli", "kimi-cli", "pi", "claude-cli", "external"]
-        {
+        for kind in [
+            "acp",
+            "codex-cli",
+            "codex-app",
+            "agy-cli",
+            "cursor-cli",
+            "grok-cli",
+            "kimi-cli",
+            "pi",
+            "claude-cli",
+            "external",
+        ] {
             assert!(r.get(kind).is_some(), "missing adapter {kind}");
         }
         assert!(r.get("nope").is_none());

@@ -25,9 +25,20 @@ fn a_fresh_machine_works_with_presets_and_init_writes_a_first_file() {
     let (_, agents) = env.json(&["agents"]);
     let names: Vec<String> =
         agents["agents"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap().to_string()).collect();
-    for preset in
-        ["codex", "agy", "grok", "cursor", "claude", "kimi", "pi", "kimi-acp", "cursor-acp", "agy-acp", "grok-acp"]
-    {
+    for preset in [
+        "codex",
+        "codex-app",
+        "agy",
+        "grok",
+        "cursor",
+        "claude",
+        "kimi",
+        "pi",
+        "kimi-acp",
+        "cursor-acp",
+        "agy-acp",
+        "grok-acp",
+    ] {
         assert!(names.contains(&preset.to_string()), "preset `{preset}` is missing: {names:?}");
     }
     let (_, paths) = env.json(&["config", "path"]);

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Research snapshot, refreshed for Hufu 1.1; the flags each adapter passes are in the [adapter contract](../technical/adapter-contract.md) |
-| **Verified on** | 2026-12-07, against vendor documentation and changelogs (Codex 0.174.0, Claude Code 2.1.337, Antigravity 1.5.20, Kimi Code 2.9.0, pi 1.8.0, Grok Build 2.x). On 2026-11-20, on one macOS machine, the installed CLIs were asked for `--version`, `--help` and their model lists only: Codex 0.170.0, Claude Code 2.1.328, Antigravity 1.5.12. Kimi Code, pi, Cursor and Grok Build 2.x were not installed there. On 2026-12-07 the maintainer verified every adapter against the real, logged-in agents on their own Mac (section 6), and Hufu's job logs there showed Antigravity 1.5.25's `stream-json` output |
+| **Verified on** | 2026-12-08 for messages while an agent works (section 3.10); 2026-12-07, against vendor documentation and changelogs (Codex 0.174.0, Claude Code 2.1.337, Antigravity 1.5.20, Kimi Code 2.9.0, pi 1.8.0, Grok Build 2.x). On 2026-11-20, on one macOS machine, the installed CLIs were asked for `--version`, `--help` and their model lists only: Codex 0.170.0, Claude Code 2.1.328, Antigravity 1.5.12. Kimi Code, pi, Cursor and Grok Build 2.x were not installed there. On 2026-12-07 the maintainer verified every adapter against the real, logged-in agents on their own Mac (section 6), and Hufu's job logs there showed Antigravity 1.5.25's `stream-json` output |
 | **Feeds into** | [Requirements](../requirements/requirements.md), [Adapter contract](../technical/adapter-contract.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md) |
 
 Hufu drives other coding agents as subprocesses. This document records what each target agent
@@ -445,6 +445,21 @@ Cursor forum's announcement, read on 2026-12-07. Evidence ✅ unless marked.
 - **ACP.** `grok agent stdio` speaks ACP over stdio, with the auth methods `xai.api_key` and
   `cached_token`.
 
+### 3.10 Messages while an agent works
+
+Checked on 2026-12-08 for `hufu send` ([ADR-0015](../adr/0015-talking-to-a-running-job.md)): what
+each agent accepts after its prompt, while it works.
+
+| Agent | Input while it works | Stop and keep the session | Evidence |
+|---|---|---|---|
+| Claude Code | `--input-format stream-json`: user messages at any time. "A message you send during tool calls reaches Claude after those tool calls finish"; if the turn ends first, Claude starts a new turn for it. Each message may carry a `uuid`, and each `result` lists the ones it answered (`user_message_uuids`) | An `interrupt` control request: the turn ends with an `error_during_execution` result, the session goes on, and messages it had not read follow | ✅ |
+| Claude Code, cost | In streamed mode each turn has its own `result`: `usage` covers that turn, `total_cost_usd` is the running total of the process | | ✅ |
+| Codex | `codex exec`: none. `codex app-server`: `turn/steer` with `threadId`, `input` and `expectedTurnId` adds input to the active turn, and fails when no turn is active or the id does not match | `turn/interrupt`; the turn ends with `turn/completed`, status `interrupted` | ◐ |
+| pi | RPC mode (`--mode rpc`, JSONL commands): `steer` (delivered after the current tool calls, before the next model call), `follow_up` (after pi stops), `prompt` with `streamingBehavior` | `abort`, answered once the session is idle. `agent_settled` says pi will not go on by itself; `get_state` reports `sessionId`, `isStreaming`, `pendingMessageCount` | ✅ |
+| ACP v1 agents | None during `session/prompt` | `session/cancel`; the prompt ends with `stopReason: cancelled` and the session can be prompted again. `kimi acp` refuses a second prompt while one runs (`turn.agent_busy`) | ✅ |
+| Antigravity, Grok Build, Cursor (headless) | None: one prompt per process | Stopping the process and resuming the session (`--resume`) is how Hufu continues; the vendors document resume, not resume after a stop | ❓ for the stop |
+| Kimi Code print mode | None | The session id is printed only when the run ends, so a stopped run cannot be resumed | ✅ |
+
 ## 4. Corrections to the earlier analysis
 
 The project was scoped from an earlier conversation. Checking it against primary sources changed
@@ -545,7 +560,9 @@ requests to the client (1.5.16).
 - Cursor: <https://cursor.com/docs/cli/headless>, <https://cursor.com/docs/cli/reference/parameters>, <https://cursor.com/docs/cli/acp>, <https://cursor.com/docs/cli/changelog>, <https://cursor.com/help/models-and-usage/available-models>
 - Antigravity: <https://antigravity.google/docs/cli/headless>, <https://antigravity.google/docs/models?app=cli>, <https://antigravity.google/docs/cli/commands/effort/>, <https://github.com/google-antigravity/antigravity-cli/issues/76>
 - Kimi Code: <https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command.html>, <https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/configuration-files.html>, <https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars.html>, <https://www.kimi.com/code/docs/en/kimi-code/models.html>, <https://www.kimi.com/code/docs/en/kimi-code-cli/changelog.html>
-- Claude Code: <https://code.claude.com/docs/en/cli-reference>, <https://code.claude.com/docs/en/headless>, <https://code.claude.com/docs/en/model-config>, <https://code.claude.com/docs/en/changelog>
+- Claude Code: <https://code.claude.com/docs/en/cli-reference>, <https://code.claude.com/docs/en/headless>, <https://code.claude.com/docs/en/model-config>, <https://code.claude.com/docs/en/changelog>, <https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode.md>, <https://code.claude.com/docs/en/agent-sdk/cost-tracking.md>
+- Codex app server: <https://learn.chatgpt.com/docs/app-server.md>
+- pi RPC mode: <https://docs.pi.dev/latest/rpc>, <https://docs.pi.dev/latest/rpc-commands>
 - pi: <https://docs.pi.dev/latest/cli>, <https://docs.pi.dev/latest/providers>, <https://docs.pi.dev/latest/json>, <https://docs.pi.dev/latest/quickstart>, <https://pi.dev/changelog>
 - ZCode: <https://zcode.z.ai>
 - Grok Build: <https://docs.grok.com/build/overview.md>, <https://docs.grok.com/build/whats-new.md>, <https://docs.grok.com/build/cli/headless-scripting.md>, <https://docs.grok.com/build/cli/reference>, <https://docs.grok.com/build/modes-and-commands>, <https://docs.grok.com/build/features/permissions.md>, <https://docs.grok.com/build/features/sandbox.md>, <https://docs.grok.com/build/settings/reference.md>, <https://docs.grok.com/build/features/mcp-servers.md>, <https://docs.grok.com/build/enterprise.md>, <https://docs.grok.com/build/agents-window/models/grok-4-7.md>, <https://docs.grok.com/build/agents-window/models-and-pricing.md>

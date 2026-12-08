@@ -15,9 +15,9 @@ use serde_json::Value;
 
 use crate::common::{self, Collected};
 
-const DEFAULT: &[&str] = &["codex"];
-const INSTALL: &str = "install Codex CLI: `npm install -g @openai/codex` or `curl -fsSL https://chatgpt.com/codex/install.sh | sh`, then run `codex login`";
-const FORBIDDEN: &[&str] = &[
+pub(crate) const DEFAULT: &[&str] = &["codex"];
+pub(crate) const INSTALL: &str = "install Codex CLI: `npm install -g @openai/codex` or `curl -fsSL https://chatgpt.com/codex/install.sh | sh`, then run `codex login`";
+pub(crate) const FORBIDDEN: &[&str] = &[
     "--sandbox",
     "-s",
     "--dangerously-bypass-approvals-and-sandbox",
@@ -34,7 +34,7 @@ const FORBIDDEN_KEYS: &[&str] =
     &["approval_policy", "approvals_reviewer", "sandbox_mode", "sandbox_workspace_write", "default_permissions"];
 
 /// Rejects `-c key=value` overrides in a profile's `args` that would change the tier.
-fn check_config_overrides(profile: &Profile) -> Result<(), AdapterError> {
+pub(crate) fn check_config_overrides(profile: &Profile) -> Result<(), AdapterError> {
     let mut args = profile.args.iter();
     while let Some(arg) = args.next() {
         let value = match arg.as_str() {
@@ -55,7 +55,7 @@ fn check_config_overrides(profile: &Profile) -> Result<(), AdapterError> {
 
 pub struct CodexCli;
 
-fn effort_value(effort: &Effort) -> Result<Option<String>, AdapterError> {
+pub(crate) fn effort_value(effort: &Effort) -> Result<Option<String>, AdapterError> {
     Ok(match effort {
         Effort::Default => None,
         Effort::Low => Some("low".into()),
@@ -73,7 +73,7 @@ fn effort_value(effort: &Effort) -> Result<Option<String>, AdapterError> {
     })
 }
 
-fn toml_string(s: &str) -> String {
+pub(crate) fn toml_string(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
@@ -121,6 +121,8 @@ impl Adapter for CodexCli {
             reports_usage: true,
             reports_denials: true,
             accepts_mcp_servers: true,
+            live_input: false,
+            resume_after_stop: true,
             provides: Vec::new(),
             notes: vec![
                 "which effort levels a model accepts depends on the model (GPT-6 Luna stops at max); Codex's `ultra` hands the work to subagents and is reachable as native:ultra".into(),
@@ -326,7 +328,7 @@ pub(crate) fn parse_line(c: &mut Collected, sink: &dyn EventSink, line: &str) {
     }
 }
 
-fn parse_item(c: &mut Collected, sink: &dyn EventSink, item: &Value, completed: bool) {
+pub(crate) fn parse_item(c: &mut Collected, sink: &dyn EventSink, item: &Value, completed: bool) {
     let id = item.get("id").and_then(Value::as_str).unwrap_or("item");
     let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or("");
     let status = match text("status") {

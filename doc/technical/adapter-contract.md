@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.1 as implemented. Per-agent details follow each vendor's documentation as read on 2026-12-07 (the CLI checks date from 2026-11-20), checked against the installed Codex, Claude Code and Antigravity CLIs on one machine (help and model lists only). On 2026-12-07 the maintainer verified every adapter against the real, logged-in agents on their own Mac |
-| **Last updated** | 2026-12-07 (Grok Build adapter `grok-cli` and preset `grok-acp`; Cursor's move to Grok Build detected; Codex lower tiers pin `approval_policy="never"`; Claude Code Fable 5.2; ACP `speed` option and auth methods tried in order) |
+| **Last updated** | 2026-12-08 (messages to a running job: `live_input`, `resume_after_stop`, the mailbox and the `redirect` cancel reason; Claude Code with streamed input, pi in RPC mode, the new `codex-app` adapter for Codex's app server; 2026-12-07: Grok Build adapter `grok-cli` and preset `grok-acp`; Cursor's move to Grok Build detected; Codex lower tiers pin `approval_policy="never"`; Claude Code Fable 5.2; ACP `speed` option and auth methods tried in order) |
 | **Related** | [Agent landscape](../research/agent-landscape.md), [Technical design](technical-design.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md), [ADR-0005](../adr/0005-explicit-permission-and-effort-mapping.md), [ADR-0009](../adr/0009-synchronous-core-and-own-protocol-clients.md) |
 
 An adapter is the only code that knows how one kind of agent is driven. This document defines what
@@ -63,6 +63,8 @@ pub struct Capabilities {
     pub checked_at_runtime: bool,             // effort and model only known once a session is open (ACP)
     pub models: Vec<String>,                  // known ids; empty means "not known ahead of time"
     pub resume: bool,                         // can a later prompt continue this session?
+    pub resume_after_stop: bool,              // ...also a session that was stopped mid-turn?
+    pub live_input: bool,                     // takes the requester's messages while it runs (section 1.2)
     pub structured_output: StructuredOutput,  // Native | Instructed | None
     pub reports_usage: bool,
     pub reports_denials: bool,                // can skipped actions be detected?
@@ -83,6 +85,7 @@ pub struct RunRequest {
     pub env: BTreeMap<String, String>,        // already filtered by the runner
     pub mcp_servers: Vec<McpServerSpec>,      // servers Hufu attaches, if any
     pub scratch_dir: PathBuf,                 // the job's directory, for files the agent needs
+    pub mailbox: Option<Mailbox>,             // the requester's messages, for a live_input adapter
 }
 
 pub struct RunOutcome {
@@ -126,6 +129,40 @@ is called with one of three subcommands and reads one JSON document from stdin:
 The shapes are the serialized forms of the types above. Hufu still validates the task against the
 declared capabilities, stops the program's process tree on cancel, and applies rule 4 below. The
 fake agent `hufu __fake-agent external` is a complete example.
+
+### 1.2 Messages while the agent works
+
+A job takes messages while it runs (`hufu send`, [ADR-0015](../adr/0015-talking-to-a-running-job.md)).
+Each has a delivery: `steer` (when the agent's current tool calls finish), `interrupt` (stop now,
+like Esc) or `queue` (after the turn). The runner reads them from the job's inbox; how they reach
+the agent depends on two capabilities.
+
+**`live_input: true`.** The run request carries a `Mailbox`, and the adapter hands the messages to
+the agent itself, in the same process, for as long as the run lasts:
+
+- While the agent works: deliver `steer` messages so that the agent reads them when its tool calls
+  finish (`Mailbox::take_urgent`), and for an `interrupt` stop the turn the agent's own way, wait
+  for the turn to end, then send the messages as the next turn. Call `mailbox::delivered` for each
+  message the agent has, with `via` `steer`, `interrupt` or `turn`.
+- When a turn ends: call `Mailbox::take_or_close`. It returns the messages waiting, which start the
+  next turn (emit `turn` with `n: 0`; the runner numbers it), or closes the mailbox in the same step
+  when there are none; then end the run. A message that arrives later is the runner's.
+- A message taken and not handed over (the agent exited, a write failed) goes back with
+  `Mailbox::give_back`. Whatever is still in the mailbox when `run` returns goes to the runner,
+  which continues the session with it in a new process.
+- If the agent does not end an interrupted turn within the grace period, stop the process and
+  return: the runner continues.
+- A failed turn ends the run; the messages stay in the mailbox and are reported if the job ends.
+
+**`live_input: false`.** The runner stops the agent itself, by cancelling the run with the reason
+`redirect`: for a `steer` message once no tool call is open after one has finished, for an
+`interrupt` at once. With `resume_after_stop: true` it then resumes the session with the messages;
+without it, a `steer` message waits for the turn to end and an `interrupt` starts the agent again
+with the task and every message. `redirect` is the weakest cancel reason: a user cancel or a
+timeout replaces it, never the other way round. To an adapter it is a cancel like any other.
+
+A profile can set `live_input: false` to run an adapter that supports live input one prompt at a
+time; `Profile::wants_live_input` says which applies.
 
 ## 2. Rules every adapter follows
 
@@ -277,6 +314,9 @@ codex exec --cd <cwd> --sandbox <tier> [-m <model>] [-c model_reasoning_effort="
 - Requires a Git repository unless `--skip-git-repo-check` is given; the adapter passes that flag
   only when the workspace is not a repository and says so in a note.
 - Resume: `codex exec resume <SESSION_ID>`. Structured output: `--output-schema`.
+- Messages while it works: `codex exec` takes no input once started, so the runner stops it after a
+  tool call and continues with `codex exec resume` (`live_input: false`, `resume_after_stop: true`).
+  The `codex-app` adapter below takes them into the running turn.
 - An attached MCP server is passed as `-c mcp_servers.<name>.command=...` overrides.
 - **Approvals are pinned.** Since Codex 0.174, `codex exec` honours the approval policy and the
   approval reviewer of the user's `config.toml`, and an `auto_review` reviewer can approve a step
@@ -297,6 +337,38 @@ codex exec --cd <cwd> --sandbox <tier> [-m <model>] [-c model_reasoning_effort="
 - `--approve-for-me` and `--not-so-yolo` change approvals and are refused in a profile's `args`.
 - Account: `home` becomes `CODEX_HOME`. Auth: saved login, or `CODEX_API_KEY` if the profile passes
   it through.
+
+### 5.1a Codex through its app server (`codex-app`)
+
+Evidence: ◐ vendor documentation of the app server (JSON-RPC over stdio, as Codex's IDE extension
+uses it); run against a fake of the protocol in CI.
+
+```text
+codex [-c mcp_servers.<name>.command=...] -c sandbox_mode="<sandbox>" -c approval_policy="never" app-server
+```
+
+The tier is given twice: as the server's defaults on the command line, and per thread below, so a
+thread is never looser than its job.
+
+- Messages are JSON-RPC 2.0 without the `jsonrpc` field, one per line. The adapter sends
+  `initialize` (client `hufu`) and `initialized`, then `thread/start` with `cwd`, `model`,
+  `approvalPolicy: "never"` and `sandbox` (`read-only`, `workspace-write`, `danger-full-access` for
+  the three tiers), or `thread/resume` with the same settings and `threadId` for a follow-up. The
+  thread id is the session.
+- Each turn is `turn/start` with the prompt as a text input, the effort as `effort` and the schema
+  as `outputSchema`. `item/started` and `item/completed` are read like `codex exec`'s items;
+  `thread/tokenUsage/updated` gives the thread's running totals; `turn/completed` ends the turn
+  (`completed`, `interrupted` or `failed` with an error).
+- A `steer` message is `turn/steer` with `expectedTurnId`; it counts as delivered once the server
+  accepts it, and one the server refuses because the turn just ended starts the next turn. An
+  `interrupt` is `turn/interrupt`, then `turn/start` with the message once the turn has ended.
+  When nothing waits at the end of a turn, stdin is closed and the server exits.
+- Approval requests (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`)
+  should not come with `approvalPolicy: never`; if one does, it is declined below `full-access`,
+  and the declined item is recorded as a denied action. Any other request from the server is
+  answered with "method not found".
+- Probe, models and the profile's `args` rules are those of `codex-cli`. The preset `codex-app`
+  uses this adapter with the `codex` program.
 
 ### 5.2 Antigravity (`agy`) CLI
 
@@ -447,6 +519,14 @@ pi --mode json [--tools read --no-mcp] [--provider <name>] [--model <id>] [--thi
 - `--thinking` with a level the model lacks is clamped by pi to one it has.
 - Models: `hufu models` runs `pi --list-models <provider>`.
 - Resume: `--session <id>`. Account: `home` becomes `PI_CODING_AGENT_DIR`.
+- Messages while it works: pi runs in RPC mode (`--mode rpc`) instead of `--mode json`, with the
+  same flags. The prompt is a `prompt` command on stdin, followed by `get_state` for the session
+  id; the events are those of JSON mode. A `steer` message is pi's `steer` command; an `interrupt`
+  is `abort`, answered once pi is idle, then a new `prompt`; queued messages become a new `prompt`
+  (with `streamingBehavior: followUp`, so that it waits if pi is still at work). pi is done when it
+  reports `agent_settled`, or, for a pi without that event, when `get_state` after `agent_end`
+  says it is neither streaming nor holding messages. Then stdin is closed and pi shuts down. The
+  error event of the aborted stream is not counted as a failure.
 - pi itself requires Node.js ≥ 22.19. Hufu does not.
 
 ### 5.6 Claude Code
@@ -468,8 +548,17 @@ claude -p --output-format stream-json --verbose \
 - Since 2.1.333 `stream-json` carries `keep_alive` lines while background work finishes; the
   adapter ignores them.
 
-- The prompt is written to stdin. Present so that Claude Code can be an executor, or the advisor of
-  a mission, under any caller.
+- The prompt goes to stdin as the first streamed user message (`--input-format stream-json`), and
+  stdin stays open. A `steer` message is written as another user message at once; Claude Code
+  reads it when its current tool calls finish, or answers it in a turn of its own if the turn ends
+  first. Each user message carries a `uuid`, and each `result` lists the ones it answered in
+  `user_message_uuids`, so the adapter knows when nothing is outstanding. An `interrupt` is an
+  `interrupt` control request; the stopped turn ends with an `error_during_execution` result,
+  which is not a failure, and the messages follow it. When a turn ends with nothing outstanding and
+  nothing waiting, stdin is closed and Claude Code exits. In streamed mode `usage` is per turn and
+  is added up, while `total_cost_usd` is a running total, so the latest is taken. With
+  `live_input: false` the prompt is written to stdin as before and stdin is closed.
+- Present so that Claude Code can be an executor, or the advisor of a mission, under any caller.
 - Login is checked with `claude auth status`. Account: `home` becomes `CLAUDE_CONFIG_DIR`. Auth:
   saved login, or `ANTHROPIC_API_KEY` if the profile passes it through.
 - Denials come from the result event; usage and cost are reported.
@@ -508,6 +597,10 @@ Flow:
 8. Map `stopReason`: `end_turn` is completed; `cancelled` is cancelled; `refusal`, `max_tokens` and
    `max_turn_requests` are failed with the reason recorded.
 9. On cancel: send `session/cancel`, give the agent the grace period, then stop the process tree.
+10. Messages while it works: ACP v1 has no input during a prompt, so the client sends
+    `session/cancel` (at once for an `interrupt`, once no tool call is open for a `steer` message)
+    and, when the prompt ends as `cancelled`, prompts the same session again with the messages, in
+    the same process. Queued messages are the next prompt after `end_turn`.
 
 `hufu models` runs steps 1 to 4 without a prompt and lists the values of the `model` option (or the
 older `models` field of the `session/new` answer) and of the `thought_level` option, then ends the

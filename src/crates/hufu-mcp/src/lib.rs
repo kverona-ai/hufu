@@ -34,7 +34,9 @@ pub struct Server<'a> {
 
 const INSTRUCTIONS: &str = "Hufu dispatches work to other coding agents as background jobs. Call hufu_agents to see the available profiles and pools, \
 hufu_submit to start a job (it returns at once), hufu_wait or hufu_status to follow it, and hufu_result to read the outcome. Read both `state` (did the run finish) \
-and `verdict` (did it pass its acceptance checks). Ask for the lowest permission tier that works. hufu_doctor, hufu_profile_set, hufu_pool_set and hufu_config_set \
+and `verdict` (did it pass its acceptance checks). To correct or add to a job you already started, call hufu_send with the job instead of starting \
+another one: the agent gets the message as soon as its current tool calls finish, the way Claude Code takes what you type while it works \
+(mode interrupt stops it first, like Esc). A finished job answers with `continued_as`, a new job that goes on in its session. Ask for the lowest permission tier that works. hufu_doctor, hufu_profile_set, hufu_pool_set and hufu_config_set \
 inspect and change Hufu's configuration; every change is validated before it is written. hufu_prune frees the disk space finished work left behind \
 (old worktrees and records; branches are kept): call it with dry_run first. hufu_mission_start runs a whole goal as a mission; with advisor `caller` \
 you write the plan and judge each task yourself: hufu_mission_wait returns when the mission needs you, hufu_mission_answer answers.";

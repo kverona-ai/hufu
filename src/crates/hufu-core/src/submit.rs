@@ -442,6 +442,7 @@ pub fn prepare(ctx: &Context, task: &TaskSpec, opts: &Options) -> Result<JobSpec
         retry,
         resume_session: opts.resume_session.clone(),
         parent: opts.parent.clone(),
+        continues: None,
         mission: opts.mission.clone(),
         computer_use: cu.plan,
         warnings,
@@ -592,22 +593,27 @@ pub fn resume(
     // A capability grant does not carry over to a follow-up.
     spec.grants = Vec::new();
     spec.computer_use = None;
-    if spec.isolation == Isolation::Worktree {
-        // Continue in the worktree the first job left behind, if it is still there.
-        if let Some(path) = result.as_ref().and_then(|r| r.changes.worktree.clone()).filter(|p| Path::new(p).is_dir()) {
-            spec.cwd = PathBuf::from(path);
-            spec.isolation = Isolation::None;
-        }
+    // Continue where the first job worked: its worktree, brought back from its branch if it was
+    // cleaned up meanwhile.
+    if let Some((cwd, isolation)) = crate::talk::follow_up_place(ctx.home, previous) {
+        spec.cwd = cwd;
+        spec.isolation = isolation;
     }
     edit(&mut spec);
-    let mut state = store::create_job(ctx.home, &spec)?;
-    if !hold {
-        if daemon_info(ctx.home).is_some() {
-            state.queue = Some("daemon".into());
-            store::save_state(ctx.home, &state)?;
-        } else {
-            launch(ctx.home, &spec.id)?;
-        }
+    if hold {
+        return store::create_job(ctx.home, &spec);
+    }
+    start_created(ctx.home, &spec)
+}
+
+/// Stores a job and starts it: through the daemon when one runs, else with a runner of its own.
+pub fn start_created(home: &Home, spec: &JobSpec) -> Result<JobState> {
+    let mut state = store::create_job(home, spec)?;
+    if daemon_info(home).is_some() {
+        state.queue = Some("daemon".into());
+        store::save_state(home, &state)?;
+    } else {
+        launch(home, &spec.id)?;
     }
     Ok(state)
 }
@@ -684,6 +690,7 @@ pub fn run_request(
         env: env_for(adapters, profile),
         mcp_servers,
         scratch_dir: home.job(&spec.id),
+        mailbox: None,
     })
 }
 

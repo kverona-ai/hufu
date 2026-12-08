@@ -246,6 +246,35 @@ pub fn save_uncommitted(worktree: &Path, message: &str) -> std::result::Result<b
     }
 }
 
+/// Checks a kept branch out again at `path`, after its worktree was cleaned up, so that a
+/// follow-up goes on with the work. `true` when the worktree is there afterwards.
+pub fn reattach_worktree(repo: &Path, path: &Path, branch: &str) -> bool {
+    if path.is_dir() {
+        return true;
+    }
+    let _ = git(repo, &["worktree", "prune"]);
+    if git_ok(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_none() {
+        return false;
+    }
+    let target = path.display().to_string();
+    git(repo, &["worktree", "add", &target, branch]).map(|c| c.ok()).unwrap_or(false) && path.is_dir()
+}
+
+/// Deletes a `hufu/<id>` branch whose commits are all reachable from another ref, so that
+/// nothing is lost: the job changed nothing, or its work was merged. A branch checked out
+/// anywhere is kept (git refuses). `true` when it was deleted.
+pub fn delete_branch_if_redundant(repo: &Path, branch: &str) -> bool {
+    let full = format!("refs/heads/{branch}");
+    if git_ok(repo, &["rev-parse", "--verify", "--quiet", &full]).is_none() {
+        return false;
+    }
+    let exclude = format!("--exclude={full}");
+    let Some(only_here) = git_ok(repo, &["rev-list", "--max-count=1", branch, "--not", &exclude, "--all"]) else {
+        return false;
+    };
+    only_here.trim().is_empty() && git(repo, &["branch", "-D", branch]).map(|c| c.ok()).unwrap_or(false)
+}
+
 /// Removes a job's worktree. Its branch is kept.
 pub fn remove_worktree(repo: &Path, path: &Path) -> bool {
     let target = path.display().to_string();

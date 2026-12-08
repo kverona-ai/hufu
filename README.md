@@ -169,8 +169,9 @@ flowchart LR
 | 🐯 **Pluggable commander** | Advisor and executor are roles set in configuration, not code. The same agent can plan one mission and execute in the next. The advisor can also be `caller`: the agent you talk to plans and reviews the mission itself while Hufu runs it. [Missions you advise yourself](#missions-you-advise-yourself) |
 | 📜 **One task spec** | The same YAML drives Codex, Antigravity, Grok Build, Cursor, Kimi Code, Claude Code, pi and any ACP agent |
 | 👥 **Many executors, many accounts** | Any number of profiles, including several accounts of the same agent. Pools fail over or rotate between them. [Who gets the work](#who-gets-the-work) |
+| 💬 **Talk to a running job** | Correct or add to a job while it works, the way you type into Claude Code while it works: the message joins the current turn, or interrupts it like Esc. No second job, nothing to explain again. [How](#talk-to-a-job-while-it-works) |
 | 💾 **Jobs outlive sessions** | State, logs and results live on disk. Lose the session, keep the work |
-| 🧹 **Cleans up after itself** | Worktrees nobody has used for 30 days are removed on their own, their branches kept. Clean up any time by hand or from your agent. [Keep the disk tidy](#keep-the-disk-tidy) |
+| 🧹 **Cleans up after itself** | Worktrees nobody has used for 30 days are removed on their own, branches with work on them kept, and work nobody can finish is ended. Every file Hufu writes has a set lifetime. Clean up any time by hand or from your agent. [Keep the disk tidy](#keep-the-disk-tidy) |
 | 🔒 **Explicit permissions** | Three tiers, `read-only`, `workspace-write`, `full-access`, translated per agent. A tier an agent cannot honour is refused, never widened, and a read-only job that changed files is failed |
 | 🎚️ **Model and effort per task** | Choose the model and the reasoning effort per task, per profile or as a default. One effort scale, `low` to `xhigh` and `max`, is mapped to each agent's own control; an unmappable level is an error, not a silent skip. Hufu asks each agent which models it offers. [How to set them](#choose-the-model-and-the-effort) |
 | ✅ **Tally check** | Exit code `0` is not success. Acceptance checks decide whether work is accepted |
@@ -241,18 +242,19 @@ More samples: [`doc/examples/`](doc/examples/). Every command and setting: [user
 | Agent | Adapter | How Hufu drives it | Tiers | Models listed by |
 |---|---|---|---|---|
 | Codex (OpenAI) | `codex-cli` | `codex exec --json` | all three | `codex debug models` |
-| Claude Code (Anthropic) | `claude-cli` | `claude -p --output-format stream-json` | all three | Claude Code's model page, copied by Hufu |
+| Codex, through its app server | `codex-app` | `codex app-server`, the protocol of Codex's IDE extension; messages join the running turn | all three | `codex debug models` |
+| Claude Code (Anthropic) | `claude-cli` | `claude -p` with streamed JSON input and output | all three | Claude Code's model page, copied by Hufu |
 | Antigravity (Google) | `agy-cli` | `agy -p --output-format stream-json` | all three | `agy models` |
 | Grok Build (xAI), which runs Cursor's agent since 30 November 2026 | `grok-cli` | `grok -p --output-format json`, in `dontAsk` mode with explicit allow rules and Grok's sandbox | all three (`read-only` and `full-access` on Windows) | `grok models` |
 | Cursor, while `cursor-agent` is still Cursor's own CLI | `cursor-cli` | `cursor-agent -p --output-format stream-json` | all three | `cursor-agent models` |
 | Kimi Code (Moonshot) | `kimi-cli` | print mode, resumable | `full-access` only | Kimi's `config.toml` |
-| pi, and through it OpenRouter, DeepSeek, Z.ai, Kimi, Qwen, MiniMax and more | `pi` | JSON mode | `read-only`, `full-access` | `pi --list-models` |
+| pi, and through it OpenRouter, DeepSeek, Z.ai, Kimi, Qwen, MiniMax and more | `pi` | RPC mode | `read-only`, `full-access` | `pi --list-models` |
 | Kimi Code, Antigravity, Grok Build, Cursor, Gemini CLI, OpenCode, Goose, Qwen Code and other ACP agents | `acp` | Agent Client Protocol v1; Hufu answers every permission request | `full-access` until the agent is marked verified, then all three | the session's model option |
 | Anything else | `external` | your own adapter program, a small JSON protocol | what it declares | n/a |
 
-Presets exist for each of them (`codex`, `claude`, `agy`, `grok`, `cursor`, `kimi`, `pi`, and
-`kimi-acp`, `agy-acp`, `grok-acp`, `cursor-acp` over ACP), so an installed agent works without
-configuration.
+Presets exist for each of them (`codex`, `codex-app`, `claude`, `agy`, `grok`, `cursor`, `kimi`,
+`pi`, and `kimi-acp`, `agy-acp`, `grok-acp`, `cursor-acp` over ACP), so an installed agent works
+without configuration.
 `hufu agents` shows what your own profiles can do, `hufu agents --probe` checks installation and
 login, and `hufu models <profile>` shows the models and effort levels the agent itself offers.
 
@@ -280,13 +282,14 @@ or give the task `full-access`.
 
 `hufu setup` registers Hufu's MCP server with Claude Code, Codex, Grok Build, Cursor, Kimi Code
 and Antigravity (`hufu setup --agent generic --print` shows the snippet for any other host). The
-connected agent then has 26 tools: dispatch and follow jobs, list each agent's models, run
-missions or advise them itself, free disk space, and read and change Hufu's configuration, including adding profiles and pools. "Add my second Codex account to Hufu
+connected agent then has 27 tools: dispatch and follow jobs, talk to a job while it works, list
+each agent's models, run missions or advise them itself, free disk space, and read and change Hufu's configuration, including adding profiles and pools. "Add my second Codex account to Hufu
 and make a pool of both" is a sentence you can type into any of them.
 
-The next two sections show the two things people ask for most from inside an agent:
-[choosing the model and the effort](#choose-the-model-and-the-effort) of an executor, and
-[deciding which executor gets a task](#who-gets-the-work).
+The next sections show what people ask for most from inside an agent:
+[choosing the model and the effort](#choose-the-model-and-the-effort) of an executor,
+[deciding which executor gets a task](#who-gets-the-work) and
+[talking to a job while it works](#talk-to-a-job-while-it-works).
 
 An agent can also do the whole installation; that is the
 [recommended way to install](#let-your-agent-install-it), and the steps it follows are in the
@@ -537,6 +540,54 @@ More in the user guide: [pools](doc/guide/user-guide.md#pools),
 [model and effort](doc/guide/user-guide.md#model-and-effort) and
 [missions](doc/guide/user-guide.md#7-missions).
 
+## Talk to a job while it works
+
+Gave a job the wrong detail, or thought of one more thing? Tell the job, the way you type into
+Claude Code while it works, instead of starting another one:
+
+> Tell j_7k2m9x4qpd to use the blue theme. Then stop it: it should read the docs first.
+
+```jsonc
+// hufu_send: by default the agent gets the message as soon as its current tool calls finish
+{ "job": "j_7k2m9x4qpd", "message": "Use the blue theme" }
+
+// interrupt: the agent stops now, like Esc, keeps its session and work, and gets the message
+{ "job": "j_7k2m9x4qpd", "message": "Stop, read the docs first", "mode": "interrupt" }
+```
+
+```console
+$ hufu send j_7k2m9x4qpd "use the blue theme"
+$ hufu send --interrupt j_7k2m9x4qpd "stop, read the docs first"
+$ hufu send --queue j_7k2m9x4qpd "after that, update the changelog"
+```
+
+| Mode | In Claude Code | What happens |
+|---|---|---|
+| `steer` (the default) | typing while it works | the agent gets the message when its current tool calls finish, within its turn; if the turn ends first, the message starts the next one |
+| `interrupt` | Esc, then typing | the agent stops now and gets the message; its session and the work in its files stay |
+| `queue` | | the message waits until the agent finishes its turn |
+
+The job stays one job: the same agent, session, workspace, model and tier, and one result and one
+tally check at the end (`turns` in the result says how many turns it took). How the message reaches
+the agent depends on the agent; Hufu takes care of it:
+
+| Agent | How the message gets there |
+|---|---|
+| Claude Code, pi, Codex with the `codex-app` profile, ACP agents | into the running agent: Claude Code's streamed input, pi's RPC mode, Codex's app server (`turn/steer`, `turn/interrupt`), the next prompt of the ACP session |
+| Codex with the `codex` profile, Antigravity, Grok Build, Cursor | Hufu pauses the agent after its current tool call and continues its session with the message |
+| Kimi Code in print mode | it cannot continue a stopped session, so an interrupt starts it again with the task and every message; its files stay |
+
+- A message to a job that has not started yet becomes part of its prompt. A message to a job that
+  has ended continues it in a new job, in the same session and workspace (`continued_as` in the
+  answer), even when its worktree was cleaned up in the meantime.
+- A job never waits for messages: once the agent is done and nothing waits, the job ends. No
+  message is lost on the way: one that arrives just as the job ends goes to a new job that
+  continues it, and one that could not be delivered is listed in the result's warnings.
+- The time limit covers all turns together. A job takes up to 50 messages of up to 64 KiB each.
+- To run an agent one prompt at a time instead, set `live_input: false` on its profile.
+
+Details: [Talking to a running job](doc/guide/user-guide.md#talking-to-a-running-job).
+
 ## Keep the disk tidy
 
 A job or mission with `isolation: worktree` works in a git worktree of its own, a full checkout of
@@ -561,12 +612,20 @@ $ hufu prune --worktrees-older-than 7d
 
 - Nothing that is still running is touched: no running or queued job, no mission that has not
   ended, and no worktree one of them works in.
-- The branch `hufu/<job>` always stays, so the work can still be merged. Changes left uncommitted
-  in a worktree are committed to its branch before the worktree goes.
+- Work that nobody can finish any more is ended, so that it does not stay forever: a queued job
+  whose runner is gone, or a paused mission or one whose driver stopped, untouched for 30 days,
+  ends as `abandoned` and is cleaned up with the rest later.
+- The branch `hufu/<job>` stays whenever it holds work, so the work can still be merged. Changes
+  left uncommitted in a worktree are committed to its branch before the worktree goes. A branch
+  with no commit of its own goes with its worktree.
+- Hufu's own logs are capped: the daemon's log is rotated at 5 MiB, and a job keeps at most
+  64 MiB of an agent's raw output (the job's events are always kept whole). Leftovers of
+  self-tests and updates go too.
 - The cleanup runs once an hour, in the daemon or, without one, after a job ends.
   `retention.worktree_max_age` sets the 30 days, and `off` keeps worktrees until you remove them.
 
-Details: [Freeing disk space](doc/guide/user-guide.md#freeing-disk-space).
+Details: [Freeing disk space](doc/guide/user-guide.md#freeing-disk-space). Every file Hufu writes,
+and when it goes: [storage](doc/technical/storage.md).
 
 ## Roadmap
 
@@ -583,6 +642,7 @@ Details: [Freeing disk space](doc/guide/user-guide.md#freeing-disk-space).
 | **1.1** | Grok Build adapter (Cursor's CLI became Grok Build), Fable 5.2, Codex approvals pinned, ACP speed option | ✅ Released |
 | **1.1.2** | Disk cleanup: old worktrees removed on their own, `hufu prune` for all of Hufu's disk use, `hufu_prune` for agents | ✅ Released |
 | **1.1.3** | The caller as advisor: Claude Desktop, or any agent that calls Hufu, plans and reviews a mission itself | ✅ Released |
+| **Since 1.1.3** | Talk to a running job (`hufu send`, `hufu_send`), with input into the running agent for Claude Code, pi, Codex's app server and ACP; a set lifetime for every job and every file Hufu writes | ✅ Implemented |
 
 Details: [doc/roadmap.md](doc/roadmap.md).
 
@@ -599,6 +659,7 @@ Details: [doc/roadmap.md](doc/roadmap.md).
 | [Architecture](doc/architecture/architecture.md) | Components, roles, job and mission lifecycles, security model |
 | [Technical design](doc/technical/technical-design.md) | Crates, configuration, task spec, job store, missions, testing |
 | [Adapter contract](doc/technical/adapter-contract.md) | Adapter interface; permission and effort mapping per agent |
+| [Storage](doc/technical/storage.md) | Every file Hufu writes, and when it is removed |
 | [Deployment](doc/deployment/deployment.md) | Install, configure, connect hosts, operate, release |
 | [Cloud environment](doc/deployment/cloud-environment.md) | What cloud development sessions need |
 | [Decision records](doc/adr/README.md) | Why the design is the way it is |

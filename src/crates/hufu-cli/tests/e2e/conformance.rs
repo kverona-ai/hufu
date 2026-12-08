@@ -6,11 +6,14 @@ use hufu_testing::conformance::{Subject, run_all};
 use crate::common::{Env, HUFU};
 
 fn check(flavor: &str, tune: fn(&mut Profile)) {
-    let env = Env::new(&format!("conf-{flavor}"));
+    check_adapter(hufu_testing::adapter_of(flavor), flavor, tune);
+}
+
+fn check_adapter(kind: &str, flavor: &str, tune: fn(&mut Profile)) {
+    let env = Env::new(&format!("conf-{kind}"));
     let scratch = env.root.join("scratch");
     std::fs::create_dir_all(&scratch).unwrap();
     let registry = hufu_adapters::Registry::builtin();
-    let kind = hufu_testing::adapter_of(flavor);
     let adapter = registry.get(kind).unwrap_or_else(|| panic!("no adapter `{kind}`"));
     let subject = Subject {
         adapter,
@@ -33,6 +36,12 @@ fn verified(p: &mut Profile) {
 #[test]
 fn codex_cli() {
     check("codex", plain);
+}
+
+#[test]
+fn codex_app() {
+    // The same fake Codex, spoken to through its app server.
+    check_adapter("codex-app", "codex", plain);
 }
 
 #[test]

@@ -690,6 +690,7 @@ pub mod testing {
             env: BTreeMap::new(),
             mcp_servers: Vec::new(),
             scratch_dir: std::env::temp_dir(),
+            mailbox: None,
         }
     }
 
