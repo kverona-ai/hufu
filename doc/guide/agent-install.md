@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Describes Hufu 1.1 as implemented. The install script downloads the latest stable release and builds from source only where no prebuilt binary can be downloaded |
+| **Status** | Describes Hufu 1.2 as implemented. The install script downloads the latest stable release and builds from source only where no prebuilt binary can be downloaded |
 | **Last updated** | 2026-12-07 (Grok Build) |
 | **Audience** | A coding agent (Claude Code, Codex, Grok Build, Cursor, Kimi Code, Antigravity or any other agent with a shell) whose user asked it to install or configure Hufu |
 | **Related** | [User guide](user-guide.md), [Deployment](../deployment/deployment.md), [sample configuration](../examples/config.yaml) |
