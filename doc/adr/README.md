@@ -20,6 +20,7 @@ later reversed is marked *Superseded* and links to its replacement.
 | [0012](0012-connected-agents-may-configure-hufu.md) | Setup is one command, and connected agents may configure Hufu | Accepted |
 | [0013](0013-self-update-with-system-tools.md) | Hufu updates itself with the system's download and archive tools, and checks the result itself | Accepted |
 | [0014](0014-the-caller-can-advise-a-mission.md) | The caller can advise a mission: `roles.advisor: caller` | Accepted |
+| [0015](0015-talking-to-a-running-job.md) | A running job takes messages, delivered the way each agent can take them | Accepted |
 
 **Status values:** *Proposed* (written, waiting for the project owner), *Accepted*, *Superseded*.
 Records 0001, 0002, 0004 and 0005 restate conclusions of the scoping discussion that started the
@@ -28,7 +29,9 @@ project. Records 0007, 0010 and 0012 follow decisions or requirements of the pro
 to be implemented, and the system was built on them. Records 0009 and 0011 were made during that
 implementation and change parts of earlier documents; each says which. Record 0013 was made when
 `hufu update` was added at the project owner's request. Record 0014 followed the project owner's
-request to make the agent they command from, Claude Desktop, the advisor.
+request to make the agent they command from, Claude Desktop, the advisor. Record 0015 followed the
+project owner's request that a job take corrections and additions while it runs, as Claude Code
+does, with Hufu adapting the delivery to each agent.
 
 ## Template
 

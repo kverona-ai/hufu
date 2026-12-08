@@ -11,4 +11,5 @@ mod daemon;
 mod jobs;
 mod mcp;
 mod missions;
+mod talk;
 mod update;

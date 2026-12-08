@@ -1612,6 +1612,18 @@ pub fn abort(home: &Home, id: &str) -> Result<Mission> {
     Ok(mission)
 }
 
+/// Ends a mission nobody drives any more (paused, or its driver is gone), as the cleanup does
+/// for one left that way longer than finished records are kept. Its work is kept.
+pub fn abandon(home: &Home, id: &str, detail: String) -> Result<Mission> {
+    let mut mission = abort(home, id)?;
+    if mission.state == MissionState::Aborted && mission.reason.as_deref() == Some("aborted") {
+        mission.reason = Some(hufu_contract::reason::ABANDONED.into());
+        mission.detail = Some(detail);
+        save(home, &mission)?;
+    }
+    Ok(mission)
+}
+
 // ---------------------------------------------------------------------------------------------
 // The caller as advisor
 // ---------------------------------------------------------------------------------------------

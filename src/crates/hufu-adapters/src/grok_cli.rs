@@ -107,6 +107,8 @@ impl Adapter for GrokCli {
             reports_usage: true,
             reports_denials: false,
             accepts_mcp_servers: false,
+            live_input: false,
+            resume_after_stop: true,
             provides: Vec::new(),
             notes,
         }

@@ -118,6 +118,8 @@ impl Adapter for KimiCli {
             reports_usage: false,
             reports_denials: false,
             accepts_mcp_servers: false,
+            live_input: false,
+            resume_after_stop: false,
             provides: Vec::new(),
             notes,
         }

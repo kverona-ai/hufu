@@ -195,3 +195,18 @@ fn an_agent_can_free_disk_space() {
     assert!(host.call_err("hufu_prune", json!({"older_than": "soon"})).contains("older_than"));
     assert!(host.call_err("hufu_prune", json!({"worktrees_older_than": "soon"})).contains("off"));
 }
+
+#[test]
+fn an_agents_raw_output_is_capped_per_job() {
+    let mut env = Env::new("raw-cap");
+    env.set("HUFU_RAW_LOG_LIMIT", "400");
+    let (code, r) = env.run(&["-a", "codex", "[[fake:work=30x5]] chatty"]);
+    assert_eq!(code, 0, "{r}");
+    let job = r["job"].as_str().unwrap();
+    let raw = std::fs::read_to_string(env.job_file(job, "raw/stdout.log")).unwrap();
+    assert!(raw.len() < 400 + 200, "{} bytes kept", raw.len());
+    assert!(raw.contains("is not kept here"), "{raw}");
+    // The events still have the whole job.
+    let events = std::fs::read_to_string(env.job_file(job, "events.ndjson")).unwrap();
+    assert!(events.contains("step 30"), "the events lost the end of the job");
+}

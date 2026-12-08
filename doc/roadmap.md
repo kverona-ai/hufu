@@ -29,7 +29,7 @@ flowchart LR
 | Check | Result |
 |---|---|
 | End-to-end tests that drive the built `hufu` binary against built-in fake agents, one per adapter | Pass on Linux, macOS and Windows in CI |
-| Adapter conformance suite, C1 to C12, for all nine adapters | Pass |
+| Adapter conformance suite, C1 to C12, for all ten adapters | Pass |
 | Unit tests for parsers, mappings, configuration, schema validation, routing | Pass |
 | `hufu doctor --self-test` on the built binary | Pass on the three platforms in CI |
 | Formatting, lints (also for the Windows and macOS targets), minimum Rust version | Clean |
@@ -196,6 +196,17 @@ install scripts and `hufu update` now serve it.
 | `roles.advisor: caller`: whoever starts a mission plans and reviews it; Hufu asks and waits instead of starting an advisor | FR-67, [ADR-0014](adr/0014-the-caller-can-advise-a-mission.md). For an agent Hufu cannot start, such as Claude Desktop |
 | A plan can be given with the start (`plan`, `--plan`, `plan:` in a mission file), for any advisor | Checked before the mission is created |
 | `hufu_mission_wait`, `hufu_mission_answer`; `hufu mission answer`, and exit code 9 from `hufu mission wait` | 26 MCP tools |
+
+## Since 1.1.3. Talking to a running job
+
+**State: implemented.**
+
+| Delivered | Notes |
+|---|---|
+| `hufu send` and `hufu_send`: a message to a job while it works, as `steer` (when the current tool calls finish), `interrupt` (like Esc) or `queue` (after the turn) | FR-68, [ADR-0015](adr/0015-talking-to-a-running-job.md). 27 MCP tools |
+| The message goes into the running agent for Claude Code (streamed input), pi (RPC mode), Codex's app server (the new `codex-app` profile) and ACP agents; the other agents are paused after a tool call and continue their session | `live_input: false` on a profile runs an agent one prompt at a time |
+| A job never waits for messages, never loses one, and its time limit spans all its turns; a message to an ended job continues it in a new job, with a worktree that was cleaned up brought back from its branch | |
+| A set lifetime for everything Hufu writes: work nobody can finish ends as `abandoned`, branches with no commit of their own go with their worktree, logs are capped, leftovers are swept | [Storage](technical/storage.md) |
 
 ## Later
 

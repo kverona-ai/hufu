@@ -210,6 +210,10 @@ pub struct JobSpec {
     pub resume_session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// The job this one continues: it waits for that job to end, then goes on in its session and
+    /// workspace. Made by `hufu send` for a message that arrived as that job was ending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mission: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

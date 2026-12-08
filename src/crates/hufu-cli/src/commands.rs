@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use hufu_adapters::Registry;
 use hufu_contract::time::parse_duration;
-use hufu_contract::{Effort, Tier};
+use hufu_contract::{Delivery, Effort, Tier};
 use hufu_core::config::{self, Grant, Home, Isolation, Loaded, RetryPolicy, ReviewPolicy, Route};
 use hufu_core::error::{HufuError, Result, exit};
 use hufu_core::mission::{self, MissionSpec, MissionState};
@@ -17,7 +17,7 @@ use hufu_core::prune::{self, PruneOptions};
 use hufu_core::spec::{Check, ComputerUseOverride, OutputSpec, PathRules, SchemaRef, TaskSpec};
 use hufu_core::store::{self, JobState, State};
 use hufu_core::submit::{self, Context, Options};
-use hufu_core::{capability, doctor, runner, setup, update};
+use hufu_core::{capability, doctor, runner, setup, talk, update};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -101,6 +101,7 @@ pub fn run(args: Cli) -> Result<i32> {
         Command::Result(a) => cmd_result(&app, &a.job, a.full),
         Command::Logs(a) => cmd_logs(&app, a),
         Command::Cancel(a) => cmd_cancel(&app, a),
+        Command::Send(a) => cmd_send(&app, a),
         Command::Resume(a) => cmd_resume(&app, a),
         Command::Agents(a) => cmd_agents(&app, a),
         Command::Models(a) => cmd_models(&app, a),
@@ -542,6 +543,40 @@ fn cmd_cancel(app: &App, a: CancelArgs) -> Result<i32> {
                 }
                 _ => println!("{} is stopping; `hufu wait {}` returns when it has", s.id, s.id),
             }
+        }
+    });
+    Ok(exit::OK)
+}
+
+fn cmd_send(app: &App, a: SendArgs) -> Result<i32> {
+    let id = store::resolve_job(&app.home, &a.job)?;
+    let message = read_prompt(&a.message, None)?
+        .ok_or_else(|| HufuError::usage("give the message as an argument, or `-` to read it from stdin"))?;
+    let spec = store::load_spec(&app.home, &id)?;
+    let loaded = config::load(&app.home, &spec.cwd)?;
+    let ctx = Context { home: &app.home, config: &loaded.config, adapters: &app.adapters };
+    let mode = if a.interrupt {
+        Delivery::Interrupt
+    } else if a.queue {
+        Delivery::Queue
+    } else {
+        Delivery::Steer
+    };
+    let sent = talk::send(&ctx, &id, &message, mode)?;
+    if a.wait {
+        runner::wait(&app.home, &sent.job, None)?;
+        return cmd_result(app, &sent.job, false);
+    }
+    let mut view = serde_json::to_value(&sent).map_err(|e| HufuError::internal(e.to_string()))?;
+    view["state"] = json!(sent.state.as_str());
+    app.out(&view, || match &sent.continued_as {
+        Some(new) => {
+            println!("{new}");
+            eprintln!("{}. Follow with: hufu wait {new}", sent.how);
+        }
+        None => {
+            println!("{}", sent.message);
+            eprintln!("sent to {id}: {}. Follow with: hufu wait {id}", sent.how);
         }
     });
     Ok(exit::OK)

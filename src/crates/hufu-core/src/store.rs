@@ -145,6 +145,14 @@ pub struct JobState {
     pub parent: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, String>,
+    /// The turn the agent is on. A job takes another turn for each batch of messages the
+    /// requester sends while it runs (`hufu send`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub turn: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl JobState {
@@ -222,6 +230,9 @@ pub struct JobResult {
     pub tally: Vec<CheckOutcome>,
     #[serde(default)]
     pub attempts: u32,
+    /// Turns the agent took: one, plus one for each batch of messages sent while it ran.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub turns: u32,
     /// Child jobs, for example computer-use steps handed to a dedicated agent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<String>,
@@ -316,6 +327,7 @@ pub fn create_job(home: &Home, spec: &JobSpec) -> Result<JobState> {
         mission: spec.mission.clone(),
         parent: spec.parent.clone(),
         labels: spec.labels.clone(),
+        turn: 0,
     };
     save_state(home, &state)?;
     Ok(state)
@@ -344,6 +356,7 @@ pub fn load_state(home: &Home, id: &str) -> Result<JobState> {
         state.agent_pid = None;
         save_state(home, &state)?;
         release_slots_of(home, id);
+        close_inbox(home, id);
     }
     Ok(state)
 }
@@ -428,6 +441,124 @@ pub fn load_result(home: &Home, id: &str) -> Result<Option<JobResult>> {
     read_json(&path).map(Some)
 }
 
+// ---------------------------------------------------------------------------------------------
+// Messages from the requester while a job runs (`hufu send`)
+// ---------------------------------------------------------------------------------------------
+
+/// The most messages one job takes. Each one can cost a turn, so this also bounds the turns.
+pub const MAX_NOTES: usize = 50;
+/// The longest message, in bytes.
+pub const MAX_NOTE_BYTES: usize = 64 * 1024;
+
+fn inbox(home: &Home, id: &str) -> PathBuf {
+    home.job(id).join("inbox")
+}
+
+fn taken(home: &Home, id: &str) -> PathBuf {
+    home.job(id).join("messages")
+}
+
+fn closed_marker(home: &Home, id: &str) -> PathBuf {
+    home.job(id).join("inbox.closed")
+}
+
+/// Notes in a directory, oldest first. File names start with the send time, so they sort.
+fn notes_in(dir: &Path) -> Vec<(PathBuf, hufu_contract::Note)> {
+    let mut names: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            name.ends_with(".json") && !name.starts_with('.')
+        })
+        .collect();
+    names.sort();
+    names.into_iter().filter_map(|p| read_json(&p).ok().map(|n| (p, n))).collect()
+}
+
+/// Puts a message in a job's inbox. Returns the file, which the sender may withdraw while the
+/// runner has not taken it.
+pub fn post_note(home: &Home, id: &str, note: &hufu_contract::Note) -> Result<PathBuf> {
+    let dir = inbox(home, id);
+    std::fs::create_dir_all(&dir).at(&dir)?;
+    let path = dir.join(format!("{:013}-{}.json", now_ms(), note.id));
+    write_json(&path, note)?;
+    Ok(path)
+}
+
+/// Takes a message back out of the inbox. `false` when the runner took it first: then it counts
+/// as sent. Exactly one of the two wins, because both move the same file.
+pub fn withdraw_note(path: &Path) -> bool {
+    retry(|| std::fs::remove_file(path)).is_ok()
+}
+
+/// Messages waiting in the inbox, left where they are.
+pub fn waiting_notes(home: &Home, id: &str) -> Vec<hufu_contract::Note> {
+    notes_in(&inbox(home, id)).into_iter().map(|(_, n)| n).collect()
+}
+
+/// Takes the waiting messages out of the inbox for delivery, oldest first. A message the sender
+/// withdrew at the same moment is not among them.
+pub fn claim_notes(home: &Home, id: &str) -> Vec<hufu_contract::Note> {
+    let waiting = notes_in(&inbox(home, id));
+    if waiting.is_empty() {
+        return Vec::new();
+    }
+    let dir = taken(home, id);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return Vec::new();
+    }
+    waiting
+        .into_iter()
+        .filter(|(path, _)| {
+            let to = dir.join(path.file_name().unwrap_or_default());
+            retry(|| std::fs::rename(path, &to)).is_ok()
+        })
+        .map(|(_, n)| n)
+        .collect()
+}
+
+/// Every message the runner has taken, oldest first.
+pub fn claimed_notes(home: &Home, id: &str) -> Vec<hufu_contract::Note> {
+    notes_in(&taken(home, id)).into_iter().map(|(_, n)| n).collect()
+}
+
+/// Messages a job has received or holds, taken or not.
+pub fn note_count(home: &Home, id: &str) -> usize {
+    let count = |dir: PathBuf| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.ends_with(".json") && !name.starts_with('.')
+            })
+            .count()
+    };
+    count(inbox(home, id)) + count(taken(home, id))
+}
+
+/// Marks the inbox closed: the job is ending and takes no more messages. A sender that finds
+/// the mark after posting withdraws its message and continues the session in a new job instead.
+pub fn close_inbox(home: &Home, id: &str) {
+    let path = closed_marker(home, id);
+    if !path.exists() {
+        let _ = std::fs::write(&path, now_rfc3339());
+    }
+}
+
+pub fn inbox_closed(home: &Home, id: &str) -> bool {
+    closed_marker(home, id).exists()
+}
+
+/// Opens the inbox again, for a job that is put back in the queue.
+pub fn reopen_inbox(home: &Home, id: &str) {
+    let _ = std::fs::remove_file(closed_marker(home, id));
+}
+
 fn cancel_marker(home: &Home, id: &str) -> PathBuf {
     home.job(id).join("cancel.request")
 }
@@ -482,6 +613,44 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_message_is_either_taken_or_withdrawn_never_both() {
+        use hufu_contract::{Delivery, Note};
+        let home = Home::at(std::env::temp_dir().join(format!("hufu-inbox-{}", hufu_contract::time::new_id("t"))));
+        std::fs::create_dir_all(home.job("j_a")).unwrap();
+        let note =
+            |id: &str| Note { id: id.into(), text: format!("text {id}"), mode: Delivery::Steer, at: String::new() };
+        let first = post_note(&home, "j_a", &note("m1")).unwrap();
+        let second = post_note(&home, "j_a", &note("m2")).unwrap();
+        assert_eq!(waiting_notes(&home, "j_a").len(), 2);
+        assert_eq!(note_count(&home, "j_a"), 2);
+        // The sender takes the second back before the runner looks.
+        assert!(withdraw_note(&second));
+        let taken = claim_notes(&home, "j_a");
+        assert_eq!(taken.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["m1"]);
+        // Too late to take the first back: the runner has it.
+        assert!(!withdraw_note(&first));
+        assert!(claim_notes(&home, "j_a").is_empty(), "nothing is taken twice");
+        assert_eq!(claimed_notes(&home, "j_a").len(), 1);
+        assert_eq!(note_count(&home, "j_a"), 1);
+        // Closing and opening again, as a requeued job does.
+        assert!(!inbox_closed(&home, "j_a"));
+        close_inbox(&home, "j_a");
+        assert!(inbox_closed(&home, "j_a"));
+        reopen_inbox(&home, "j_a");
+        assert!(!inbox_closed(&home, "j_a"));
+        // Many senders and one runner at once: every message ends up in exactly one place.
+        let posted: Vec<PathBuf> = (0..40).map(|i| post_note(&home, "j_a", &note(&format!("n{i}"))).unwrap()).collect();
+        let runner = {
+            let home = home.clone();
+            std::thread::spawn(move || claim_notes(&home, "j_a").len())
+        };
+        let withdrawn = posted.iter().filter(|p| withdraw_note(p)).count();
+        let claimed = runner.join().unwrap() + claim_notes(&home, "j_a").len();
+        assert_eq!(withdrawn + claimed, 40, "withdrawn {withdrawn}, claimed {claimed}");
+        let _ = std::fs::remove_dir_all(&home.root);
     }
 
     #[test]

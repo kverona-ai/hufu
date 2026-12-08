@@ -102,6 +102,10 @@ fn the_handshake_and_the_tool_list_follow_the_protocol() {
     assert_eq!(init["serverInfo"]["name"], "hufu");
     assert!(init["capabilities"]["tools"].is_object());
     assert!(init["instructions"].as_str().unwrap().contains("hufu_submit"));
+    assert!(
+        init["instructions"].as_str().unwrap().contains("hufu_send"),
+        "the advisor is told to talk to running jobs"
+    );
     assert_eq!(host.request("ping", json!({}))["result"], json!({}));
 
     let tools = host.request("tools/list", json!({}))["result"]["tools"].as_array().unwrap().clone();
@@ -116,6 +120,7 @@ fn the_handshake_and_the_tool_list_follow_the_protocol() {
         "hufu_logs",
         "hufu_cancel",
         "hufu_resume",
+        "hufu_send",
         "hufu_mission_start",
         "hufu_mission_status",
         "hufu_mission_wait",
@@ -247,6 +252,30 @@ fn an_agent_can_dispatch_a_job_and_read_its_result() {
     assert_eq!(host.call("hufu_status", json!({}))["active"][0]["job"], hid);
     host.call("hufu_cancel", json!({"job": hid}));
     assert_eq!(host.call("hufu_wait", json!({"job": hid, "timeout_s": 30}))["jobs"][0]["state"], "cancelled");
+
+    // A correction goes to the job already working, which takes it as its next turn.
+    let busy = host.call("hufu_submit", json!({"agent": "codex", "prompt": "[[fake:hang]] start"}));
+    let bid = busy["job"].as_str().unwrap().to_string();
+    // Once the agent is at work; a message sent before it starts joins its prompt instead.
+    let out = env.job_file(&bid, "raw/stdout.log");
+    let since = std::time::Instant::now();
+    while std::fs::metadata(&out).map(|m| m.len() == 0).unwrap_or(true) {
+        assert!(since.elapsed() < std::time::Duration::from_secs(30), "the agent never started");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let sent = host.call("hufu_send", json!({"job": bid, "message": "no, the other file", "mode": "interrupt"}));
+    assert_eq!((sent["status"].as_str(), sent["job"].as_str()), (Some("sent"), Some(bid.as_str())), "{sent}");
+    assert!(sent["how"].as_str().is_some(), "{sent}");
+    assert_eq!(host.call("hufu_wait", json!({"job": bid, "timeout_s": 30}))["jobs"][0]["state"], "succeeded");
+    let answer = host.call("hufu_result", json!({"job": bid}));
+    assert!(answer["final_message"].as_str().unwrap().contains("the other file"), "{answer}");
+    assert_eq!(answer["turns"], 2, "{answer}");
+    // Once it has ended, a message continues it in a new job.
+    let later = host.call("hufu_send", json!({"job": bid, "message": "and one more"}));
+    assert_eq!(later["status"], "continued", "{later}");
+    let next = later["continued_as"].as_str().unwrap().to_string();
+    host.call("hufu_wait", json!({"job": next, "timeout_s": 30}));
+    assert!(host.call("hufu_result", json!({"job": next}))["final_message"].as_str().unwrap().contains("resumed"));
 
     // Refusals come back as tool errors the model can read, not as protocol errors.
     assert!(host.call_err("hufu_submit", json!({"agent": "kimi", "prompt": "x"})).contains("full-access"));

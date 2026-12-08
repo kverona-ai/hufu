@@ -31,7 +31,8 @@ doc/
 │   └── architecture.md           components, roles, job and mission lifecycles, security
 ├── technical/
 │   ├── technical-design.md       stack, crates, config, task spec, job store, runner, missions, MCP, tests
-│   └── adapter-contract.md       adapter interface, permission and effort mapping, per-agent notes
+│   ├── adapter-contract.md       adapter interface, permission and effort mapping, per-agent notes
+│   └── storage.md                every file Hufu writes, and when it is removed
 ├── deployment/
 │   ├── deployment.md             install, configure, connect hosts, operate, release
 │   └── cloud-environment.md      what cloud development sessions need
@@ -65,6 +66,7 @@ doc/
 ### Technical design
 - [Technical design](technical/technical-design.md)
 - [Adapter contract](technical/adapter-contract.md)
+- [Storage](technical/storage.md): every file Hufu writes, who writes it, and when it goes
 - [Examples](examples/): [configuration](examples/config.yaml), [task](examples/task.yaml),
   [mission](examples/mission.yaml)
 

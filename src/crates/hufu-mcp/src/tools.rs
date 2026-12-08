@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use hufu_contract::Tier;
 use hufu_contract::time::parse_duration;
+use hufu_contract::{Delivery, Tier};
 use hufu_core::config::{self, Grant, Loaded, Route};
 use hufu_core::error::{HufuError, Result};
 use hufu_core::mission::{self, MissionSpec};
@@ -12,7 +12,7 @@ use hufu_core::prune::{self, PruneOptions};
 use hufu_core::spec::{ComputerUseOverride, TaskSpec};
 use hufu_core::store::{self, JobState};
 use hufu_core::submit::{self, Context, Options};
-use hufu_core::{capability, doctor, ops, runner, setup};
+use hufu_core::{capability, doctor, ops, runner, setup, talk};
 use serde_json::{Value, json};
 
 use crate::Server;
@@ -160,9 +160,24 @@ const TOOLS: &[Tool] = &[
         schema: || obj(json!({"job": {"type": "string"}, "force": {"type": "boolean"}}), &["job"]),
     },
     Tool {
+        name: "hufu_send",
+        title: "Talk to a running job",
+        description: "Sends a message to a job, as you would type into Claude Code while it works: to correct or add to a task you already handed off, instead of starting another job. `steer` (default): the agent gets it as soon as its current tool calls finish, in the same turn and session; if the turn ends first, it is the next turn. `interrupt` (Esc): the agent stops now, keeps its session and work, and gets the message. `queue`: it waits until the agent finishes its current turn. A job that has not started takes the message into its prompt. A job that has ended, or is ending, answers with `continued_as`: a new job that goes on in its session and workspace with the message; wait on that one. The model, effort, permission and directory stay as they are. Returns `how`: when the message reaches the agent.",
+        schema: || {
+            obj(
+                json!({
+                    "job": {"type": "string"},
+                    "message": {"type": "string"},
+                    "mode": {"type": "string", "enum": ["steer", "interrupt", "queue"], "description": "Default steer."}
+                }),
+                &["job", "message"],
+            )
+        },
+    },
+    Tool {
         name: "hufu_resume",
         title: "Follow up on a job",
-        description: "Sends a follow-up prompt to the session of a finished job, as a new job. Only for agents that can resume a session.",
+        description: "Sends a follow-up prompt to the session of a finished job, as a new job. Only for agents that can resume a session. hufu_send does the same for a finished job, and for a running one delivers into the same job.",
         schema: || obj(json!({"job": {"type": "string"}, "prompt": {"type": "string"}}), &["job", "prompt"]),
     },
     Tool {
@@ -388,6 +403,9 @@ pub fn job_view(state: &JobState) -> Value {
             v[key] = json!(value);
         }
     }
+    if state.turn > 1 {
+        v["turn"] = json!(state.turn);
+    }
     v
 }
 
@@ -557,6 +575,25 @@ pub fn call(server: &Server, name: &str, args: &Value) -> Result<Value> {
             let id = store::resolve_job(home, need(args, "job")?)?;
             let state = if flag(args, "force") { runner::force_cancel(home, &id)? } else { runner::cancel(home, &id)? };
             Ok(job_view(&state))
+        }
+        "hufu_send" => {
+            let id = store::resolve_job(home, need(args, "job")?)?;
+            let spec = store::load_spec(home, &id)?;
+            let loaded = config::load(home, &spec.cwd)?;
+            let ctx = Context { home, config: &loaded.config, adapters };
+            let mode = match text(args, "mode") {
+                None => Delivery::Steer,
+                Some(m) => Delivery::parse(m)
+                    .ok_or_else(|| HufuError::usage(format!("mode `{m}`: use steer, interrupt or queue")))?,
+            };
+            let sent = talk::send(&ctx, &id, need(args, "message")?, mode)?;
+            let mut v = serde_json::to_value(&sent).map_err(|e| HufuError::internal(e.to_string()))?;
+            v["state"] = json!(sent.state.as_str());
+            v["next"] = json!(match &sent.continued_as {
+                Some(new) => format!("call hufu_wait with job {new}"),
+                None => format!("call hufu_wait with job {}; hufu_send again to add more", sent.job),
+            });
+            Ok(v)
         }
         "hufu_resume" => {
             let id = store::resolve_job(home, need(args, "job")?)?;

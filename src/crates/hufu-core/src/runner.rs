@@ -1,6 +1,7 @@
 //! The runner: one process per job. It waits for its turn, starts the agent through an adapter,
 //! watches time limits and cancellation, and writes down what happened.
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -8,10 +9,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use hufu_contract::mailbox::note_status;
 use hufu_contract::time::{now_rfc3339, parse_duration, parse_rfc3339};
 use hufu_contract::{
-    AdapterRegistry, CancelReason, CancelToken, Event, EventBody, EventSink, FORMAT_VERSION, Profile, RawStream,
-    RunOutcome, RunStatus, Tier, Usage, proc, reason,
+    Adapter, AdapterRegistry, CancelReason, CancelToken, Delivery, Event, EventBody, EventSink, FORMAT_VERSION,
+    Mailbox, Note, Profile, RawStream, RunOutcome, RunStatus, SessionRef, Tier, Usage, proc, reason,
 };
 
 use crate::config::{self, Config, Home, Isolation, Route};
@@ -19,7 +21,7 @@ use crate::error::{HufuError, Result};
 use crate::spec::JobSpec;
 use crate::store::{self, AgentInfo, Changes, HEARTBEAT_EVERY, JobResult, JobState, State, Timing, Verdict};
 use crate::tally::{self, CheckOutcome, Evidence};
-use crate::{schema, slots, submit, workspace};
+use crate::{schema, slots, submit, talk, workspace};
 
 /// The label that marks a job as a computer-use step carried out for another job.
 pub const OPERATOR_LABEL: &str = "hufu.operator_for";
@@ -36,10 +38,35 @@ struct Shared<'a> {
     token: Mutex<CancelToken>,
     user_cancelled: AtomicBool,
     attempt_started: Mutex<Option<Instant>>,
+    /// When the first turn started, once there is a second: the time limit spans every turn.
+    job_clock: Mutex<Option<Instant>>,
     last_activity: Mutex<Instant>,
     done: AtomicBool,
     timeout: Duration,
     inactivity: Duration,
+    talk: Mutex<Talk>,
+}
+
+/// The requester's messages during one job (`hufu send`). See `talk.rs` for the lifecycle.
+#[derive(Default)]
+struct Talk {
+    /// A turn is running now. Between turns the runner itself takes the messages.
+    running: bool,
+    /// The adapter of the current turn takes messages itself.
+    mailbox: Option<Mailbox>,
+    /// The runner may stop the turn at a tool-call boundary for a message: the agent's session
+    /// survives a stop.
+    stop_for_steer: bool,
+    /// The runner may stop the turn at once for an interrupt.
+    stop_for_interrupt: bool,
+    /// The current turn was stopped for an interrupt.
+    interrupted: bool,
+    /// Taken from the inbox, not yet with the agent.
+    held: Vec<Note>,
+    /// Messages the agent has.
+    delivered: BTreeSet<String>,
+    /// Tool calls of this turn that started and have not finished.
+    open_tools: BTreeSet<String>,
 }
 
 impl Shared<'_> {
@@ -77,6 +104,11 @@ impl Shared<'_> {
         !self.cancelled()
     }
 
+    /// The time limit, counted from the start of the first turn, has passed.
+    fn over_time(&self) -> bool {
+        lock(&self.job_clock).is_some_and(|t| t.elapsed() > self.timeout)
+    }
+
     fn has_running_children(&self) -> bool {
         store::children_of(self.home, self.id)
             .iter()
@@ -84,7 +116,7 @@ impl Shared<'_> {
     }
 }
 
-fn watchdog(shared: &Shared) {
+fn watchdog(shared: &Shared, sink: &JobSink) {
     let mut last_save = Instant::now();
     while !shared.done.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(150));
@@ -95,6 +127,10 @@ fn watchdog(shared: &Shared) {
                 let _ = store::request_cancel(shared.home, &child);
             }
         }
+        if shared.over_time() {
+            shared.token().cancel(CancelReason::Timeout);
+        }
+        watch_inbox(shared, sink);
         let started = *lock(&shared.attempt_started);
         if let Some(started) = started {
             if started.elapsed() > shared.timeout {
@@ -116,15 +152,78 @@ fn watchdog(shared: &Shared) {
     }
 }
 
+/// Hands the requester's messages to a running turn: into the adapter's mailbox when it takes
+/// them live, or, for an interrupt, by stopping the turn so that the next one carries it. Steer
+/// messages for the other adapters wait for a tool-call boundary (see `JobSink::emit`).
+fn watch_inbox(shared: &Shared, sink: &JobSink) {
+    let received = {
+        let mut talk = lock(&shared.talk);
+        if !talk.running {
+            return;
+        }
+        match talk.mailbox.clone() {
+            Some(mailbox) if !mailbox.is_closed() => {
+                // Taken and handed over under the lock, so the runner, which takes what is left
+                // under the same lock when the turn ends, never misses one.
+                let notes = store::claim_notes(shared.home, shared.id);
+                for note in &notes {
+                    if let Err(back) = mailbox.push(note.clone()) {
+                        talk.held.push(back);
+                    }
+                }
+                notes
+            }
+            Some(_) => Vec::new(),
+            None => {
+                if talk.stop_for_interrupt
+                    && !talk.interrupted
+                    && store::waiting_notes(shared.home, shared.id).iter().any(|n| n.mode == Delivery::Interrupt)
+                {
+                    talk.interrupted = true;
+                    shared.token().cancel(CancelReason::Redirect);
+                }
+                Vec::new()
+            }
+        }
+    };
+    for note in &received {
+        sink.emit(note_event(note, note_status::RECEIVED, None));
+    }
+}
+
+fn note_event(note: &Note, status: &str, via: Option<&str>) -> EventBody {
+    EventBody::RequesterMessage {
+        id: note.id.clone(),
+        mode: note.mode,
+        status: status.to_string(),
+        via: via.map(str::to_string),
+    }
+}
+
+/// The most of an agent's untouched output kept per stream and job. The normalized events are
+/// kept whole; this only bounds the raw copy of an agent that prints without end.
+const RAW_LOG_LIMIT: u64 = 64 * 1024 * 1024;
+
+fn raw_limit() -> u64 {
+    std::env::var("HUFU_RAW_LOG_LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(RAW_LOG_LIMIT)
+}
+
 struct JobSink<'a, 'b> {
     shared: &'a Shared<'b>,
     events: Mutex<(Option<File>, u64)>,
-    stdout: Mutex<Option<File>>,
-    stderr: Mutex<Option<File>>,
+    /// The file and the bytes written to it so far.
+    stdout: Mutex<(Option<File>, u64)>,
+    stderr: Mutex<(Option<File>, u64)>,
+    raw_limit: u64,
 }
 
 fn append(path: &Path) -> Option<File> {
     std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+}
+
+fn sized(path: &Path) -> (Option<File>, u64) {
+    let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    (append(path), len)
 }
 
 impl<'a, 'b> JobSink<'a, 'b> {
@@ -135,18 +234,64 @@ impl<'a, 'b> JobSink<'a, 'b> {
         JobSink {
             shared,
             events: Mutex::new((append(&dir.join("events.ndjson")), seq)),
-            stdout: Mutex::new(append(&dir.join("raw").join("stdout.log"))),
-            stderr: Mutex::new(append(&dir.join("raw").join("stderr.log"))),
+            stdout: Mutex::new(sized(&dir.join("raw").join("stdout.log"))),
+            stderr: Mutex::new(sized(&dir.join("raw").join("stderr.log"))),
+            raw_limit: raw_limit(),
+        }
+    }
+}
+
+impl JobSink<'_, '_> {
+    /// Follows tool calls, so that a steer message can be delivered at the next boundary, and the
+    /// messages the agent got.
+    fn after(&self, body: &Option<EventBody>) {
+        match body {
+            Some(EventBody::ToolCall { id, status, .. }) => {
+                let boundary = {
+                    let mut talk = lock(&self.shared.talk);
+                    if matches!(status.as_str(), "pending" | "in_progress") {
+                        talk.open_tools.insert(id.clone());
+                        false
+                    } else {
+                        talk.open_tools.remove(id);
+                        talk.running && talk.stop_for_steer && talk.mailbox.is_none() && talk.open_tools.is_empty()
+                    }
+                };
+                // The agent's tool calls have finished: the point where Claude Code hands over a
+                // message typed while it works. Stop here and continue the session with it.
+                if boundary
+                    && store::waiting_notes(self.shared.home, self.shared.id).iter().any(|n| n.mode != Delivery::Queue)
+                {
+                    self.shared.token().cancel(CancelReason::Redirect);
+                }
+            }
+            Some(EventBody::RequesterMessage { id, status, .. }) if status == note_status::DELIVERED => {
+                lock(&self.shared.talk).delivered.insert(id.clone());
+            }
+            _ => {}
         }
     }
 }
 
 impl EventSink for JobSink<'_, '_> {
-    fn emit(&self, body: EventBody) {
+    fn emit(&self, mut body: EventBody) {
         *lock(&self.shared.last_activity) = Instant::now();
+        // An adapter that takes messages live starts its own turns; the job numbers them.
+        if let EventBody::Turn { n, .. } = &mut body {
+            let mut state = lock(&self.shared.state);
+            if *n == 0 {
+                *n = state.turn + 1;
+            }
+            state.turn = state.turn.max(*n);
+            self.shared.dirty.store(true, Ordering::SeqCst);
+        }
         let summary = match &body {
             EventBody::JobState { .. } | EventBody::Usage { .. } => None,
             other => Some(other.summary()),
+        };
+        let kept = match &body {
+            EventBody::ToolCall { .. } | EventBody::RequesterMessage { .. } => Some(body.clone()),
+            _ => None,
         };
         {
             let mut guard = lock(&self.events);
@@ -162,6 +307,7 @@ impl EventSink for JobSink<'_, '_> {
             state.last_activity_at = Some(now_rfc3339());
             self.shared.dirty.store(true, Ordering::SeqCst);
         }
+        self.after(&kept);
     }
 
     fn raw(&self, stream: RawStream, line: &str) {
@@ -170,8 +316,21 @@ impl EventSink for JobSink<'_, '_> {
             RawStream::Stdout => lock(&self.stdout),
             RawStream::Stderr => lock(&self.stderr),
         };
-        if let Some(file) = guard.as_mut() {
-            let _ = writeln!(file, "{line}");
+        let (file, written) = &mut *guard;
+        let Some(f) = file.as_mut() else {
+            return;
+        };
+        let size = line.len() as u64 + 1;
+        if *written + size <= self.raw_limit {
+            let _ = writeln!(f, "{line}");
+            *written += size;
+        } else {
+            let _ = writeln!(
+                f,
+                "[hufu] the agent's output beyond {} bytes is not kept here; events.ndjson has the whole job",
+                self.raw_limit
+            );
+            *file = None;
         }
     }
 
@@ -196,6 +355,7 @@ struct End {
     tally: Vec<CheckOutcome>,
     verdict: Verdict,
     warnings: Vec<String>,
+    turns: u32,
 }
 
 impl End {
@@ -214,6 +374,7 @@ impl End {
             tally: Vec::new(),
             verdict: Verdict::Unchecked,
             warnings: spec.warnings.clone(),
+            turns: 0,
         }
     }
 
@@ -277,6 +438,26 @@ fn fails_over(why: &str) -> bool {
 fn drive(shared: &Shared, sink: &JobSink, spec: &JobSpec, config: &Config, adapters: &dyn AdapterRegistry) -> End {
     let home = shared.home;
     let mut end = End::new(spec);
+
+    // 0. A continuation waits for the job it continues to end, then goes on where it left off.
+    let resolved;
+    let spec = match &spec.continues {
+        None => spec,
+        Some(previous) => {
+            loop {
+                if shared.cancelled() {
+                    return end.cancelled();
+                }
+                match store::load_state(home, previous) {
+                    Ok(p) if !p.state.is_terminal() => std::thread::sleep(Duration::from_millis(300)),
+                    // Ended, or its record is gone: go on with what is known.
+                    _ => break,
+                }
+            }
+            resolved = continuation(home, adapters, spec, previous);
+            &resolved
+        }
+    };
 
     // 1. Dependencies.
     for dep in &spec.depends_on {
@@ -355,7 +536,8 @@ fn drive(shared: &Shared, sink: &JobSink, spec: &JobSpec, config: &Config, adapt
     // 4. Attempts.
     let backoff = parse_duration(&spec.retry.backoff).unwrap_or(Duration::from_secs(15));
     let mut tries_on_member = 0u32;
-    let mut outcome = loop {
+    let mut first_started = Instant::now();
+    let outcome = loop {
         let profile = members[member];
         end.attempts += 1;
         tries_on_member += 1;
@@ -392,16 +574,12 @@ fn drive(shared: &Shared, sink: &JobSink, spec: &JobSpec, config: &Config, adapt
                 ),
             )
         } else {
-            match submit::run_request(home, adapters, spec, profile, member == 0, &run_dir) {
-                Err(e) => RunOutcome::failed(reason::INTERNAL, e.message),
-                Ok(req) => {
-                    *lock(&shared.last_activity) = Instant::now();
-                    *lock(&shared.attempt_started) = Some(Instant::now());
-                    let out = adapter.run(profile, &req, sink, &token);
-                    *lock(&shared.attempt_started) = None;
-                    out
-                }
-            }
+            // A fresh start carries every message the requester has sent so far.
+            let task = with_messages(shared, sink, spec);
+            first_started = Instant::now();
+            end.turns = 1;
+            shared.update(|s| s.turn = 1);
+            run_once(shared, sink, adapters, adapter, &task, profile, member == 0, &run_dir, &token)
         };
         if let Some(u) = &outcome.usage {
             end.usage.add(u);
@@ -443,7 +621,12 @@ fn drive(shared: &Shared, sink: &JobSink, spec: &JobSpec, config: &Config, adapt
         }
         break outcome;
     };
-    let token = shared.token();
+
+    // 4b. Messages the requester sent while the agent worked: more turns in the same session,
+    //     until none is waiting. The time limit now spans every turn.
+    *lock(&shared.job_clock) = Some(first_started);
+    let (mut outcome, token) =
+        converse(shared, sink, spec, adapters, &mut end, &run_dir, members[member], member == 0, outcome);
 
     // 5. What changed.
     let mut files: Vec<String> = match (&worktree, &before) {
@@ -470,7 +653,7 @@ fn drive(shared: &Shared, sink: &JobSink, spec: &JobSpec, config: &Config, adapt
         }
     }
 
-    // 6. The verdict on the run itself.
+    // 6. The verdict on the run itself. A redirect only ever ends a turn, never the job.
     end.state = match (token.reason(), outcome.status) {
         (Some(CancelReason::User), _) => {
             end.reason = Some(reason::CANCELLED.into());
@@ -486,13 +669,13 @@ fn drive(shared: &Shared, sink: &JobSink, spec: &JobSpec, config: &Config, adapt
             end.detail = Some(format!("the agent produced no output for {}s", shared.inactivity.as_secs()));
             State::TimedOut
         }
-        (None, RunStatus::Succeeded) => State::Succeeded,
-        (None, RunStatus::Cancelled) => {
+        (None | Some(CancelReason::Redirect), RunStatus::Succeeded) => State::Succeeded,
+        (None | Some(CancelReason::Redirect), RunStatus::Cancelled) => {
             end.reason = Some(reason::CANCELLED.into());
             end.detail = outcome.detail.clone();
             State::Cancelled
         }
-        (None, RunStatus::Failed) => {
+        (None | Some(CancelReason::Redirect), RunStatus::Failed) => {
             end.reason = outcome.reason.clone().or_else(|| Some(reason::AGENT_ERROR.into()));
             end.detail = outcome.detail.clone();
             State::Failed
@@ -575,6 +758,273 @@ fn drive(shared: &Shared, sink: &JobSink, spec: &JobSpec, config: &Config, adapt
     end
 }
 
+/// What a continuation runs once the job it continues has ended: that job's session when it left
+/// one this profile can continue, else a fresh start with the task, every message since and this
+/// one; and in the place that job worked.
+fn continuation(home: &Home, adapters: &dyn AdapterRegistry, spec: &JobSpec, previous: &str) -> JobSpec {
+    let mut next = spec.clone();
+    let session = store::load_result(home, previous).ok().flatten().and_then(|r| r.session).filter(|s| s.resumable);
+    let can = adapters.get(&spec.profile.adapter).map(|a| a.capabilities(&spec.profile).resume).unwrap_or(false);
+    match session.filter(|_| can) {
+        Some(s) => next.resume_session = Some(s.id),
+        None => {
+            let (task, mut notes) = talk::history(home, previous);
+            notes.push(Note {
+                id: spec.id.clone(),
+                text: spec.prompt.clone(),
+                mode: Delivery::Queue,
+                at: String::new(),
+            });
+            next.prompt = talk::fresh_prompt(&task, &notes);
+            next.resume_session = None;
+        }
+    }
+    if let Some((cwd, isolation)) = talk::follow_up_place(home, previous) {
+        next.cwd = cwd;
+        next.isolation = isolation;
+    }
+    next
+}
+
+/// Takes the waiting messages out of the inbox.
+fn claim(shared: &Shared, sink: &JobSink) -> Vec<Note> {
+    let notes = store::claim_notes(shared.home, shared.id);
+    for note in &notes {
+        sink.emit(note_event(note, note_status::RECEIVED, None));
+    }
+    notes
+}
+
+/// Records that the agent got these messages, once each.
+fn deliver(shared: &Shared, sink: &JobSink, notes: &[Note], via: &str) {
+    let fresh: Vec<&Note> = {
+        let talk = lock(&shared.talk);
+        notes.iter().filter(|n| !talk.delivered.contains(&n.id)).collect()
+    };
+    for note in fresh {
+        sink.emit(note_event(note, note_status::DELIVERED, Some(via)));
+    }
+}
+
+/// The task for a fresh start of this job, with every message the requester has sent so far.
+fn with_messages(shared: &Shared, sink: &JobSink, spec: &JobSpec) -> JobSpec {
+    claim(shared, sink);
+    lock(&shared.talk).held.clear();
+    let notes = store::claimed_notes(shared.home, shared.id);
+    let mut task = spec.clone();
+    if !notes.is_empty() {
+        task.prompt = talk::fresh_prompt(&spec.prompt, &notes);
+        deliver(shared, sink, &notes, "prompt");
+    }
+    task
+}
+
+fn fresh_token(shared: &Shared) -> CancelToken {
+    let token = CancelToken::new();
+    *lock(&shared.token) = token.clone();
+    // The watchdog sets the flag before it cancels the token, so a cancel is never missed here.
+    if shared.cancelled() {
+        token.cancel(CancelReason::User);
+    }
+    token
+}
+
+/// Runs the agent once: one attempt of one turn.
+#[allow(clippy::too_many_arguments)]
+fn run_once(
+    shared: &Shared,
+    sink: &JobSink,
+    adapters: &dyn AdapterRegistry,
+    adapter: &dyn Adapter,
+    spec: &JobSpec,
+    profile: &Profile,
+    primary: bool,
+    run_dir: &Path,
+    token: &CancelToken,
+) -> RunOutcome {
+    let mut req = match submit::run_request(shared.home, adapters, spec, profile, primary, run_dir) {
+        Ok(req) => req,
+        Err(e) => return RunOutcome::failed(reason::INTERNAL, e.message),
+    };
+    let caps = adapter.capabilities(profile);
+    let mailbox = caps.live_input.then(Mailbox::new);
+    req.mailbox = mailbox.clone();
+    {
+        let mut talk = lock(&shared.talk);
+        talk.running = true;
+        talk.mailbox = mailbox.clone();
+        talk.stop_for_steer = !caps.live_input && caps.resume && caps.resume_after_stop;
+        talk.stop_for_interrupt = !caps.live_input;
+        talk.interrupted = false;
+        talk.open_tools.clear();
+    }
+    *lock(&shared.last_activity) = Instant::now();
+    *lock(&shared.attempt_started) = Some(Instant::now());
+    let out = adapter.run(profile, &req, sink, token);
+    *lock(&shared.attempt_started) = None;
+    let mut talk = lock(&shared.talk);
+    talk.running = false;
+    if let Some(mailbox) = mailbox {
+        // What the adapter never handed over waits for the next turn.
+        let left = mailbox.close();
+        talk.held.extend(left);
+    }
+    talk.mailbox = None;
+    out
+}
+
+/// What the turns of a job reported, so that the result covers all of them.
+#[derive(Default)]
+struct Seen {
+    denied: Vec<hufu_contract::DeniedAction>,
+    touched: Vec<String>,
+    message: Option<String>,
+    session: Option<SessionRef>,
+}
+
+impl Seen {
+    fn absorb(&mut self, o: &RunOutcome) {
+        self.denied.extend(o.denied_actions.iter().cloned());
+        for p in &o.touched_paths {
+            if !self.touched.contains(p) {
+                self.touched.push(p.clone());
+            }
+        }
+        if o.final_message.is_some() {
+            self.message = o.final_message.clone();
+        }
+        if o.session.is_some() {
+            self.session = o.session.clone();
+        }
+    }
+}
+
+/// The turns after the first. While messages from the requester wait, the agent takes another
+/// turn: in the same session when it has one, else from the start with the task and every
+/// message, always in the same workspace. The job never waits for a message: once a turn ends
+/// with none waiting, the inbox closes. Returns the last turn's outcome, carrying what every turn
+/// reported, and the last turn's token.
+#[allow(clippy::too_many_arguments)]
+fn converse(
+    shared: &Shared,
+    sink: &JobSink,
+    spec: &JobSpec,
+    adapters: &dyn AdapterRegistry,
+    end: &mut End,
+    run_dir: &Path,
+    profile: &Profile,
+    primary: bool,
+    first: RunOutcome,
+) -> (RunOutcome, CancelToken) {
+    let home = shared.home;
+    let mut outcome = first;
+    let mut token = shared.token();
+    let mut seen = Seen::default();
+    let Some(adapter) = adapters.get(&profile.adapter) else {
+        return (outcome, token);
+    };
+    let caps = adapter.capabilities(profile);
+    let mut turn = end.turns.max(1);
+    loop {
+        let redirected = token.reason() == Some(CancelReason::Redirect);
+        if shared.cancelled() || (token.is_cancelled() && !redirected) {
+            break;
+        }
+        if outcome.status == RunStatus::Failed && !redirected {
+            break;
+        }
+        if shared.over_time() {
+            token.cancel(CancelReason::Timeout);
+            break;
+        }
+        let mut notes = std::mem::take(&mut lock(&shared.talk).held);
+        notes.extend(claim(shared, sink));
+        if notes.is_empty() && !redirected {
+            // Done, and nothing waits. Close the inbox, then look once more: a message sent at
+            // this very moment is either taken here or handed back to its sender, who continues
+            // the session in a new job.
+            store::close_inbox(home, shared.id);
+            notes.extend(claim(shared, sink));
+            if notes.is_empty() {
+                break;
+            }
+        }
+        // Messages are capped per job, so this only guards against a bug.
+        if turn as usize > store::MAX_NOTES + 1 {
+            lock(&shared.talk).held.extend(notes);
+            end.warnings.push(format!("the job stopped after {turn} turns"));
+            break;
+        }
+        seen.absorb(&outcome);
+        turn = lock(&shared.state).turn.max(turn) + 1;
+        // An adapter that takes messages itself hands back an interrupt it could not deliver.
+        let interrupted = std::mem::take(&mut lock(&shared.talk).interrupted)
+            || (caps.live_input && notes.iter().any(|n| n.mode == Delivery::Interrupt));
+        let session = seen.session.clone().filter(|s| s.resumable && caps.resume);
+        let resumed = session.is_some();
+        let mut next = spec.clone();
+        let carried: Vec<Note> = match session {
+            Some(s) => {
+                next.resume_session = Some(s.id);
+                next.prompt = talk::turn_prompt(&notes, redirected, interrupted);
+                notes.clone()
+            }
+            None => {
+                let all = store::claimed_notes(home, shared.id);
+                next.prompt = talk::fresh_prompt(&spec.prompt, &all);
+                all
+            }
+        };
+        sink.emit(EventBody::Turn { n: turn, resumed, messages: notes.iter().map(|n| n.id.clone()).collect() });
+        deliver(
+            shared,
+            sink,
+            &carried,
+            if interrupted {
+                "interrupt"
+            } else if redirected {
+                "steer"
+            } else {
+                "turn"
+            },
+        );
+        token = fresh_token(shared);
+        outcome = run_once(shared, sink, adapters, adapter, &next, profile, primary, run_dir, &token);
+        if let Some(u) = &outcome.usage {
+            end.usage.add(u);
+        }
+        if resumed && outcome.status == RunStatus::Failed && !token.is_cancelled() {
+            // The session could not be continued: start again with the task and every message,
+            // in the same workspace, where the work so far still is.
+            let why = outcome.reason.clone().unwrap_or_default();
+            let note = format!(
+                "turn {turn} could not continue the agent's session ({why}); it started again with the task and every message"
+            );
+            sink.emit(EventBody::warning(note.clone()));
+            end.warnings.push(note);
+            seen.absorb(&outcome);
+            next.resume_session = spec.resume_session.clone();
+            next.prompt = talk::fresh_prompt(&spec.prompt, &store::claimed_notes(home, shared.id));
+            token = fresh_token(shared);
+            outcome = run_once(shared, sink, adapters, adapter, &next, profile, primary, run_dir, &token);
+            if let Some(u) = &outcome.usage {
+                end.usage.add(u);
+            }
+        }
+    }
+    seen.absorb(&outcome);
+    outcome.denied_actions = seen.denied;
+    outcome.touched_paths = seen.touched;
+    if outcome.final_message.is_none() {
+        outcome.final_message = seen.message;
+    }
+    if outcome.session.is_none() {
+        outcome.session = seen.session;
+    }
+    end.turns = lock(&shared.state).turn.max(turn);
+    (outcome, token)
+}
+
 /// Jobs that could write to this job's workspace while it ran.
 fn overlapping_writers(shared: &Shared, spec: &JobSpec) -> Vec<String> {
     let started = lock(&shared.state).started_at.as_deref().and_then(parse_rfc3339).unwrap_or(0);
@@ -593,8 +1043,20 @@ fn overlapping_writers(shared: &Shared, spec: &JobSpec) -> Vec<String> {
         .collect()
 }
 
-fn write_end(shared: &Shared, sink: &JobSink, spec: &JobSpec, end: End) -> JobState {
+fn write_end(shared: &Shared, sink: &JobSink, spec: &JobSpec, mut end: End) -> JobState {
     let home = shared.home;
+    // The inbox closes with the job. Whatever waits in it now arrived too late for this job; a
+    // sender that finds it closed continues the session in a new job instead.
+    store::close_inbox(home, &spec.id);
+    let mut late = std::mem::take(&mut lock(&shared.talk).held);
+    late.extend(store::waiting_notes(home, &spec.id));
+    for note in &late {
+        sink.emit(note_event(note, note_status::UNDELIVERED, None));
+        end.warnings.push(format!(
+            "message {} arrived as the job ended and was not delivered; send it again to continue the session in a new job",
+            note.id
+        ));
+    }
     // Computer use is scoped to the job: no step outlives it.
     for child in store::children_of(home, &spec.id) {
         if store::load_state(home, &child).map(|s| !s.state.is_terminal()).unwrap_or(false) {
@@ -652,6 +1114,7 @@ fn write_end(shared: &Shared, sink: &JobSink, spec: &JobSpec, end: End) -> JobSt
         },
         tally: end.tally,
         attempts: end.attempts,
+        turns: end.turns,
         children: store::children_of(home, &spec.id),
         mission: spec.mission.clone(),
     };
@@ -690,17 +1153,19 @@ pub fn run_job(home: &Home, adapters: &dyn AdapterRegistry, id: &str) -> Result<
         token: Mutex::new(CancelToken::new()),
         user_cancelled: AtomicBool::new(store::cancel_requested(home, id)),
         attempt_started: Mutex::new(None),
+        job_clock: Mutex::new(None),
         last_activity: Mutex::new(Instant::now()),
         done: AtomicBool::new(false),
         timeout: Duration::from_secs(spec.timeout_s),
         inactivity: Duration::from_secs(spec.inactivity_timeout_s),
+        talk: Mutex::new(Talk::default()),
     };
     let sink = JobSink::open(&shared);
     for warning in &spec.warnings {
         sink.emit(EventBody::warning(warning.clone()));
     }
     let end = std::thread::scope(|scope| {
-        scope.spawn(|| watchdog(&shared));
+        scope.spawn(|| watchdog(&shared, &sink));
         // A bug in the runner must still end the job with a reason instead of leaving it to be found lost.
         let driven =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drive(&shared, &sink, &spec, &config, adapters)));
@@ -754,6 +1219,7 @@ fn synthesize(spec: &JobSpec, state: &JobState) -> JobResult {
         },
         tally: Vec::new(),
         attempts: state.attempt,
+        turns: state.turn,
         children: Vec::new(),
         mission: state.mission.clone(),
     }
@@ -788,6 +1254,7 @@ pub fn cancel(home: &Home, id: &str) -> Result<JobState> {
         state.reason = Some(reason::CANCELLED.into());
         state.finished_at = Some(now_rfc3339());
         store::save_state(home, &state)?;
+        store::close_inbox(home, id);
     }
     Ok(state)
 }
@@ -811,6 +1278,7 @@ pub fn force_cancel(home: &Home, id: &str) -> Result<JobState> {
     state.finished_at = Some(now_rfc3339());
     state.agent_pid = None;
     store::save_state(home, &state)?;
+    store::close_inbox(home, id);
     if let Ok(entries) = std::fs::read_dir(home.slots()) {
         for entry in entries.flatten() {
             if entry.file_name().to_string_lossy().starts_with(id) {
@@ -878,6 +1346,8 @@ mod tests {
                 reports_usage: true,
                 reports_denials: true,
                 accepts_mcp_servers: true,
+                live_input: false,
+                resume_after_stop: false,
                 provides: Vec::new(),
                 notes: Vec::new(),
             }

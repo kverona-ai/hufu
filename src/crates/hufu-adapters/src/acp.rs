@@ -4,15 +4,15 @@
 //! advertises no file-system or terminal capabilities (so the agent uses its own tools), and
 //! answers every permission request from the tier policy in `doc/technical/adapter-contract.md`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use hufu_contract::proc::{self, Step, Streamed};
 use hufu_contract::{
-    Adapter, AdapterError, CancelToken, Capabilities, Effort, EffortFallback, EventBody, EventSink, LaunchPlan,
-    ModelInfo, ModelList, PermissionRequests, ProbeResult, Profile, RawStream, RunOutcome, RunRequest,
-    StructuredOutput, Tier, Usage, json::instruct_json, reason,
+    Adapter, AdapterError, CancelToken, Capabilities, Delivery, Effort, EffortFallback, EventBody, EventSink,
+    LaunchPlan, ModelInfo, ModelList, PermissionRequests, ProbeResult, Profile, RawStream, RunOutcome, RunRequest,
+    StructuredOutput, Tier, Usage, json::instruct_json, mailbox, reason,
 };
 use serde_json::{Value, json};
 
@@ -90,6 +90,8 @@ impl Adapter for Acp {
             reports_usage: true,
             reports_denials: true,
             accepts_mcp_servers: true,
+            live_input: profile.wants_live_input(),
+            resume_after_stop: false,
             provides: Vec::new(),
             notes,
         }
@@ -147,6 +149,10 @@ impl Adapter for Acp {
             replaying: false,
             session_id: None,
             cancel_sent_at: None,
+            open_tools: HashSet::new(),
+            boundary: false,
+            redirect_at: None,
+            interrupted: false,
         };
         let result = client.session();
         client.finish(result)
@@ -168,6 +174,7 @@ impl Adapter for Acp {
             env: env.clone(),
             mcp_servers: Vec::new(),
             scratch_dir: cwd.to_path_buf(),
+            mailbox: None,
         };
         let plan = self.plan(profile, &req)?;
         let shown = common::command_of(profile, &[]).join(" ");
@@ -191,6 +198,10 @@ impl Adapter for Acp {
             replaying: false,
             session_id: None,
             cancel_sent_at: None,
+            open_tools: HashSet::new(),
+            boundary: false,
+            redirect_at: None,
+            interrupted: false,
         };
         let opened = client.open_session();
         let stderr = client.close();
@@ -305,6 +316,14 @@ struct Client<'a> {
     replaying: bool,
     session_id: Option<String>,
     cancel_sent_at: Option<Instant>,
+    /// Tool calls of this turn that have not finished.
+    open_tools: HashSet<String>,
+    /// The agent's tool calls just finished: the point where a steer message is handed over.
+    boundary: bool,
+    /// When the turn was cancelled to hand over the requester's messages.
+    redirect_at: Option<Instant>,
+    /// That cancel was for an interrupt.
+    interrupted: bool,
 }
 
 impl Client<'_> {
@@ -334,7 +353,10 @@ impl Client<'_> {
                             );
                         }
                     }
-                    Some(at) if at.elapsed() >= proc::kill_grace() => return Err(Rpc::Cancelled),
+                    Some(at) if at.elapsed() >= proc::kill_grace() => {
+                        self.redirect_at = None;
+                        return Err(Rpc::Cancelled);
+                    }
                     Some(_) => {}
                 }
             }
@@ -350,6 +372,38 @@ impl Client<'_> {
                 Step::Line(RawStream::Stderr, _) | Step::Idle => {}
                 Step::Done => return Err(Rpc::Closed),
             }
+            if in_turn {
+                match self.redirect_at {
+                    None => self.redirect_if_asked(),
+                    // The agent did not end the turn: leave the messages to the runner, which
+                    // continues the session in a new process.
+                    Some(at) if at.elapsed() >= proc::kill_grace() => {
+                        self.redirect_at = None;
+                        return Err(Rpc::Cancelled);
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+
+    /// Ends the turn early when the requester's messages should reach the agent now: an interrupt
+    /// at once, a steer message once the agent's tool calls have finished. ACP v1 has no way to
+    /// add input to a running turn, so the turn is cancelled and the session prompted again.
+    fn redirect_if_asked(&mut self) {
+        let boundary = std::mem::take(&mut self.boundary);
+        let Some(mailbox) = &self.req.mailbox else {
+            return;
+        };
+        let now = match mailbox.most_urgent() {
+            Some(Delivery::Interrupt) => true,
+            Some(Delivery::Steer) => boundary && self.open_tools.is_empty(),
+            _ => false,
+        };
+        if now && let Some(sid) = self.session_id.clone() {
+            self.interrupted = mailbox.most_urgent() == Some(Delivery::Interrupt);
+            self.redirect_at = Some(Instant::now());
+            self.send(&json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}}));
         }
     }
 
@@ -519,6 +573,12 @@ impl Client<'_> {
                     "in_progress"
                 });
                 self.tools.insert(id.clone(), (kind.clone(), title.clone()));
+                if matches!(status, "pending" | "in_progress") {
+                    self.open_tools.insert(id.clone());
+                } else {
+                    self.open_tools.remove(&id);
+                    self.boundary = self.open_tools.is_empty();
+                }
                 self.c.tool(self.sink, &id, &kind, &title, status);
                 if status == "completed" && matches!(kind.as_str(), "edit" | "delete" | "move") {
                     for path in paths_of(u) {
@@ -690,17 +750,58 @@ impl Client<'_> {
             self.select_read_only_mode(&session_id, &opened);
         }
 
-        let prompt = match &self.req.output_schema {
-            Some(schema) => instruct_json(&self.req.prompt, schema),
-            None => self.req.prompt.clone(),
-        };
-        match self.call(
-            "session/prompt",
-            json!({"sessionId": session_id, "prompt": [{"type": "text", "text": prompt}]}),
-            None,
-        ) {
-            Ok(r) => End::Stop(r.get("stopReason").and_then(Value::as_str).unwrap_or("end_turn").to_string()),
-            Err(e) => self.rpc_failure("session/prompt", e),
+        let mut text = self.req.prompt.clone();
+        loop {
+            let prompt = match &self.req.output_schema {
+                Some(schema) => instruct_json(&text, schema),
+                None => text.clone(),
+            };
+            let end = match self.call(
+                "session/prompt",
+                json!({"sessionId": session_id, "prompt": [{"type": "text", "text": prompt}]}),
+                None,
+            ) {
+                Ok(r) => End::Stop(r.get("stopReason").and_then(Value::as_str).unwrap_or("end_turn").to_string()),
+                Err(e) => self.rpc_failure("session/prompt", e),
+            };
+            // Messages from the requester: the next prompt in the same session and process.
+            let redirected = self.redirect_at.take();
+            let interrupted = std::mem::take(&mut self.interrupted);
+            let Some(mailbox) = self.req.mailbox.clone() else {
+                return end;
+            };
+            if self.cancel.is_cancelled() {
+                return end;
+            }
+            let notes = match &end {
+                End::Stop(stop) if stop == "end_turn" => match mailbox.take_or_close() {
+                    Some(notes) => notes,
+                    None => return end,
+                },
+                // Cancelled by us and answered in time: the session goes on.
+                End::Stop(stop) if stop == "cancelled" && redirected.is_some() => mailbox.take(),
+                _ => return end,
+            };
+            self.flush_text();
+            let via = if interrupted {
+                "interrupt"
+            } else if redirected.is_some() {
+                "steer"
+            } else {
+                "turn"
+            };
+            self.sink.emit(EventBody::Turn {
+                n: 0,
+                resumed: true,
+                messages: notes.iter().map(|n| n.id.clone()).collect(),
+            });
+            for note in &notes {
+                mailbox::delivered(self.sink, note, via);
+            }
+            self.cancel_sent_at = None;
+            self.open_tools.clear();
+            self.boundary = false;
+            text = mailbox::turn_prompt(&notes, redirected.is_some(), interrupted);
         }
     }
 

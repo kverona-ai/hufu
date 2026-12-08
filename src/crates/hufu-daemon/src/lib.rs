@@ -83,6 +83,8 @@ pub fn requeue_lost(home: &Home, since_ms: u64) -> usize {
         job.heartbeat_at = None;
         job.queue = Some("daemon".into());
         if store::save_state(home, &job).is_ok() {
+            // The job takes messages again: its restart carries every one it got.
+            store::reopen_inbox(home, &job.id);
             count += 1;
         }
     }
@@ -148,6 +150,19 @@ pub fn run(home: &Home, version: &str) -> Result<()> {
     Ok(())
 }
 
+/// The daemon log is moved aside to `daemon.log.1` at start once it is this large, so that a
+/// daemon that runs for months does not fill the disk. One old log is kept.
+pub const LOG_LIMIT: u64 = 5 * 1024 * 1024;
+
+pub fn rotate_log(log: &std::path::Path, limit: u64) -> bool {
+    if std::fs::metadata(log).map(|m| m.len() <= limit).unwrap_or(true) {
+        return false;
+    }
+    let old = log.with_extension("log.1");
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(log, &old).is_ok()
+}
+
 /// Starts the daemon in the background. Returns once it has written its pid file.
 pub fn start(home: &Home) -> Result<DaemonInfo> {
     if let Some(info) = status(home) {
@@ -155,7 +170,9 @@ pub fn start(home: &Home) -> Result<DaemonInfo> {
     }
     home.ensure()?;
     let _ = std::fs::remove_file(stop_marker(home));
-    submit::spawn_detached(home, &["daemon", "run"], &home.run().join("daemon.log"))?;
+    let log = home.run().join("daemon.log");
+    rotate_log(&log, LOG_LIMIT);
+    submit::spawn_detached(home, &["daemon", "run"], &log)?;
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(10) {
         if let Some(info) = status(home) {
@@ -183,4 +200,25 @@ pub fn stop(home: &Home) -> Result<bool> {
     let _ = std::fs::remove_file(submit::daemon_file(home));
     let _ = std::fs::remove_file(stop_marker(home));
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_log_is_moved_aside_once() {
+        let dir = std::env::temp_dir().join(hufu_contract::time::new_id("hufu-daemon-log"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("daemon.log");
+        std::fs::write(&log, "x".repeat(10)).unwrap();
+        assert!(!rotate_log(&log, 100), "a small log stays");
+        std::fs::write(&log, "y".repeat(200)).unwrap();
+        assert!(rotate_log(&log, 100));
+        assert!(!log.exists() && dir.join("daemon.log.1").exists());
+        std::fs::write(&log, "z".repeat(200)).unwrap();
+        assert!(rotate_log(&log, 100));
+        assert_eq!(std::fs::read_to_string(dir.join("daemon.log.1")).unwrap(), "z".repeat(200), "one old log is kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

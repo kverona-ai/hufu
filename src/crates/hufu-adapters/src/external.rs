@@ -111,6 +111,8 @@ impl Adapter for External {
             reports_usage: false,
             reports_denials: false,
             accepts_mcp_servers: false,
+            live_input: false,
+            resume_after_stop: false,
             provides: Vec::new(),
             notes: vec![format!("the adapter program could not be asked for its capabilities: {e}")],
         })

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.1 as implemented |
-| **Last updated** | 2026-12-08 (1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
+| **Last updated** | 2026-12-08 (since 1.1.3: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
 | **Related** | [Architecture](../architecture/architecture.md), [Adapter contract](adapter-contract.md), [Requirements](../requirements/requirements.md), [User guide](../guide/user-guide.md) |
 
 This document turns the [architecture](../architecture/architecture.md) into concrete formats and
@@ -231,6 +231,9 @@ generated from the same definitions. What matters to callers that are agents or 
 │       ├── tally.json         # acceptance check outcomes, if any
 │       ├── children.ndjson    # child jobs, for computer-use hand-overs
 │       ├── cancel.request     # present once cancellation was asked for
+│       ├── inbox/             # messages sent with `hufu send`, until the runner takes them
+│       ├── messages/          # messages the runner took, in order
+│       ├── inbox.closed       # present once the job takes no more messages
 │       ├── runner.log         # the runner's own stderr
 │       └── raw/
 │           ├── stdout.log     # the agent's output, untouched
@@ -249,8 +252,10 @@ generated from the same definitions. What matters to callers that are agents or 
     ├── slots/                 # one file per live runner
     ├── rr-<pool>              # round-robin counters
     ├── prune.json             # when the automatic cleanup last ran, and what it removed
-    └── daemon.json, daemon.log, daemon.stop
+    └── daemon.json, daemon.log (daemon.log.1), daemon.stop
 ```
+
+What writes each file and when it goes: [storage](storage.md).
 
 - **Ids** are short and time-sortable, prefixed `j_` for jobs and `m_` for missions.
 - **Atomicity.** JSON files are written to a temporary sibling and renamed over the target.
@@ -282,6 +287,8 @@ Every adapter emits the same event types. Each line of `events.ndjson` is one ev
 | `permission.denied` | An action was skipped for lack of permission, whether Hufu denied it or the agent denied itself |
 | `plan` | The agent published or updated a plan |
 | `usage` | Token or cost figures reported by the agent |
+| `requester.message` | A message sent with `hufu send`: `received`, `delivered` (with `via`: `steer`, `interrupt` or `turn`) or `undelivered` |
+| `turn` | The job started another turn in the same session (`n`, `resumed`, the messages it carries) |
 | `warning`, `error` | Problems that did or did not stop the job |
 
 ### 7.2 Result envelope
@@ -362,6 +369,38 @@ relative to the workspace.
     process id may have been reused, and a wrong kill is worse than a leftover.
 11. **Bugs.** A panic in the runner is caught and ends the job as `failed` with `internal_error`,
     so that a bug in Hufu does not look like a crash of the machine.
+
+### 8.1 Messages and turns
+
+`hufu send` writes a message to `inbox/` (at most 50 per job, 64 KiB each). The watchdog moves
+waiting messages to `messages/` by renaming them, which is how the runner takes them; a sender
+withdraws a message by deleting it. Exactly one of the two succeeds.
+
+- **Delivery.** For an adapter with `live_input`, the watchdog pushes taken messages into the run
+  request's mailbox, and the adapter hands them to the agent ([adapter contract, section
+  1.2](adapter-contract.md#12-messages-while-the-agent-works)). For the others, the runner's event
+  sink tracks open tool calls; when a steer message waits and a tool call has just finished with
+  none open, or an interrupt waits, the run is cancelled with the reason `redirect`, and the next
+  turn resumes the session with the messages (`resume_after_stop`), or starts again with the task
+  and every message.
+- **Turns.** After the first turn the runner keeps going while messages wait: it takes them, emits
+  `turn`, marks them delivered and runs the adapter again in the same profile and workspace. A
+  resumed turn that fails is followed by one fresh start with the task and every message.
+- **Closing.** When a turn ends and nothing waits, the runner writes `inbox.closed` and looks once
+  more; the sender writes its message, then looks for the marker, and withdraws the message if the
+  inbox is closed. Either the runner takes the message, or the sender gets it back and continues
+  the job in a new one. A job never waits for a message.
+- **Ending.** The result counts `turns`. Messages still waiting when the job ends (it failed, was
+  cancelled or timed out) are reported as `undelivered` events and warnings, and the inbox closes.
+  A lost job's inbox is closed by whoever marks it lost; the daemon reopens it when it requeues
+  the job, and the new attempt's prompt carries every message.
+- **Time.** The job's `timeout` runs from the start of its first turn and covers all of them;
+  `inactivity_timeout` is per turn. `redirect` never replaces a user cancel or a timeout, and a
+  turn starts only after the previous agent's process tree has exited.
+- **Continuations.** A message to an ended job creates a job with `continues` set. Its runner waits
+  until the previous job is terminal, resumes its session (or starts with the task and every
+  message of the chain), and works in the same place, re-attaching a removed worktree from its
+  branch.
 
 ## 9. Missions: the managed advisor loop
 
@@ -517,7 +556,7 @@ the CLI, so it works with or without one.
 
 | Group | Tools |
 |---|---|
-| Dispatch | `hufu_agents`, `hufu_submit`, `hufu_status`, `hufu_wait`, `hufu_result`, `hufu_logs`, `hufu_cancel`, `hufu_resume` |
+| Dispatch | `hufu_agents`, `hufu_models`, `hufu_submit`, `hufu_status`, `hufu_wait`, `hufu_result`, `hufu_logs`, `hufu_cancel`, `hufu_send`, `hufu_resume` |
 | Missions | `hufu_mission_start`, `hufu_mission_status`, `hufu_mission_wait`, `hufu_mission_answer`, `hufu_mission_pause`, `hufu_mission_resume`, `hufu_mission_abort` |
 | Configuration | `hufu_config_get`, `hufu_config_set`, `hufu_profile_set`, `hufu_profile_remove`, `hufu_pool_set`, `hufu_pool_remove`, `hufu_init`, `hufu_setup` |
 | Health and disk | `hufu_doctor`, `hufu_prune` |
@@ -684,8 +723,18 @@ more.
   (being written). A worktree older than `retention.worktree_max_age` goes: uncommitted changes
   are committed to its branch (one that is not on a branch and has changes is kept and reported),
   then `git worktree remove --force` in its repository, found from the record or the worktree's
-  `.git` file, with a plain delete and `git worktree prune` as the fallback. Branches are never
-  deleted.
+  `.git` file, with a plain delete and `git worktree prune` as the fallback. Its branch is then
+  deleted only if no commit is on it alone (`git rev-list <branch> --not --exclude=<branch> --all`
+  is empty), so a branch with work on it always stays.
+- **Abandoned work.** A queued job with no runner (and not waiting for the daemon), and a mission
+  that is paused or whose driver is gone, idle for longer than `retention.max_age`, is ended as
+  `abandoned` (a mission's running jobs are cancelled first). Its record then ages from that
+  moment like any other.
+- **Leftovers.** Temporary directories of `hufu doctor --self-test` and `hufu update` older than a
+  day, and `run/rr-<pool>` files of pools no longer configured, are removed.
+- **Logs.** The daemon moves `run/daemon.log` to `daemon.log.1` when it starts and the log is over
+  5 MiB. A runner keeps at most 64 MiB of each raw stream of the agent (`HUFU_RAW_LOG_LIMIT`), then
+  writes one note; `events.ndjson` is never cut.
 - **Records.** Finished jobs older than `retention.max_age` or beyond `retention.max_jobs`, and
   finished missions older than `retention.max_age`, go, except a job of a mission that has not
   ended. A record whose worktree stays is kept (`kept_for_worktree`); `--worktrees` removes the

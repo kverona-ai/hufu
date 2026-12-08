@@ -567,6 +567,12 @@ pub fn presets() -> BTreeMap<String, Profile> {
         out.insert(name.to_string(), p);
     };
     add("codex", "codex-cli", "Codex CLI with its default model", &|_| {});
+    add(
+        "codex-app",
+        "codex-app",
+        "Codex through its app server, which takes messages while it works (`hufu send` joins the running turn)",
+        &|_| {},
+    );
     add("agy", "agy-cli", "Antigravity CLI with its default model", &|_| {});
     add("cursor", "cursor-cli", "Cursor agent, headless CLI (Cursor's own CLI, before Grok Build)", &|_| {});
     add("grok", "grok-cli", "Grok Build CLI (`grok`), which also runs Cursor's agent since 2026-11-30", &|_| {});
@@ -853,9 +859,10 @@ pub(crate) mod tests_support {
             unimplemented!()
         }
     }
-    const fn fakes(installed: bool) -> [Fake; 9] {
+    const fn fakes(installed: bool) -> [Fake; 10] {
         [
             Fake("codex-cli", Some("CODEX_HOME"), installed),
+            Fake("codex-app", Some("CODEX_HOME"), installed),
             Fake("agy-cli", None, installed),
             Fake("cursor-cli", Some("CURSOR_CONFIG_DIR"), installed),
             Fake("grok-cli", Some("GROK_HOME"), installed),
@@ -866,8 +873,8 @@ pub(crate) mod tests_support {
             Fake("external", None, installed),
         ]
     }
-    static FAKES: [Fake; 9] = fakes(false);
-    static INSTALLED: [Fake; 9] = fakes(true);
+    static FAKES: [Fake; 10] = fakes(false);
+    static INSTALLED: [Fake; 10] = fakes(true);
     impl AdapterRegistry for Kinds {
         fn get(&self, kind: &str) -> Option<&dyn Adapter> {
             FAKES.iter().find(|f| f.0 == kind).map(|f| f as &dyn Adapter)

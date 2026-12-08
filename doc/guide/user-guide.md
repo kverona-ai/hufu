@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.1 as implemented. The examples in it are checked by the test suite where they are files under `doc/examples/` |
-| **Last updated** | 2026-12-08 (1.1.3: the caller as advisor, `hufu mission answer`, `hufu_mission_wait`, `hufu_mission_answer`; 1.1.2: automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
+| **Last updated** | 2026-12-08 (since 1.1.3: talking to a running job with `hufu send` and `hufu_send`, the `codex-app` profile, `live_input`, a set lifetime for every job and file; 1.1.3: the caller as advisor, `hufu mission answer`, `hufu_mission_wait`, `hufu_mission_answer`; 1.1.2: automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
 | **Related** | [Agent install guide](agent-install.md), [Deployment](../deployment/deployment.md), [Technical design](../technical/technical-design.md), [Adapter contract](../technical/adapter-contract.md) |
 
 Everything you can do with Hufu, from the first command to missions and computer use.
@@ -161,6 +161,7 @@ j_7k2m9x4qpd
 | `hufu result <job>` | The final message, changed files, denied actions, check outcomes, usage. `--full` does not clip the message |
 | `hufu logs <job>` | Normalized events. `-f` follows, `--raw` prints the agent's own output, `--raw --stderr` its stderr |
 | `hufu cancel <job>...` | Stop the agent and everything it started. `--force` skips the grace period |
+| `hufu send <job> "<message>"` | Tell a job something while it works, the way you type into Claude Code while it works. `--interrupt` stops the agent first (Esc), `--queue` waits for its turn to end, `-w` waits for the result. See [Talking to a running job](#talking-to-a-running-job) |
 | `hufu resume <job> "<prompt>"` | A follow-up in the same agent session, as a new job. It keeps the workspace, the tier and the checks of the first job |
 | `hufu prune` | Free disk space: old worktrees and records of finished work, see [Freeing disk space](#freeing-disk-space). `--worktrees-older-than 7d`, `--older-than 30d`, `--keep 100`, `--worktrees`, `--dry-run` |
 
@@ -198,6 +199,68 @@ A job is in one of these **states**: `queued`, `starting`, `running`, then one o
 `accepted` or `rejected`. A failed job carries a **reason** such as `auth_required`,
 `agent_unavailable`, `rate_limited`, `agent_error`, `empty_output`, `invalid_output`,
 `tier_violated`, `dependency_failed` or `runner_died`.
+
+### Talking to a running job
+
+A job does not have to be right the first time. While it runs, `hufu send` (or `hufu_send` from an
+agent) gives the agent a message in the same job, the way you type into Claude Code while it
+works, instead of starting another job that would have to learn everything again:
+
+```console
+$ hufu send j_7k2m9x4qpd "use the blue theme"                    # steer, the default
+$ hufu send --interrupt j_7k2m9x4qpd "stop, read the docs first"  # like Esc, then typing
+$ hufu send --queue j_7k2m9x4qpd "after that, update the changelog"
+```
+
+| Mode | What happens |
+|---|---|
+| `steer` (default) | The agent gets the message as soon as its current tool calls finish, within its turn. When the turn ends first, the message starts the next turn |
+| `interrupt` | The agent stops now and gets the message. Its session and the work in its files stay |
+| `queue` | The message waits until the agent finishes its turn, then starts the next one |
+
+The answer says what became of the message: `status` is `sent`, or `continued` with the id of a new
+job in `continued_as`, and `how` says in one sentence how this agent will get it. Each message is
+recorded as `requester.message` events (`received`, `delivered` with `via`, or `undelivered`), each
+new turn as a `turn` event, and the result counts the turns in `turns`.
+
+How the message reaches the agent depends on what the agent can do:
+
+| Agent | Delivery |
+|---|---|
+| Claude Code (`claude-cli`) | Claude Code runs with streamed input (`--input-format stream-json`). A steer message is written to it at once and Claude reads it when its tool calls finish; an interrupt is Claude Code's own `interrupt` request, then the message. One process for the whole job |
+| pi (`pi`) | pi runs in RPC mode: `steer` for a steer message, `abort` and then a new prompt for an interrupt, a new prompt for a queued one. One process |
+| Codex through its app server (`codex-app`) | `turn/steer` adds the message to the running turn, `turn/interrupt` stops it, `turn/start` begins the next. One process, one thread |
+| ACP agents (`acp`) | ACP v1 cannot add input to a running prompt, so Hufu cancels the prompt (`session/cancel`), at once for an interrupt and after the current tool calls for a steer message, and prompts the session again with the message. One process |
+| Codex (`codex-cli`), Antigravity, Grok Build, Cursor | These run one prompt per process. Hufu stops the agent after its current tool call (at once for an interrupt) and continues its session with the message |
+| Kimi Code (`kimi-cli`) | Kimi's print mode cannot continue a session it was stopped in. A steer or queued message waits for the turn to end; an interrupt starts the agent again with the task and every message so far. The files it changed stay |
+
+To run an agent that can take input while it works one prompt at a time instead, set
+`live_input: false` on its profile (`hufu config set profiles.claude.live_input false`); messages
+then reach it the way they reach `codex-cli`.
+
+What a message never changes: the agent, the model, the effort, the tier, the workspace, the
+acceptance checks and the output schema. For any of those, start a new job.
+
+**The lifecycle of a job you talk to.**
+
+- A message to a job that is still queued becomes part of its prompt.
+- A job never waits for messages. When the agent finishes a turn and nothing waits, the job closes
+  its inbox and ends. A message that arrives at that very moment is either taken into one more
+  turn or handed back to the sender, whose `hufu send` then continues the job in a new one; it is
+  never accepted and dropped.
+- A message to a job that has ended starts a continuation: a new job in the same session and
+  workspace, which waits for the ended job to be fully finished first. If the worktree was
+  removed in the meantime, it is brought back from the job's branch. A continuation of a job
+  without a resumable session starts again with the task and every message so far.
+- The job's `timeout` covers all of its turns together; `inactivity_timeout` applies per turn. A
+  job takes up to 50 messages of up to 64 KiB each.
+- An interrupt never overrides a cancel or a timeout: `hufu cancel` and the time limits always win.
+  Before a new turn starts, the previous agent process and everything it started have exited.
+- When the job ends with a message that could not reach the agent any more (the job failed, was
+  cancelled or ran out of time), the message is reported as `undelivered` and in the result's
+  warnings; send it again to continue in a new job.
+- If the runner dies, the job is `lost` and its inbox closes. A job the daemon retries gets its
+  inbox back, with every message folded into its prompt.
 
 ### Freeing disk space
 
@@ -239,13 +302,26 @@ What is safe:
 - A job that has not ended, and a mission that has not ended (paused ones included), is never
   touched, nor is the worktree it works in. That includes a worktree a follow-up job went on in.
 - A worktree's age is the time since a job last finished in it, so a follow-up keeps it young.
-- The branch `hufu/<id>` always stays, so `git merge hufu/<id>` still works afterwards. Changes
-  left uncommitted in a worktree, for example edited by hand, are committed to its branch before
-  the worktree is removed.
+- The branch `hufu/<id>` stays whenever it holds work, so `git merge hufu/<id>` still works
+  afterwards. Changes left uncommitted in a worktree, for example edited by hand, are committed to
+  its branch before the worktree is removed. A branch with no commit of its own (every commit on it
+  is on another branch too) is deleted together with its worktree.
 - A job keeps its record while its worktree stays, so that every worktree can be traced to the
   job that made it. `--worktrees` removes both together.
 - Worktrees whose record is gone, and record directories left half-written by a crash, are
   removed too.
+
+Work that nobody can finish any more is ended, so that it is not kept forever: a queued job whose
+runner is gone, and a mission that is paused or whose driver has stopped, untouched for longer than
+`retention.max_age`, end as `abandoned`. Their records then stay one more `retention.max_age`
+before they go like any other.
+
+Hufu's own files are capped too: `run/daemon.log` is moved to `run/daemon.log.1` when the daemon
+starts and the log is over 5 MiB, and a job keeps at most 64 MiB of an agent's raw output in
+`raw/` (set `HUFU_RAW_LOG_LIMIT` in bytes to change it); `events.ndjson` keeps every event.
+Leftovers of `hufu doctor --self-test` and of `hufu update` older than a day, and round-robin state
+of pools that no longer exist, are removed by the same cleanup. The full list of what Hufu writes
+and when each file goes is in [storage](../technical/storage.md).
 
 `hufu config set retention.worktree_max_age off` keeps worktrees until you remove them;
 `retention.worktree_max_age 7d` removes them sooner.
@@ -686,7 +762,7 @@ The connected agent gets these tools:
 
 | Group | Tools |
 |---|---|
-| Dispatch | `hufu_agents`, `hufu_models`, `hufu_submit`, `hufu_status`, `hufu_wait`, `hufu_result`, `hufu_logs`, `hufu_cancel`, `hufu_resume` |
+| Dispatch | `hufu_agents`, `hufu_models`, `hufu_submit`, `hufu_status`, `hufu_wait`, `hufu_result`, `hufu_logs`, `hufu_cancel`, `hufu_send`, `hufu_resume` |
 | Missions | `hufu_mission_start`, `hufu_mission_status`, `hufu_mission_wait`, `hufu_mission_answer`, `hufu_mission_pause`, `hufu_mission_resume`, `hufu_mission_abort` |
 | Configuration | `hufu_config_get`, `hufu_config_set`, `hufu_profile_set`, `hufu_profile_remove`, `hufu_pool_set`, `hufu_pool_remove`, `hufu_init`, `hufu_setup` |
 | Health and disk | `hufu_doctor`, `hufu_prune` |
@@ -742,6 +818,21 @@ worktree, and at the same time have Antigravity update the API docs."
 ```
 
 The agent is the commander here: it chose who gets which task, from what `hufu_agents` told it.
+
+**A correction while it works.** "Tell the Codex job to leave the public API alone." Then, a
+minute later: "Stop it, it is on the wrong file; it should start with src/auth/session.ts."
+
+```jsonc
+// hufu_send: steer, the default, reaches the agent when its current tool calls finish
+{ "job": "j_...", "message": "Leave the public API alone." }
+// interrupt: the agent stops now, like Esc, and gets the message; its session and work stay
+{ "job": "j_...", "message": "Wrong file: start with src/auth/session.ts.", "mode": "interrupt" }
+```
+
+The answer has `status` (`sent`, or `continued` with `continued_as` when the job had ended), `how`
+the agent will get the message, and the job's state. The agent should send to the job it already
+started rather than submit a new one, so the executor keeps its context; see
+[Talking to a running job](#talking-to-a-running-job).
 
 **A named combination.** "Add a Hufu profile codex-deep: Codex with gpt-6.2-astra at xhigh effort,
 for hard design and debugging work."
@@ -895,6 +986,7 @@ A profile:
 | `args` | Extra arguments for the agent |
 | `provides` | `{computer_use: {via: native}}` or `{via: lcu}` |
 | `permission_requests`, `allow_execute`, `auth_method` | ACP only: `verified` once checked; commands allowed at `workspace-write`; the login method to call |
+| `live_input` | `false` runs an agent that can take input while it works (Claude Code, pi, `codex-app`, ACP) one prompt at a time instead; see [Talking to a running job](#talking-to-a-running-job) |
 | `description` | Shown in listings, and to an advisor choosing an executor |
 
 A full sample: [`doc/examples/config.yaml`](../examples/config.yaml).
@@ -957,13 +1049,15 @@ Everything is under `~/.hufu` (or `$HUFU_HOME`):
 ```text
 ~/.hufu/
 ├── config.yaml
-├── jobs/j_<id>/        spec.json, state.json, events.ndjson, result.json, raw/stdout.log, raw/stderr.log
+├── jobs/j_<id>/        spec.json, state.json, events.ndjson, result.json, raw/stdout.log, raw/stderr.log;
+│                       inbox/ and messages/ for what you sent with `hufu send`, inbox.closed once it ended
 ├── missions/m_<id>/    mission.json, plan.json, ledger.ndjson, report.md; caller-*.json while an answer of yours waits to be taken up
 ├── worktrees/          git worktrees of isolated jobs and missions
 └── run/                slots of running jobs, the daemon's pid file and log, prune.json (the last automatic cleanup)
 ```
 
 What finished work leaves here is cleaned up by itself; see [Freeing disk space](#freeing-disk-space).
+Every file, who writes it and when it goes: [storage](../technical/storage.md).
 
 Files are plain JSON and text, so that you can read them, and so that any session can pick up a
 job another one started. Prompts and agent output are stored here unencrypted; keep the directory

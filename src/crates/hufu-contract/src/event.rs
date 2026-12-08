@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::mailbox::Delivery;
 use crate::types::Usage;
 
 /// The payload of one event. Serialized with a `type` field.
@@ -61,6 +62,27 @@ pub enum EventBody {
     Usage {
         #[serde(flatten)]
         usage: Usage,
+    },
+    /// A message the requester sent while the job runs, and what became of it.
+    #[serde(rename = "requester.message")]
+    RequesterMessage {
+        id: String,
+        mode: Delivery,
+        /// `received`, `delivered` or `undelivered`.
+        status: String,
+        /// How it reached the agent: `steer`, `interrupt` or `turn`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<String>,
+    },
+    /// The job started another turn in the same session, to deliver messages.
+    #[serde(rename = "turn")]
+    Turn {
+        n: u32,
+        /// Whether the agent's session went on (`false`: a fresh start with every message).
+        resumed: bool,
+        /// The messages this turn carries.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        messages: Vec<String>,
     },
     #[serde(rename = "warning")]
     Warning { message: String },
@@ -123,6 +145,13 @@ impl EventBody {
                 format!("plan ({} entries)", entries.as_array().map(|a| a.len()).unwrap_or(0))
             }
             EventBody::Usage { usage } => format!("usage {} tokens", usage.tokens()),
+            EventBody::RequesterMessage { id, mode, status, via } => match via {
+                Some(via) => format!("message {id} ({}) {status} via {via}", mode.as_str()),
+                None => format!("message {id} ({}) {status}", mode.as_str()),
+            },
+            EventBody::Turn { n, resumed, .. } => {
+                format!("turn {n} ({})", if *resumed { "session continued" } else { "fresh start" })
+            }
             EventBody::Warning { message } => format!("warning {}", clip(message, 200)),
             EventBody::Error { message } => format!("error {}", clip(message, 200)),
         }

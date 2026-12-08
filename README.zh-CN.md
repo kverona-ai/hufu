@@ -159,8 +159,9 @@ flowchart LR
 | 🐯 **可插拔的指挥者** | advisor 和执行者是配置里的角色，不是写死的代码。同一个 Agent 这次做规划，下次可以去执行。advisor 也可以设成 `caller`：由你正在对话的 Agent 自己规划和复核，虎符负责执行。见[自己当 advisor 的 mission](#自己当-advisor-的-mission) |
 | 📜 **统一的任务规格** | 同一份 YAML 可以驱动 Codex、Antigravity、Grok Build、Cursor、Kimi Code、Claude Code、pi 和任何 ACP Agent |
 | 👥 **多个执行者，多个账号** | 可以配置任意多个 profile，包括同一个 Agent 的多个账号。账号池可以故障切换或轮流使用。见[任务派给谁](#任务派给谁) |
+| 💬 **和运行中的作业对话** | 作业跑起来以后还能补充或纠正，就像在 Claude Code 工作时直接打字：消息并入当前这一轮，或者像按 Esc 那样打断它。不用另开作业，也不用把前因后果再讲一遍。见[作业运行中插话](#作业运行中插话) |
 | 💾 **作业不随会话消失** | 状态、日志和结果都在磁盘上。会话丢了，工作还在 |
-| 🧹 **自己收拾磁盘** | 30 天没人用过的 worktree 会被自动删除，分支保留。也可以随时手动清理，或者让你的 Agent 来清理。见[保持磁盘整洁](#保持磁盘整洁) |
+| 🧹 **自己收拾磁盘** | 30 天没人用过的 worktree 会被自动删除，有工作成果的分支保留，没人能再完成的工作会被结束。虎符写下的每个文件都有明确的寿命。也可以随时手动清理，或者让你的 Agent 来清理。见[保持磁盘整洁](#保持磁盘整洁) |
 | 🔒 **显式的权限** | 三个档位：`read-only`、`workspace-write`、`full-access`，按 Agent 逐一翻译。Agent 做不到的档位直接拒绝，绝不悄悄放宽；只读作业如果改了文件，直接判失败 |
 | 🎚️ **按任务指定模型和思考强度** | 模型和思考强度可以按任务、按 profile 指定，也可以设全局默认。思考强度用一套从 `low` 到 `xhigh`、`max` 的刻度映射到各 Agent 自己的控制方式；映射不了就报错，而不是悄悄忽略。可用的模型由虎符直接问各 Agent。见[怎样设置](#指定模型和思考强度) |
 | ✅ **合符检查** | 退出码为 `0` 不等于成功。工作是否被接受由验收条件决定 |
@@ -231,16 +232,17 @@ capabilities:
 | Agent | 适配器 | 虎符的驱动方式 | 支持的档位 | 模型列表来自 |
 |---|---|---|---|---|
 | Codex（OpenAI） | `codex-cli` | `codex exec --json` | 全部三档 | `codex debug models` |
-| Claude Code（Anthropic） | `claude-cli` | `claude -p --output-format stream-json` | 全部三档 | 虎符抄录的 Claude Code 模型文档 |
+| Codex，经由它的 app server | `codex-app` | `codex app-server`，也就是 Codex IDE 插件用的协议；消息直接并入正在进行的一轮 | 全部三档 | `codex debug models` |
+| Claude Code（Anthropic） | `claude-cli` | `claude -p`，输入和输出都是流式 JSON | 全部三档 | 虎符抄录的 Claude Code 模型文档 |
 | Antigravity（Google） | `agy-cli` | `agy -p --output-format stream-json` | 全部三档 | `agy models` |
 | Grok Build（xAI），2026 年 11 月 30 日起也运行 Cursor 的 Agent | `grok-cli` | `grok -p --output-format json`，`dontAsk` 模式加显式放行规则和 Grok 自己的沙箱 | 全部三档（Windows 上为 `read-only`、`full-access`） | `grok models` |
 | Cursor，`cursor-agent` 仍是 Cursor 自己的 CLI 时 | `cursor-cli` | `cursor-agent -p --output-format stream-json` | 全部三档 | `cursor-agent models` |
 | Kimi Code（Moonshot） | `kimi-cli` | print 模式，可续接会话 | 仅 `full-access` | Kimi 的 `config.toml` |
-| pi，以及通过它接入的 OpenRouter、DeepSeek、Z.ai、Kimi、Qwen、MiniMax 等 | `pi` | JSON 模式 | `read-only`、`full-access` | `pi --list-models` |
+| pi，以及通过它接入的 OpenRouter、DeepSeek、Z.ai、Kimi、Qwen、MiniMax 等 | `pi` | RPC 模式 | `read-only`、`full-access` | `pi --list-models` |
 | Kimi Code、Antigravity、Grok Build、Cursor、Gemini CLI、OpenCode、Goose、Qwen Code 等 ACP Agent | `acp` | Agent Client Protocol v1，每一次权限请求都由虎符回答 | 标记为已核实之前只有 `full-access`，之后全部三档 | 会话里的模型选项 |
 | 其他任何程序 | `external` | 你自己写的适配器程序，走一个很小的 JSON 协议 | 由它自己声明 | 无 |
 
-每种都有现成的预设（`codex`、`claude`、`agy`、`grok`、`cursor`、`kimi`、`pi`，以及走 ACP 的
+每种都有现成的预设（`codex`、`codex-app`、`claude`、`agy`、`grok`、`cursor`、`kimi`、`pi`，以及走 ACP 的
 `kimi-acp`、`agy-acp`、`grok-acp`、`cursor-acp`），装好的 Agent 不用写配置就能用。`hufu agents` 列出你自己的 profile 能做
 什么，`hufu agents --probe` 还会检查是否已安装、已登录，`hufu models <profile>` 列出 Agent 自己提供的
 模型和思考强度档位。
@@ -263,13 +265,13 @@ Agent 不做这个操作把任务完成，所以作业照样以 Agent 的答复�
 ## 在任何 Agent 里使用
 
 `hufu setup` 会把虎符的 MCP 服务注册到 Claude Code、Codex、Grok Build、Cursor、Kimi Code 和 Antigravity
-（其他宿主可以用 `hufu setup --agent generic --print` 拿到配置片段）。接入后的 Agent 会多出 26 个
-工具：派发和跟踪作业、查询各 Agent 的模型、运行 mission 或者自己当它的 advisor、清理磁盘，以及读取和
+（其他宿主可以用 `hufu setup --agent generic --print` 拿到配置片段）。接入后的 Agent 会多出 27 个
+工具：派发和跟踪作业、在作业运行中插话、查询各 Agent 的模型、运行 mission 或者自己当它的 advisor、清理磁盘，以及读取和
 修改虎符的配置，包括添加 profile 和账号池。
 "把我的第二个 Codex 账号加进虎符，和现有的组成一个池"这样的话，可以直接对其中任何一个 Agent 说。
 
-接下来的两节讲在 Agent 里最常被问到的两件事：怎样[指定执行者的模型和思考强度](#指定模型和思考强度)，
-以及[任务到底派给哪个执行者](#任务派给谁)。
+接下来几节讲在 Agent 里最常被问到的事：怎样[指定执行者的模型和思考强度](#指定模型和思考强度)，
+[任务到底派给哪个执行者](#任务派给谁)，以及[作业运行中怎样插话](#作业运行中插话)。
 
 整个安装过程也可以交给 Agent 来做，这是[首选的安装方式](#让你的-agent-来安装)，它照着做的步骤写在
 [Agent 安装指南](doc/guide/agent-install.md)里。
@@ -503,6 +505,51 @@ $ hufu run -a codex -m gpt-6.2-sol -e high --dry-run "x"    # 只打印命令行
 [模型和思考强度](doc/guide/user-guide.md#model-and-effort)、
 [mission](doc/guide/user-guide.md#7-missions)。
 
+## 作业运行中插话
+
+任务交出去才发现说错了，或者又想起一件事？直接告诉这个作业，就像在 Claude Code 工作时直接打字一样，
+不用再开一个新作业：
+
+> 告诉 j_7k2m9x4qpd 用蓝色主题。然后让它停一下，先去读文档。
+
+```jsonc
+// hufu_send：默认在 Agent 当前的工具调用结束后，消息立刻送到它手上
+{ "job": "j_7k2m9x4qpd", "message": "Use the blue theme" }
+
+// interrupt：像按 Esc 一样让 Agent 马上停下，保留会话和已做的工作，再把消息交给它
+{ "job": "j_7k2m9x4qpd", "message": "Stop, read the docs first", "mode": "interrupt" }
+```
+
+```console
+$ hufu send j_7k2m9x4qpd "use the blue theme"
+$ hufu send --interrupt j_7k2m9x4qpd "stop, read the docs first"
+$ hufu send --queue j_7k2m9x4qpd "after that, update the changelog"
+```
+
+| 方式 | 在 Claude Code 里相当于 | 会发生什么 |
+|---|---|---|
+| `steer`（默认） | 它工作时直接打字 | 当前的工具调用一结束，Agent 就在这一轮里收到消息；如果这一轮先结束了，消息就开启下一轮 |
+| `interrupt` | 先按 Esc 再打字 | Agent 马上停下并收到消息；会话和文件里已做的工作都保留 |
+| `queue` | | 等 Agent 做完这一轮再交给它 |
+
+作业始终还是同一个作业：同一个 Agent、会话、工作区、模型和权限档位，最后只有一个结果、一次合符检查
+（结果里的 `turns` 是一共进行了几轮）。消息怎样送到 Agent 手上因 Agent 而异，由虎符负责适配：
+
+| Agent | 消息怎样送到 |
+|---|---|
+| Claude Code、pi、用 `codex-app` profile 的 Codex、ACP Agent | 直接送进正在运行的 Agent：Claude Code 的流式输入、pi 的 RPC 模式、Codex app server 的 `turn/steer` 和 `turn/interrupt`、ACP 会话的下一条 prompt |
+| 用 `codex` profile 的 Codex、Antigravity、Grok Build、Cursor | 虎符在当前工具调用结束后让 Agent 暂停，再带着消息续接它的会话 |
+| print 模式的 Kimi Code | 它没法续接被停下的会话，所以打断时会带着任务和全部消息重新开始；文件里的工作保留 |
+
+- 作业还没开始时发的消息，会并入它的 prompt。作业已经结束后发的消息，会在一个新作业里接着做，
+  沿用同一个会话和工作区（回复里的 `continued_as`），即使它的 worktree 在这期间被清理了也一样。
+- 作业从不空等消息：Agent 做完、又没有消息在等，作业就结束。消息也不会在半路丢掉：恰好在作业结束时
+  到达的消息，会交给一个接着做的新作业；实在送不到的，会列在结果的警告里。
+- 时间限制覆盖所有轮次的总和。一个作业最多接收 50 条消息，每条最多 64 KiB。
+- 想让某个 Agent 一次只跑一条 prompt，在它的 profile 上设置 `live_input: false`。
+
+详见用户指南：[Talking to a running job](doc/guide/user-guide.md#talking-to-a-running-job)。
+
 ## 保持磁盘整洁
 
 使用 `isolation: worktree` 的作业或 mission 会在自己的 git worktree 里工作，也就是
@@ -524,11 +571,17 @@ $ hufu prune --worktrees-older-than 7d
 ```
 
 - 还在进行的工作一概不碰：运行中或排队中的作业、没有结束的 mission，以及它们正在用的 worktree。
-- 分支 `hufu/<job>` 始终保留，工作成果照样可以合并。worktree 里没提交的改动，会在删除前先提交到它的分支。
+- 没人能再完成的工作会被结束，不会永远留着：runner 已经不在的排队作业、暂停的 mission、驱动进程已经
+  停掉的 mission，30 天没有动静，就以 `abandoned` 结束，之后和其他记录一起清理。
+- 分支 `hufu/<job>` 上有工作成果就一定保留，成果照样可以合并。worktree 里没提交的改动，会在删除前先
+  提交到它的分支。没有任何独有提交的分支，随 worktree 一起删除。
+- 虎符自己的日志有上限：守护进程的日志到 5 MiB 就轮转，每个作业最多保留 64 MiB 的 Agent 原始输出
+  （作业的事件记录始终完整保留）。自检和更新留下的临时文件也会被清掉。
 - 清理每小时运行一次：有守护进程时由守护进程执行，没有时在作业结束后执行。30 天由
   `retention.worktree_max_age` 设置，设为 `off` 则保留 worktree，直到你手动删除。
 
-详见用户指南：[Freeing disk space](doc/guide/user-guide.md#freeing-disk-space)。
+详见用户指南：[Freeing disk space](doc/guide/user-guide.md#freeing-disk-space)。虎符写下的每个文件、
+以及它什么时候被删除，见[落盘文件](doc/technical/storage.md)。
 
 ## 路线图
 
@@ -545,6 +598,7 @@ $ hufu prune --worktrees-older-than 7d
 | **1.1** | Grok Build 适配器（Cursor 的 CLI 已并入 Grok Build）、Fable 5.2、固定 Codex 的审批策略、ACP 速度选项 | ✅ 已发布 |
 | **1.1.2** | 磁盘清理：旧 worktree 自动删除，`hufu prune` 覆盖虎符的全部磁盘占用，Agent 可用 `hufu_prune` | ✅ 已发布 |
 | **1.1.3** | 调用方当 advisor：Claude Desktop 或任何调用虎符的 Agent 可以自己规划和复核 mission | ✅ 已发布 |
+| **1.1.3 之后** | 作业运行中插话（`hufu send`、`hufu_send`），Claude Code、pi、Codex app server 和 ACP 直接把消息送进运行中的 Agent；每个作业、虎符写下的每个文件都有明确的寿命 | ✅ 已实现 |
 
 详见 [doc/roadmap.md](doc/roadmap.md)。
 
@@ -563,6 +617,7 @@ $ hufu prune --worktrees-older-than 7d
 | [架构](doc/architecture/architecture.md) | 组件、角色、作业和 mission 的生命周期、安全模型 |
 | [技术设计](doc/technical/technical-design.md) | crate 划分、配置、任务规格、作业存储、mission、测试 |
 | [适配器契约](doc/technical/adapter-contract.md) | 适配器接口；各 Agent 的权限和思考强度映射 |
+| [落盘文件](doc/technical/storage.md) | 虎符写下的每个文件，以及它什么时候被删除 |
 | [部署](doc/deployment/deployment.md) | 安装、配置、接入宿主、运维、发布 |
 | [云端环境](doc/deployment/cloud-environment.md) | 云端开发会话需要什么 |
 | [决策记录](doc/adr/README.md) | 设计为什么是现在这样 |

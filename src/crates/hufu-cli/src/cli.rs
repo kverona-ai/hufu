@@ -36,6 +36,9 @@ pub enum Command {
     Logs(LogsArgs),
     /// Stop jobs. The agent's whole process tree is ended.
     Cancel(CancelArgs),
+    /// Send a message to a job while it works, as you would type into Claude Code; a finished
+    /// job is continued in a new job.
+    Send(SendArgs),
     /// Send a follow-up prompt to the session of a finished job.
     Resume(ResumeArgs),
     /// List profiles and pools with their capabilities and roles.
@@ -221,6 +224,23 @@ pub struct CancelArgs {
     /// Kill the processes at once instead of asking them to stop.
     #[arg(long)]
     pub force: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct SendArgs {
+    pub job: String,
+    /// The message. `-` reads it from stdin.
+    pub message: Vec<String>,
+    /// Stop the agent now and give it the message (Esc in Claude Code). Its session and work stay.
+    #[arg(long, conflicts_with = "queue")]
+    pub interrupt: bool,
+    /// Wait until the agent finishes its current turn. Default: deliver as soon as its current
+    /// tool calls finish.
+    #[arg(long)]
+    pub queue: bool,
+    /// Wait for the job that has the message and print its result.
+    #[arg(short, long)]
+    pub wait: bool,
 }
 
 #[derive(Args, Debug)]

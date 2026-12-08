@@ -6,9 +6,11 @@
 
 pub mod event;
 pub mod json;
+pub mod mailbox;
 pub mod proc;
 pub mod time;
 pub mod types;
 
 pub use event::{Event, EventBody};
+pub use mailbox::{Delivery, Mailbox, Note};
 pub use types::*;

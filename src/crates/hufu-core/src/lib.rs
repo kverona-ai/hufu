@@ -15,6 +15,7 @@ pub mod slots;
 pub mod spec;
 pub mod store;
 pub mod submit;
+pub mod talk;
 pub mod tally;
 pub mod update;
 pub mod workspace;
