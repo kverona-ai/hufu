@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Accepted |
+| **Status** | Accepted; extended by [ADR-0014](0014-the-caller-can-advise-a-mission.md) (the caller as advisor) |
 | **Date** | 2026-11-12 |
 
 ## Context

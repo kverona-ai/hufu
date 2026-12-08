@@ -632,35 +632,66 @@ fn cmd_prune(app: &App, a: PruneArgs) -> Result<i32> {
 // Missions
 // ---------------------------------------------------------------------------------------------
 
-fn mission_view(home: &Home, m: &mission::Mission) -> Value {
+/// What a mission whose advisor is `caller` waits for, with what it takes to answer.
+fn mission_needs(app: &App, m: &mission::Mission) -> Vec<Value> {
+    if mission::questions(&app.home, m).is_empty() {
+        return Vec::new();
+    }
+    // The roster is described from the configuration the mission runs under.
+    let loaded = config::load(&app.home, Path::new(&m.cwd)).or_else(|_| app.load());
+    match loaded {
+        Ok(loaded) => mission::needs(&Context { home: &app.home, config: &loaded.config, adapters: &app.adapters }, m),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn mission_view(app: &App, m: &mission::Mission) -> Value {
     let mut v = serde_json::to_value(m).unwrap_or(Value::Null);
     if m.state.is_terminal() {
-        v["report_path"] = json!(home.mission(&m.id).join("report.md"));
+        v["report_path"] = json!(app.home.mission(&m.id).join("report.md"));
+    }
+    let needs = mission_needs(app, m);
+    if !needs.is_empty() {
+        v["needs"] = json!(needs);
     }
     v
+}
+
+/// Shows a mission, and what it waits for when its advisor is `caller`.
+fn show_mission(app: &App, m: &mission::Mission) {
+    render::mission(m);
+    render::mission_needs(&m.id, &mission_needs(app, m));
 }
 
 fn wait_mission(app: &App, id: &str, limit: Option<Duration>) -> Result<mission::Mission> {
     let started = Instant::now();
     loop {
         let m = mission::load(&app.home, id)?;
-        if m.state.is_terminal()
-            || m.state == MissionState::Paused
-            || limit.map(|l| started.elapsed() >= l).unwrap_or(false)
-        {
+        if mission::settled(&app.home, &m) || limit.map(|l| started.elapsed() >= l).unwrap_or(false) {
             return Ok(m);
         }
         std::thread::sleep(Duration::from_millis(300));
     }
 }
 
-fn mission_exit(m: &mission::Mission) -> i32 {
+fn mission_exit(home: &Home, m: &mission::Mission) -> i32 {
     match m.state {
         MissionState::Succeeded => exit::OK,
         MissionState::Failed => exit::JOB_FAILED,
         MissionState::Aborted => exit::JOB_CANCELLED,
+        MissionState::Paused => exit::WAIT_TIMED_OUT,
+        _ if !mission::questions(home, m).is_empty() => exit::WAITS_FOR_CALLER,
         _ => exit::WAIT_TIMED_OUT,
     }
+}
+
+/// A plan in a file of its own, JSON or YAML.
+fn read_plan(path: &Path) -> Result<mission::Plan> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| HufuError::usage(format!("plan file {}: {e}", path.display())))?;
+    let value =
+        config::parse_yaml(&text).map_err(|e| HufuError::usage(format!("plan file {}: {e}", path.display())))?;
+    serde_json::from_value(value).map_err(|e| HufuError::usage(format!("plan file {}: {e}", path.display())))
 }
 
 fn cmd_mission(app: &App, c: MissionCommand) -> Result<i32> {
@@ -677,6 +708,9 @@ fn cmd_mission(app: &App, c: MissionCommand) -> Result<i32> {
             }
             if a.advisor.is_some() {
                 spec.advisor = a.advisor.clone();
+            }
+            if let Some(path) = &a.plan {
+                spec.plan = Some(read_plan(path)?);
             }
             if !a.executors.is_empty() {
                 spec.executors = a.executors.clone();
@@ -730,22 +764,32 @@ fn cmd_mission(app: &App, c: MissionCommand) -> Result<i32> {
                     );
                 }
                 let done = wait_mission(app, &created.id, None)?;
-                app.out(&mission_view(home, &done), || print!("{}", mission::report(home, &done)));
-                return Ok(mission_exit(&done));
+                app.out(&mission_view(app, &done), || {
+                    if done.state.is_terminal() {
+                        print!("{}", mission::report(home, &done))
+                    } else {
+                        show_mission(app, &done)
+                    }
+                });
+                return Ok(mission_exit(home, &done));
             }
-            app.out(&mission_view(home, &created), || {
+            app.out(&mission_view(app, &created), || {
                 println!("{}", created.id);
                 eprintln!("mission started: advisor `{}`, executors {}. Follow with: hufu mission status {id}   hufu mission wait {id}", created.advisor, created.executors.join(", "), id = created.id);
+                if !mission::questions(home, &created).is_empty() {
+                    eprintln!("it waits for your plan: `hufu mission status {id}` shows the brief; answer with: hufu mission answer {id} --plan <file>", id = created.id);
+                }
             });
             Ok(exit::OK)
         }
         MissionCommand::Status { mission: None } | MissionCommand::List => {
             let all = mission::list(home);
-            app.out(&json!({"missions": all.iter().map(|m| json!({"mission": m.id, "title": m.title, "state": m.state.as_str(), "advisor": m.advisor, "tasks": m.tasks.len(), "created_at": m.created_at})).collect::<Vec<_>>()}), || {
+            let waiting = |m: &mission::Mission| !mission::questions(home, m).is_empty();
+            app.out(&json!({"missions": all.iter().map(|m| json!({"mission": m.id, "title": m.title, "state": m.state.as_str(), "advisor": m.advisor, "tasks": m.tasks.len(), "waiting_for_you": waiting(m), "created_at": m.created_at})).collect::<Vec<_>>()}), || {
                 if all.is_empty() {
                     println!("no missions");
                 } else {
-                    let rows: Vec<Vec<String>> = all.iter().map(|m| vec![m.id.clone(), m.state.as_str().into(), m.advisor.clone(), format!("{}/{}", m.tasks.iter().filter(|t| t.state == mission::TaskState::Accepted).count(), m.tasks.len()), render::clip(&m.title, 70)]).collect();
+                    let rows: Vec<Vec<String>> = all.iter().map(|m| vec![m.id.clone(), if waiting(m) { format!("{} (waits for you)", m.state.as_str()) } else { m.state.as_str().into() }, m.advisor.clone(), format!("{}/{}", m.tasks.iter().filter(|t| t.state == mission::TaskState::Accepted).count(), m.tasks.len()), render::clip(&m.title, 70)]).collect();
                     render::table(&["MISSION", "STATE", "ADVISOR", "DONE", "TITLE"], &rows);
                 }
             });
@@ -753,7 +797,7 @@ fn cmd_mission(app: &App, c: MissionCommand) -> Result<i32> {
         }
         MissionCommand::Status { mission: Some(partial) } => {
             let m = mission::load(home, &mission::resolve(home, &partial)?)?;
-            app.out(&mission_view(home, &m), || render::mission(&m));
+            app.out(&mission_view(app, &m), || show_mission(app, &m));
             Ok(exit::OK)
         }
         MissionCommand::Report { mission: partial } => {
@@ -765,8 +809,41 @@ fn cmd_mission(app: &App, c: MissionCommand) -> Result<i32> {
         MissionCommand::Wait { mission: partial, timeout } => {
             let id = mission::resolve(home, &partial)?;
             let m = wait_mission(app, &id, timeout.as_deref().map(|t| duration("--timeout", t)).transpose()?)?;
-            app.out(&mission_view(home, &m), || render::mission(&m));
-            Ok(mission_exit(&m))
+            app.out(&mission_view(app, &m), || show_mission(app, &m));
+            Ok(mission_exit(home, &m))
+        }
+        MissionCommand::Answer(a) => {
+            let id = mission::resolve(home, &a.mission)?;
+            let m = match (&a.plan, &a.task, &a.verdict) {
+                (Some(path), _, _) => {
+                    let plan = read_plan(path)?;
+                    let cwd = mission::load(home, &id)?.cwd;
+                    let loaded = config::load(home, Path::new(&cwd))?;
+                    let ctx = Context { home, config: &loaded.config, adapters: &app.adapters };
+                    mission::answer_plan(&ctx, &id, &plan)?
+                }
+                (None, Some(task), Some(verdict)) => mission::answer_review(
+                    home,
+                    &id,
+                    task,
+                    verdict,
+                    a.reason.as_deref().unwrap_or(""),
+                    a.follow_up.as_deref(),
+                )?,
+                _ => {
+                    return Err(HufuError::usage(
+                        "give --plan <file>, or --task <id> with --verdict accept|revise|abort",
+                    ));
+                }
+            };
+            let note = mission::answer_note(&m);
+            app.out(&json!({"mission": id, "answered": true, "note": note}), || {
+                println!("{id}: answer given. Follow with: hufu mission wait {id}");
+                if let Some(note) = &note {
+                    eprintln!("{note}");
+                }
+            });
+            Ok(exit::OK)
         }
         MissionCommand::Pause { mission: partial } => {
             let id = mission::resolve(home, &partial)?;

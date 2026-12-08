@@ -242,6 +242,7 @@ generated from the same definitions. What matters to callers that are agents or 
 │       ├── ledger.ndjson      # every dispatch, check outcome and verdict
 │       ├── report.md
 │       ├── driver.log
+│       ├── caller-plan.json, caller-review-<task>.json   # an answer of the caller, until the driver takes it
 │       └── pause.request, abort.request
 ├── worktrees/                 # git worktrees of isolated jobs and missions
 └── run/
@@ -451,12 +452,36 @@ The review is a follow-up in the advisor's planning session where the agent can 
 advisor still knows its own plan; the follow-up carries the review schema instead of the plan
 schema.
 
-### 9.5 Budgets
+### 9.5 The caller as advisor
+
+`advisor: caller` (or `roles.advisor: caller`) names no profile: whoever started the mission plans
+and reviews it, through the MCP tools or the command line. Hufu cannot start that agent (Claude
+Desktop, for one), so the driver asks and waits instead of running an advisor job.
+[ADR-0014](../adr/0014-the-caller-can-advise-a-mission.md).
+
+- **Plan.** A plan given with the start (`plan` on `hufu_mission_start`, `--plan`, `plan:` in a
+  mission file) is validated by the rules of 9.2 before the mission is created; one that cannot run
+  is refused and no mission exists. Without one, the mission stays `planning` and its `needs`
+  carries the brief of 9.1. `hufu_mission_answer` (`hufu mission answer --plan`) validates the
+  answer at once, refuses it with every problem, or writes `caller-plan.json`, which the driver
+  validates again and adopts. A plan given up front is also possible with a profile as advisor,
+  which then only reviews.
+- **Review.** Where 9.4 would start a review job, the task becomes `reviewing` and the mission's
+  `needs` names the task and its job. The answer is written to `caller-review-<task>.json` together
+  with the job it judged; the driver takes it and applies the verdict exactly as an advisor's, so
+  failed checks still outrank `accept`. An answer about an earlier round is discarded.
+- **Waiting.** `hufu_mission_wait` and `hufu mission wait` return when the mission ended, paused,
+  or has an open question (exit code 9). A pause does not wait for an open review. Time spent
+  waiting counts toward `max_wall_clock`, so a mission nobody answers ends at its budget.
+- **Ledger.** `plan.requested`, `plan.answered`, `plan.accepted`, `review.requested`,
+  `review.answered` and `review.finished` carry `"by": "caller"`.
+
+### 9.6 Budgets
 
 `max_rounds_per_task`, `max_tasks`, `max_wall_clock`, and `max_tokens` or `max_cost` where usage is
 reported. The first one exhausted stops the mission. Finished work is kept.
 
-### 9.6 The driver
+### 9.7 The driver
 
 A mission is driven by its own detached process, `hufu __mission <id>`, which holds no state that
 is not also in `mission.json` and `ledger.ndjson`. That is what makes `pause`, `resume` and
@@ -493,7 +518,7 @@ the CLI, so it works with or without one.
 | Group | Tools |
 |---|---|
 | Dispatch | `hufu_agents`, `hufu_submit`, `hufu_status`, `hufu_wait`, `hufu_result`, `hufu_logs`, `hufu_cancel`, `hufu_resume` |
-| Missions | `hufu_mission_start`, `hufu_mission_status`, `hufu_mission_pause`, `hufu_mission_resume`, `hufu_mission_abort` |
+| Missions | `hufu_mission_start`, `hufu_mission_status`, `hufu_mission_wait`, `hufu_mission_answer`, `hufu_mission_pause`, `hufu_mission_resume`, `hufu_mission_abort` |
 | Configuration | `hufu_config_get`, `hufu_config_set`, `hufu_profile_set`, `hufu_profile_remove`, `hufu_pool_set`, `hufu_pool_remove`, `hufu_init`, `hufu_setup` |
 | Health and disk | `hufu_doctor`, `hufu_prune` |
 

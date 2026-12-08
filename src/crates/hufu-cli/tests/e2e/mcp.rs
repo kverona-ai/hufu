@@ -118,6 +118,8 @@ fn the_handshake_and_the_tool_list_follow_the_protocol() {
         "hufu_resume",
         "hufu_mission_start",
         "hufu_mission_status",
+        "hufu_mission_wait",
+        "hufu_mission_answer",
         "hufu_mission_abort",
         "hufu_mission_pause",
         "hufu_mission_resume",
@@ -396,6 +398,67 @@ fn an_agent_can_run_a_mission() {
         "aborting an ended mission changes nothing"
     );
     assert!(host.call_err("hufu_mission_start", json!({"goal": "x", "advisor": "nobody"})).contains("nobody"));
+}
+
+#[test]
+fn an_agent_hufu_cannot_start_can_advise_its_own_mission() {
+    // Claude Desktop, for one: Hufu cannot start it, so a mission it advises asks it instead.
+    let env = Env::new("mcp-caller");
+    env.config(json!({"roles": {"advisor": "caller", "executors": ["codex"]}}));
+    let mut host = Host::start(&env, &[]);
+    host.handshake();
+    let started = host.call("hufu_mission_start", json!({"goal": "Fix the parser", "review": "always"}));
+    let id = started["mission"].as_str().unwrap().to_string();
+    assert_eq!(started["advisor"], "caller");
+    assert_eq!(started["needs"][0]["kind"], "plan", "{started}");
+    assert!(started["needs"][0]["brief"].as_str().unwrap().contains("`codex`"), "{started}");
+
+    let refused = host.call_err(
+        "hufu_mission_answer",
+        json!({"mission": id, "plan": {"tasks": [{"id": "t1", "title": "T", "prompt": "p", "agent": "agy"}]}}),
+    );
+    assert!(refused.contains("not on the roster"), "{refused}");
+    let plan = json!({"summary": "one fix", "tasks": [{"id": "fix", "title": "Fix it", "prompt": "fix the parser", "agent": "codex", "permission": "read-only"}]});
+    assert_eq!(host.call("hufu_mission_answer", json!({"mission": id, "plan": plan}))["answered"], true);
+
+    let waited = host.call("hufu_mission_wait", json!({"mission": id, "timeout_s": 60}));
+    assert_eq!(waited["wait_timed_out"], false, "{waited}");
+    let review = &waited["needs"][0];
+    assert_eq!((review["kind"].as_str(), review["task"].as_str()), (Some("review"), Some("fix")), "{waited}");
+    let result = host.call("hufu_result", json!({"job": review["job"]}));
+    assert_eq!(result["state"], "succeeded");
+
+    // A pause does not wait for the caller; the review keeps until the mission resumes.
+    host.call("hufu_mission_pause", json!({"mission": id}));
+    let paused = host.call("hufu_mission_wait", json!({"mission": id, "timeout_s": 60}));
+    assert_eq!(paused["state"], "paused", "{paused}");
+    let answered = host.call(
+        "hufu_mission_answer",
+        json!({"mission": id, "task": "fix", "verdict": "accept", "reason": "the parser handles the case now"}),
+    );
+    assert!(answered["note"].as_str().unwrap().contains("paused"), "{answered}");
+    let status = host.call("hufu_mission_status", json!({"mission": id}));
+    assert!(status.get("needs").is_none(), "an answer that waits to be taken up is no open question: {status}");
+    host.call("hufu_mission_resume", json!({"mission": id}));
+    let done = host.call("hufu_mission_wait", json!({"mission": id, "timeout_s": 60}));
+    assert_eq!(done["state"], "succeeded", "{done}");
+    assert!(done["report"].as_str().unwrap().contains("the parser handles the case now"), "{done}");
+    let listed = host.call("hufu_mission_status", json!({}));
+    assert_eq!(listed["missions"][0]["waiting_for_you"], false);
+
+    // With the plan given up front and no review, nothing is asked at all.
+    let started = host.call("hufu_mission_start", json!({"goal": "Again", "plan": plan, "review": "never"}));
+    assert!(started.get("needs").is_none(), "{started}");
+    let done = host.call("hufu_mission_wait", json!({"mission": started["mission"], "timeout_s": 60}));
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let err = host
+        .call_err("hufu_mission_answer", json!({"mission": started["mission"], "task": "fix", "verdict": "accept"}));
+    assert!(err.contains("already ended"), "{err}");
+    let err = host.call_err(
+        "hufu_mission_start",
+        json!({"goal": "x", "plan": {"tasks": [{"id": "t1", "title": "T", "prompt": "p", "agent": "nobody"}]}}),
+    );
+    assert!(err.contains("no mission was started"), "{err}");
 }
 
 #[test]

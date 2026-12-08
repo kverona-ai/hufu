@@ -8,7 +8,8 @@ goal: |
   Migrate the HTTP client in this repository from callbacks to async/await.
   Keep behaviour identical and keep the test suite green.
 
-advisor: claude                  # any profile can advise; default: roles.advisor
+advisor: claude                  # any profile can advise, or `caller`: you plan and review
+                                 # (hufu mission answer); default: roles.advisor
 
 executors:                       # the roster the advisor may dispatch to
   - codex-any                    # a pool: either Codex account
@@ -33,3 +34,11 @@ acceptance_commands:             # command prefixes the advisor may use in accep
 
 acceptance:                      # checked once more against the finished mission
   - command: npm test
+
+# A plan written by you instead of the advisor. Checked before the mission starts; the advisor then
+# only reviews. With `advisor: caller` and no plan here, the mission asks for one.
+# plan:
+#   summary: Port the client, then the callers
+#   tasks:
+#     - {id: core, title: Port the client, prompt: "...", agent: codex-any, permission: workspace-write}
+#     - {id: callers, title: Update the callers, prompt: "...", agent: kimi, permission: workspace-write, depends_on: [core]}

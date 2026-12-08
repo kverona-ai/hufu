@@ -18,7 +18,8 @@
 # Hufu
 
 **Hufu is a multi-agent dispatch layer with a pluggable commander.** Any coding agent or model can
-act as the advisor that plans and reviews; any other agent can be dispatched to do the work. One
+act as the advisor that plans and reviews, and so can the agent you are talking to, even one Hufu
+cannot start itself, such as Claude Desktop. Any other agent can be dispatched to do the work. One
 task spec, one set of commands and one result format, whichever agents are on either side.
 
 Hufu 1.1 drives Codex, Claude Code, Antigravity, Grok Build (which Cursor's CLI became on 30 November
@@ -71,8 +72,9 @@ How many agents you have matters:
 | Two or more | Sets everything up. The first agent found advises, and all of them execute |
 
 After that, configuring Hufu is a conversation with any connected agent: "add my second Codex
-account and make a pool of both", "make Claude the advisor". API keys stay in your shell; Hufu
-stores only the names of the variables.
+account and make a pool of both", "make Claude the advisor", or "make yourself the advisor"
+(`caller`, for an agent such as Claude Desktop that Hufu cannot start). API keys stay in your
+shell; Hufu stores only the names of the variables.
 
 The guide the agent follows is [doc/guide/agent-install.md](doc/guide/agent-install.md). An agent
 that is only given this repository finds it through [AGENTS.md](AGENTS.md) and [llms.txt](llms.txt).
@@ -164,7 +166,7 @@ flowchart LR
 
 | | |
 |---|---|
-| 🐯 **Pluggable commander** | Advisor and executor are roles set in configuration, not code. The same agent can plan one mission and execute in the next |
+| 🐯 **Pluggable commander** | Advisor and executor are roles set in configuration, not code. The same agent can plan one mission and execute in the next. The advisor can also be `caller`: the agent you talk to plans and reviews the mission itself while Hufu runs it. [Missions you advise yourself](#missions-you-advise-yourself) |
 | 📜 **One task spec** | The same YAML drives Codex, Antigravity, Grok Build, Cursor, Kimi Code, Claude Code, pi and any ACP agent |
 | 👥 **Many executors, many accounts** | Any number of profiles, including several accounts of the same agent. Pools fail over or rotate between them. [Who gets the work](#who-gets-the-work) |
 | 💾 **Jobs outlive sessions** | State, logs and results live on disk. Lose the session, keep the work |
@@ -201,7 +203,7 @@ Describe agents once, as profiles. Several accounts of one agent are just severa
 
 ```yaml
 roles:
-  advisor: claude                  # one advisor
+  advisor: claude                  # one advisor: a profile, or `caller` to plan and review yourself
   executors: [codex-any, agy]      # any number of executors: profiles or pools
 
 profiles:
@@ -278,8 +280,8 @@ or give the task `full-access`.
 
 `hufu setup` registers Hufu's MCP server with Claude Code, Codex, Grok Build, Cursor, Kimi Code
 and Antigravity (`hufu setup --agent generic --print` shows the snippet for any other host). The
-connected agent then has 24 tools: dispatch and follow jobs, list each agent's models, run
-missions, free disk space, and read and change Hufu's configuration, including adding profiles and pools. "Add my second Codex account to Hufu
+connected agent then has 26 tools: dispatch and follow jobs, list each agent's models, run
+missions or advise them itself, free disk space, and read and change Hufu's configuration, including adding profiles and pools. "Add my second Codex account to Hufu
 and make a pool of both" is a sentence you can type into any of them.
 
 The next two sections show the two things people ask for most from inside an agent:
@@ -418,7 +420,7 @@ names one profile or one pool**, and who writes that name depends on who is in c
 | Who is in command | Who picks the executor | How |
 |---|---|---|
 | Your agent, one task at a time (`hufu_submit`) | Your agent | It reads `hufu_agents` (what each profile can do, its model, its description) and names a profile or a pool in `agent` |
-| A mission (`hufu_mission_start`) | The advisor | It is given the roster of executors and writes a plan in which every task names one of them. Hufu checks the plan, then runs it |
+| A mission (`hufu_mission_start`) | The advisor: a profile, or your agent itself when the advisor is `caller` | It is given the roster of executors and writes a plan in which every task names one of them. Hufu checks the plan, then runs it |
 | Either of them, when the name is a **pool** | Hufu | It picks one member of the pool by the pool's strategy |
 
 `hufu run` without `-a` goes to the first entry of `roles.executors`. `hufu_submit` always names
@@ -480,6 +482,53 @@ typically several accounts of one agent.
 - A task the advisor sends back for changes returns to the same executor, in the same session
   where the agent can resume one. When a task fails, the tasks that depend on it are skipped.
 
+### Missions you advise yourself
+
+Your agent can be a mission's advisor even when Hufu cannot start it, as with Claude Desktop: set
+the advisor to `caller`. Hufu then starts no agent to plan or review. It asks the agent that called
+it, and does everything in between: it checks the plan, runs the tasks in order and side by side,
+runs the acceptance checks, sends work back for another round and holds the budgets.
+
+> Make yourself Hufu's advisor. Then start a mission to migrate the HTTP client to async/await:
+> you plan it, codex-deep and agy do the work, and you review every task.
+
+```jsonc
+// hufu_config_set
+{ "key": "roles.advisor", "value": "caller" }
+
+// hufu_mission_start: the plan comes with it, or later through hufu_mission_answer
+{
+  "goal": "Migrate the HTTP client from callbacks to async/await; keep the tests green",
+  "executors": ["codex-deep", "agy"],
+  "review": "always",
+  "plan": { "tasks": [
+    { "id": "core", "title": "Port the client", "prompt": "...", "agent": "codex-deep", "permission": "workspace-write" },
+    { "id": "docs", "title": "Update the docs", "prompt": "...", "agent": "agy", "permission": "workspace-write", "depends_on": ["core"] }
+  ] }
+}
+
+// hufu_mission_wait returns once a task waits for your review; hufu_result shows the work.
+// hufu_mission_answer
+{ "mission": "m_...", "task": "core", "verdict": "revise", "follow_up": "Keep the callback API as a thin wrapper" }
+```
+
+- What the mission waits for is listed under `needs` in `hufu_mission_status` and
+  `hufu_mission_wait`. Started without a plan, it asks for one first, with the brief a managed
+  advisor would get: the goal, the roster and the rules.
+- A plan is checked as soon as it is given, by the same rules as an advisor's. One that cannot run
+  is refused with every problem, and nothing starts.
+- A verdict is `accept`, `revise` with a `follow_up` that goes to the same executor, or `abort`,
+  which stops the mission. Failed acceptance checks still outrank an `accept`.
+- `review` decides when you are asked: `on_failure` (the default) only when a task fails, `always`
+  after every task, `never` not at all. With the plan given up front and `review: never`, the
+  mission runs to the end without asking anything.
+- Pausing does not wait for you; an open review keeps until the mission is resumed. The time a
+  mission waits for you counts toward its `max_wall_clock`.
+
+On the command line: `hufu mission start --advisor caller --plan plan.yaml "<goal>"`,
+`hufu mission wait <id>` (it exits with code 9 when the mission waits for you), and
+`hufu mission answer <id> --plan <file>` or `--task <id> --verdict accept|revise|abort`.
+
 **Limits apply in every case.** At most `limits.max_concurrent_jobs` jobs run at once (default 4),
 and `limits.per_profile.<name>` caps one profile. A job over a limit waits as `queued`; it is not
 moved to another executor.
@@ -533,6 +582,7 @@ Details: [Freeing disk space](doc/guide/user-guide.md#freeing-disk-space).
 | **1.0** | Every adapter refreshed against its agent's latest release, `xhigh`, `hufu models`, first stable release | ✅ Released |
 | **1.1** | Grok Build adapter (Cursor's CLI became Grok Build), Fable 5.2, Codex approvals pinned, ACP speed option | ✅ Released |
 | **1.1.2** | Disk cleanup: old worktrees removed on their own, `hufu prune` for all of Hufu's disk use, `hufu_prune` for agents | ✅ Released |
+| **Since 1.1.2** | The caller as advisor: Claude Desktop, or any agent that calls Hufu, plans and reviews a mission itself | ✅ Implemented |
 
 Details: [doc/roadmap.md](doc/roadmap.md).
 

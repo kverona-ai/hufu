@@ -18,8 +18,8 @@
 # Hufu 虎符
 
 **虎符（Hufu）是可插拔指挥者的多 Agent 调度层。** 任意编码 Agent 或模型都可以充当负责规划和验收的
-advisor，任意其他 Agent 都可以被派去执行任务。无论两端是哪些 Agent，用的都是同一份任务规格、同一组
-命令和同一种结果格式。
+advisor，正在和你对话的 Agent 也可以，哪怕虎符自己启动不了它，比如 Claude Desktop。任意其他 Agent
+都可以被派去执行任务。无论两端是哪些 Agent，用的都是同一份任务规格、同一组命令和同一种结果格式。
 
 虎符 1.1 可以驱动 Codex、Claude Code、Antigravity、Grok Build（Cursor 的 CLI 已于 2026 年 11 月 30 日
 并入它）、Cursor、Kimi Code、pi（以及通过 pi 接入的 OpenRouter、DeepSeek、Z.ai 等模型 API），以及任何
@@ -69,7 +69,8 @@ Agent 会检查本机环境，运行安装脚本和 `hufu up`，用 `hufu doctor
 | 两个或更多 | 照常完成全部配置。找到的第一个 Agent 担任 advisor，全部 Agent 都是 executor |
 
 之后配置虎符就是和任何一个已接入的 Agent 对话："把我的第二个 Codex 账号加进来，和现有的组成一个池"、
-"让 Claude 当 advisor"。API key 留在你自己的 shell 里，虎符只记录变量的名字。
+"让 Claude 当 advisor"，或者"你自己当 advisor"（`caller`，适合 Claude Desktop 这类虎符启动不了的
+Agent）。API key 留在你自己的 shell 里，虎符只记录变量的名字。
 
 Agent 照着做的那份指南是 [doc/guide/agent-install.md](doc/guide/agent-install.md)（英文）。如果只把这个
 仓库的地址交给 Agent，它可以通过 [AGENTS.md](AGENTS.md) 和 [llms.txt](llms.txt) 找到这份指南。
@@ -155,7 +156,7 @@ flowchart LR
 
 | | |
 |---|---|
-| 🐯 **可插拔的指挥者** | advisor 和执行者是配置里的角色，不是写死的代码。同一个 Agent 这次做规划，下次可以去执行 |
+| 🐯 **可插拔的指挥者** | advisor 和执行者是配置里的角色，不是写死的代码。同一个 Agent 这次做规划，下次可以去执行。advisor 也可以设成 `caller`：由你正在对话的 Agent 自己规划和复核，虎符负责执行。见[自己当 advisor 的 mission](#自己当-advisor-的-mission) |
 | 📜 **统一的任务规格** | 同一份 YAML 可以驱动 Codex、Antigravity、Grok Build、Cursor、Kimi Code、Claude Code、pi 和任何 ACP Agent |
 | 👥 **多个执行者，多个账号** | 可以配置任意多个 profile，包括同一个 Agent 的多个账号。账号池可以故障切换或轮流使用。见[任务派给谁](#任务派给谁) |
 | 💾 **作业不随会话消失** | 状态、日志和结果都在磁盘上。会话丢了，工作还在 |
@@ -192,7 +193,7 @@ Agent 只需要描述一次，写成 profile。同一个 Agent 的多个账号�
 
 ```yaml
 roles:
-  advisor: claude                  # advisor 配一个
+  advisor: claude                  # advisor 配一个：一个 profile，或者 `caller`（你自己规划和复核）
   executors: [codex-any, agy]      # 执行者可以有任意多个：profile 或账号池
 
 profiles:
@@ -262,9 +263,9 @@ Agent 不做这个操作把任务完成，所以作业照样以 Agent 的答复�
 ## 在任何 Agent 里使用
 
 `hufu setup` 会把虎符的 MCP 服务注册到 Claude Code、Codex、Grok Build、Cursor、Kimi Code 和 Antigravity
-（其他宿主可以用 `hufu setup --agent generic --print` 拿到配置片段）。接入后的 Agent 会多出 24 个
-工具：派发和跟踪作业、查询各 Agent 的模型、运行 mission、清理磁盘，以及读取和修改虎符的配置，包括添加
-profile 和账号池。
+（其他宿主可以用 `hufu setup --agent generic --print` 拿到配置片段）。接入后的 Agent 会多出 26 个
+工具：派发和跟踪作业、查询各 Agent 的模型、运行 mission 或者自己当它的 advisor、清理磁盘，以及读取和
+修改虎符的配置，包括添加 profile 和账号池。
 "把我的第二个 Codex 账号加进虎符，和现有的组成一个池"这样的话，可以直接对其中任何一个 Agent 说。
 
 接下来的两节讲在 Agent 里最常被问到的两件事：怎样[指定执行者的模型和思考强度](#指定模型和思考强度)，
@@ -394,7 +395,7 @@ $ hufu run -a codex -m gpt-6.2-sol -e high --dry-run "x"    # 只打印命令行
 | 谁在指挥 | 谁来选执行者 | 怎么选 |
 |---|---|---|
 | 你的 Agent，一个任务一个任务地派（`hufu_submit`） | 你的 Agent | 它先读 `hufu_agents`（每个 profile 能做什么、用什么模型、描述是什么），再在 `agent` 里写上一个 profile 或账号池的名字 |
-| 一个 mission（`hufu_mission_start`） | advisor | 它拿到执行者名单，写出一份计划，计划里每个任务都点名其中一个。虎符检查这份计划，然后执行 |
+| 一个 mission（`hufu_mission_start`） | advisor：一个 profile；advisor 是 `caller` 时就是你的 Agent 自己 | 它拿到执行者名单，写出一份计划，计划里每个任务都点名其中一个。虎符检查这份计划，然后执行 |
 | 上面两种情况里，点的名字是**账号池** | 虎符 | 按这个池的策略挑出一个成员 |
 
 `hufu run` 不带 `-a` 时，任务交给 `roles.executors` 里的第一个。`hufu_submit` 必须写明 agent。
@@ -452,6 +453,48 @@ $ hufu run -a codex -m gpt-6.2-sol -e high --dry-run "x"    # 只打印命令行
 - advisor 要求返工的任务会回到同一个执行者手里；如果这个 Agent 支持恢复会话，就在原来的会话里
   继续。一个任务失败后，依赖它的任务会被跳过。
 
+### 自己当 advisor 的 mission
+
+即使虎符启动不了你的 Agent（比如 Claude Desktop），它也可以当 mission 的 advisor：把 advisor 设成
+`caller`。这样虎符不会启动任何 Agent 去规划或复核，而是去问调用它的那个 Agent；中间的事都由虎符来做：
+检查计划，按顺序或并行运行任务，跑验收检查，把要返工的任务再派一轮，并守住预算。
+
+> 你自己当虎符的 advisor。然后启动一个 mission，把 HTTP 客户端迁移到 async/await：你来规划，
+> codex-deep 和 agy 干活，每个任务都由你复核。
+
+```jsonc
+// hufu_config_set
+{ "key": "roles.advisor", "value": "caller" }
+
+// hufu_mission_start：计划可以一起给，也可以之后用 hufu_mission_answer 给
+{
+  "goal": "把 HTTP 客户端从回调风格迁移到 async/await，保持测试通过",
+  "executors": ["codex-deep", "agy"],
+  "review": "always",
+  "plan": { "tasks": [
+    { "id": "core", "title": "迁移客户端", "prompt": "...", "agent": "codex-deep", "permission": "workspace-write" },
+    { "id": "docs", "title": "更新文档", "prompt": "...", "agent": "agy", "permission": "workspace-write", "depends_on": ["core"] }
+  ] }
+}
+
+// 有任务等你复核时 hufu_mission_wait 就会返回；用 hufu_result 看执行结果。
+// hufu_mission_answer
+{ "mission": "m_...", "task": "core", "verdict": "revise", "follow_up": "保留回调 API，做成一层薄封装" }
+```
+
+- mission 在等什么，列在 `hufu_mission_status` 和 `hufu_mission_wait` 返回的 `needs` 里。启动时没给
+  计划的话，它先要计划，并附上托管 advisor 会拿到的同一份说明：目标、执行者名单和规则。
+- 计划一给出就按和 advisor 计划相同的规则检查。跑不了的计划会被拒绝并列出全部问题，什么都不会启动。
+- 复核结论是 `accept`（通过）、`revise`（返工，`follow_up` 会交给同一个执行者）或 `abort`（停止整个
+  mission）。验收检查没通过时，`accept` 也不能让任务过关。
+- `review` 决定什么时候问你：`on_failure`（默认）只在任务失败时问，`always` 每个任务结束都问，
+  `never` 从不问。计划一开始就给出、再加上 `review: never`，mission 会一路跑完，不问任何问题。
+- 暂停不会等你；没答复的复核会保留到 mission 恢复为止。等你答复的时间计入 `max_wall_clock`。
+
+命令行：`hufu mission start --advisor caller --plan plan.yaml "<目标>"`，`hufu mission wait <id>`
+（mission 在等你时以退出码 9 结束），以及 `hufu mission answer <id> --plan <文件>` 或
+`--task <id> --verdict accept|revise|abort`。
+
 **并发限制在任何情况下都生效。** 同时运行的作业不超过 `limits.max_concurrent_jobs`（默认 4），
 `limits.per_profile.<name>` 限制单个 profile。超出限制的作业处于 `queued` 状态等待，不会被转给
 别的执行者。
@@ -501,6 +544,7 @@ $ hufu prune --worktrees-older-than 7d
 | **1.0** | 按各 Agent 最新版本全面更新适配器，新增 `xhigh` 和 `hufu models`，发布第一个正式版 | ✅ 已发布 |
 | **1.1** | Grok Build 适配器（Cursor 的 CLI 已并入 Grok Build）、Fable 5.2、固定 Codex 的审批策略、ACP 速度选项 | ✅ 已发布 |
 | **1.1.2** | 磁盘清理：旧 worktree 自动删除，`hufu prune` 覆盖虎符的全部磁盘占用，Agent 可用 `hufu_prune` | ✅ 已发布 |
+| **1.1.2 之后** | 调用方当 advisor：Claude Desktop 或任何调用虎符的 Agent 可以自己规划和复核 mission | ✅ 已实现 |
 
 详见 [doc/roadmap.md](doc/roadmap.md)。
 

@@ -139,7 +139,8 @@ went in but `hufu doctor` then reports a problem, the document says `"updated": 
 - A **pool** is a set of profiles that can stand in for each other, typically several accounts.
 - A **task** is what you ask for. Once submitted it is a **job**, which runs in the background and
   is recorded on disk.
-- **Roles** say who does what by default: one `advisor` and any number of `executors`.
+- **Roles** say who does what by default: one `advisor` and any number of `executors`. The
+  advisor is a profile, or `caller`: the agent or person that starts the mission.
 - A **mission** is a goal the advisor breaks into tasks, hands to executors and reviews.
 - A **tally check** decides whether finished work is accepted.
 
@@ -340,6 +341,17 @@ There is one advisor, and it is a profile, not a pool. Executors can be any numb
 pools. Both are only defaults: `hufu run -a` and `hufu mission start --advisor/--executors`
 override them.
 
+The advisor can also be `caller` instead of a profile:
+
+```console
+$ hufu config set roles.advisor caller
+```
+
+Then whoever starts a mission plans and reviews it: the agent that called Hufu through MCP, or you
+on the command line. This is how an agent that Hufu cannot start, such as Claude Desktop, takes the
+advisor's part. See [Advising a mission yourself](#advising-a-mission-yourself). `caller` can only
+be the advisor; no profile or pool may have that name.
+
 ### Who gets a task
 
 With several executors configured, Hufu does not spread tasks over them by itself. Every task
@@ -349,7 +361,7 @@ names one profile or one pool, and who writes that name depends on who is in com
 |---|---|---|
 | You, on the command line | You | `hufu run -a <profile-or-pool>`. Without `-a`: the first entry of `roles.executors` |
 | An agent that has Hufu connected, one task at a time | That agent | It reads `hufu_agents` and names a profile or a pool in the `agent` argument of `hufu_submit`, which is required. See [section 9](#9-using-hufu-from-another-agent-mcp) |
-| A mission | The advisor | It gets the roster and writes a plan in which every task names one entry. See [section 7](#how-a-mission-hands-out-tasks) |
+| A mission | The advisor, a profile; or you, through your agent, when the advisor is `caller` | It gets the roster and writes a plan in which every task names one entry. See [section 7](#how-a-mission-hands-out-tasks) |
 | Any of them, when the name is a pool | Hufu | By the pool's strategy, see [Pools](#pools) |
 
 In every case the limits hold: at most `limits.max_concurrent_jobs` jobs run at once (default 4),
@@ -488,8 +500,10 @@ $ hufu mission report m_4h8s2k9d
 
 | Command | What it does |
 |---|---|
-| `hufu mission start "<goal>"` | Start. `--advisor`, `--executors a,b`, `-C`, `--isolation worktree`, `--review always\|on_failure\|never`, `--max-tier`, `--max-tasks`, `--allow-command "<prefix>"`, `-f mission.yaml`, `-w` |
-| `hufu mission status [id]`, `hufu mission list` | State and tasks |
+| `hufu mission start "<goal>"` | Start. `--advisor <profile>\|caller`, `--executors a,b`, `--plan plan.yaml`, `-C`, `--isolation worktree`, `--review always\|on_failure\|never`, `--max-tier`, `--max-tasks`, `--allow-command "<prefix>"`, `-f mission.yaml`, `-w` |
+| `hufu mission status [id]`, `hufu mission list` | State and tasks, and what the mission waits for when its advisor is `caller` |
+| `hufu mission wait <id>` | Block until the mission ends, pauses or waits for you. `--timeout` |
+| `hufu mission answer <id>` | When the advisor is `caller`: `--plan <file>`, or `--task <id> --verdict accept\|revise\|abort --reason "..." [--follow-up "..."]` |
 | `hufu mission report <id>` | What was done, task by task |
 | `hufu mission pause <id>` | Let running jobs finish, start no new ones |
 | `hufu mission resume <id>` | Continue a paused mission, or one interrupted by a restart. Finished tasks are not repeated |
@@ -508,7 +522,10 @@ What keeps a mission in bounds:
 - **Checks outrank the advisor.** A task whose checks fail is not accepted because the advisor
   liked it.
 
-A mission file holds the same settings; see [`doc/examples/mission.yaml`](../examples/mission.yaml).
+A mission file holds the same settings, and may carry the plan; see
+[`doc/examples/mission.yaml`](../examples/mission.yaml). A plan given with `--plan` or in the file
+is checked before the mission is created: one that cannot run is refused with every problem, and
+the advisor then only reviews.
 
 ### How a mission hands out tasks
 
@@ -541,6 +558,63 @@ A mission file holds the same settings; see [`doc/examples/mission.yaml`](../exa
 
 `hufu mission status <id>` shows which executor each task went to, and `hufu mission report <id>`
 keeps that on record.
+
+### Advising a mission yourself
+
+With `--advisor caller` (or `roles.advisor: caller`), Hufu starts no agent to plan or review. It
+asks whoever started the mission and waits for the answer; everything else runs as usual: the plan
+is checked, tasks run in order and side by side, acceptance checks run, work goes back for more
+rounds, budgets hold. This is how an agent Hufu cannot start, such as Claude Desktop, advises a
+mission, and also how you advise one yourself from the command line.
+
+```console
+$ hufu mission start --advisor caller --executors codex-deep,agy --review always \
+    "Migrate the HTTP client to async/await; keep the tests green"
+m_4h8s2k9d
+mission started: advisor `caller`, executors codex-deep, agy. Follow with: hufu mission status m_4h8s2k9d   hufu mission wait m_4h8s2k9d
+it waits for your plan: `hufu mission status m_4h8s2k9d` shows the brief; answer with: hufu mission answer m_4h8s2k9d --plan <file>
+
+$ hufu mission answer m_4h8s2k9d --plan plan.yaml
+$ hufu mission wait m_4h8s2k9d          # exit code 9: a task waits for your review
+$ hufu result j_...                     # look at the work
+$ hufu mission answer m_4h8s2k9d --task core --verdict revise --follow-up "Keep the callback API as a thin wrapper"
+$ hufu mission wait m_4h8s2k9d
+```
+
+A plan file, JSON or YAML, in the shape an advisor answers with:
+
+```yaml
+summary: Port the client first, then the docs
+tasks:
+  - id: core
+    title: Port the client
+    prompt: Port src/http to async/await and keep the tests green.
+    agent: codex-deep
+    permission: workspace-write
+  - id: docs
+    title: Update the docs
+    prompt: Update docs/http.md to the async API.
+    agent: agy
+    permission: workspace-write
+    depends_on: [core]
+```
+
+- **What it waits for.** `hufu mission status` lists it under `needs`. Without a plan it asks for
+  one first, with the brief a managed advisor gets: the goal, the roster and the rules. A plan can
+  also come with the start (`--plan`, `plan:` in a mission file, `plan` on `hufu_mission_start`),
+  and then nothing is asked before the first review.
+- **The plan is checked at once.** `hufu mission answer --plan` refuses a plan that cannot run,
+  with every problem, and changes nothing; fix it and answer again.
+- **Reviews.** `review` decides when you are asked: `on_failure` (the default) only when a task
+  fails, `always` after every task, `never` not at all. A verdict is `accept`, `revise` (the
+  `--follow-up` goes to the same executor, in the same session where it can resume one) or `abort`
+  (the mission stops). Failed acceptance checks outrank an `accept`.
+- **Waiting.** `hufu mission wait` returns as soon as the mission waits for you, with exit code 9.
+  A pause does not wait for you: the mission pauses once its running jobs are done, and an open
+  review keeps until it is resumed. The time a mission waits for you counts toward
+  `max_wall_clock`.
+- **On record.** The ledger and the report say that `caller` planned and reviewed, with each
+  verdict and reason.
 
 ## 8. Computer use
 
@@ -613,7 +687,7 @@ The connected agent gets these tools:
 | Group | Tools |
 |---|---|
 | Dispatch | `hufu_agents`, `hufu_models`, `hufu_submit`, `hufu_status`, `hufu_wait`, `hufu_result`, `hufu_logs`, `hufu_cancel`, `hufu_resume` |
-| Missions | `hufu_mission_start`, `hufu_mission_status`, `hufu_mission_pause`, `hufu_mission_resume`, `hufu_mission_abort` |
+| Missions | `hufu_mission_start`, `hufu_mission_status`, `hufu_mission_wait`, `hufu_mission_answer`, `hufu_mission_pause`, `hufu_mission_resume`, `hufu_mission_abort` |
 | Configuration | `hufu_config_get`, `hufu_config_set`, `hufu_profile_set`, `hufu_profile_remove`, `hufu_pool_set`, `hufu_pool_remove`, `hufu_init`, `hufu_setup` |
 | Health and disk | `hufu_doctor`, `hufu_prune` |
 
@@ -717,7 +791,26 @@ Claude plans and reviews; codex-deep, codex-any and agy do the work."
 
 Now the advisor is the commander, see
 [How a mission hands out tasks](#how-a-mission-hands-out-tasks). The agent follows the mission
-with `hufu_mission_status`.
+with `hufu_mission_wait` and `hufu_mission_status`.
+
+**A mission your agent advises itself.** "Make yourself Hufu's advisor, then start a mission:
+migrate the HTTP client to async/await. You plan it, codex-deep and agy do the work, and you review
+every task." This is the way for an agent Hufu cannot start, such as Claude Desktop.
+
+```jsonc
+// hufu_config_set
+{ "key": "roles.advisor", "value": "caller" }
+// hufu_mission_start: without `plan`, the answer's `needs` asks for one, with the brief
+{ "goal": "...", "executors": ["codex-deep", "agy"], "review": "always" }
+// hufu_mission_answer: the plan, checked at once
+{ "mission": "m_...", "plan": { "tasks": [ { "id": "core", "title": "Port the client", "prompt": "...", "agent": "codex-deep", "permission": "workspace-write" } ] } }
+// hufu_mission_wait: returns when a task waits for review; needs[0] names the task and its job
+{ "mission": "m_...", "timeout_s": 50 }
+// hufu_mission_answer: the verdict, after reading the job with hufu_result
+{ "mission": "m_...", "task": "core", "verdict": "accept", "reason": "tests pass, API unchanged" }
+```
+
+See [Advising a mission yourself](#advising-a-mission-yourself).
 
 **Disk space.** "Clean up Hufu's old worktrees." The agent calls `hufu_prune` with `"dry_run": true`,
 tells you what would go and how much space that frees, and calls it again without `dry_run` once
@@ -770,7 +863,7 @@ Values are read as YAML: `4`, `true`, `[a, b]`, `{k: v}`.
 | `defaults.retry` | `{max_attempts: 1, on: [rate_limited], backoff: 15s}` | |
 | `limits.max_concurrent_jobs` | `4` | Across all agents |
 | `limits.per_profile.<name>` | none | Jobs of one profile at a time |
-| `roles.advisor` | none | A profile |
+| `roles.advisor` | none | A profile, or `caller`: whoever starts the mission plans and reviews it |
 | `roles.executors` | none | Profiles and pools; the first is the default for `hufu run` |
 | `profiles.<name>` | presets | See below |
 | `pools.<name>` | none | `members`, `strategy`, `description` |
@@ -851,6 +944,7 @@ Other keys: `cwd`, `model`, `inactivity_timeout`, `output: {schema: ...}`.
 | 6 | `wait` gave up; the job is still running |
 | 7 | Lost: the runner died |
 | 8 | Rejected by an acceptance check |
+| 9 | `hufu mission wait`: the mission waits for you, its advisor being `caller` |
 | 10 | The agent is not installed or not logged in. From `hufu up` and `hufu init`: no supported agent is installed at all |
 
 `--json`, before the command, prints one JSON document with `"v": 1` instead of text:
@@ -864,7 +958,7 @@ Everything is under `~/.hufu` (or `$HUFU_HOME`):
 ~/.hufu/
 ├── config.yaml
 ├── jobs/j_<id>/        spec.json, state.json, events.ndjson, result.json, raw/stdout.log, raw/stderr.log
-├── missions/m_<id>/    mission.json, plan.json, ledger.ndjson, report.md
+├── missions/m_<id>/    mission.json, plan.json, ledger.ndjson, report.md; caller-*.json while an answer of yours waits to be taken up
 ├── worktrees/          git worktrees of isolated jobs and missions
 └── run/                slots of running jobs, the daemon's pid file and log, prune.json (the last automatic cleanup)
 ```

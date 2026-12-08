@@ -15,7 +15,9 @@ executor, and `hufu doctor` says so); run
 check with `hufu --json doctor`; ask the user to restart their agent so that the `hufu_*` MCP tools
 appear. API keys stay in the user's environment; the configuration holds only variable names.
 To update an installed Hufu, run `hufu --json update` (`--check` only reports), then ask the user
-to restart their agent.
+to restart their agent. An agent that Hufu cannot start itself, such as Claude Desktop, can still be
+the advisor of missions: set `roles.advisor` to `caller`, then answer the plan and the reviews with
+`hufu_mission_answer`.
 
 ## Install and configure
 
