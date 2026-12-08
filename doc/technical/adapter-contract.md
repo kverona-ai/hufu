@@ -159,7 +159,10 @@ the agent itself, in the same process, for as long as the run lasts:
 `interrupt` at once. With `resume_after_stop: true` it then resumes the session with the messages;
 without it, a `steer` message waits for the turn to end and an `interrupt` starts the agent again
 with the task and every message. `redirect` is the weakest cancel reason: a user cancel or a
-timeout replaces it, never the other way round. To an adapter it is a cancel like any other.
+timeout replaces it, never the other way round. To an adapter it is a cancel like any other, with
+one difference in how the process is stopped: `run_streamed` sends a `redirect` SIGINT to the
+agent's process group, the way Ctrl-C ends a turn and keeps the session, and only after the grace
+period SIGTERM, then a kill. Any other reason starts with SIGTERM. On Windows both end the tree.
 
 A profile can set `live_input: false` to run an adapter that supports live input one prompt at a
 time; `Profile::wants_live_input` says which applies.
@@ -365,8 +368,11 @@ thread is never looser than its job.
   When nothing waits at the end of a turn, stdin is closed and the server exits.
 - Approval requests (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`)
   should not come with `approvalPolicy: never`; if one does, it is declined below `full-access`,
-  and the declined item is recorded as a denied action. Any other request from the server is
-  answered with "method not found".
+  and the declined item is recorded as a denied action. A request for more than the sandbox allows
+  (`item/permissions/requestApproval`) is granted for the turn at `full-access`; below it nothing is
+  granted (`permissions: {}`) and the request is recorded as a denied action of the tool
+  `permissions`. An MCP server's form (`mcpServer/elicitation/request`) is declined, since nobody is
+  there to fill it in. Any other request from the server is answered with "method not found".
 - Probe, models and the profile's `args` rules are those of `codex-cli`. The preset `codex-app`
   uses this adapter with the `codex` program.
 
@@ -521,9 +527,14 @@ pi --mode json [--tools read --no-mcp] [--provider <name>] [--model <id>] [--thi
 - Resume: `--session <id>`. Account: `home` becomes `PI_CODING_AGENT_DIR`.
 - Messages while it works: pi runs in RPC mode (`--mode rpc`) instead of `--mode json`, with the
   same flags. The prompt is a `prompt` command on stdin, followed by `get_state` for the session
-  id; the events are those of JSON mode. A `steer` message is pi's `steer` command; an `interrupt`
-  is `abort`, answered once pi is idle, then a new `prompt`; queued messages become a new `prompt`
-  (with `streamingBehavior: followUp`, so that it waits if pi is still at work). pi is done when it
+  id; the events are those of JSON mode. A `steer` message is a `prompt` with
+  `streamingBehavior: steer`: pi queues it while it streams and reads it after its current tool
+  calls, and starts a run with it when it has just gone idle (the response says `started`, which
+  makes it the next turn). pi's own `steer` command is not used, because sent to an idle pi it
+  waits for a prompt that never comes. An `interrupt` is `abort`, answered once pi is idle, then a
+  new `prompt`; queued messages become a new `prompt` (with `streamingBehavior: followUp`, so that
+  it waits if pi is still at work). A prompt pi refuses goes back to the mailbox and is tried again
+  a second later. pi is done when it
   reports `agent_settled`, or, for a pi without that event, when `get_state` after `agent_end`
   says it is neither streaming nor holding messages. Then stdin is closed and pi shuts down. The
   error event of the aborted stream is not counted as a failure.
@@ -548,8 +559,8 @@ claude -p --output-format stream-json --verbose \
 - Since 2.1.333 `stream-json` carries `keep_alive` lines while background work finishes; the
   adapter ignores them.
 
-- The prompt goes to stdin as the first streamed user message (`--input-format stream-json`), and
-  stdin stays open. A `steer` message is written as another user message at once; Claude Code
+- The prompt goes to stdin as the first streamed user message (`--input-format stream-json`), with
+  `session_id: "default"` as the Agent SDK sends it, and stdin stays open. A `steer` message is written as another user message at once; Claude Code
   reads it when its current tool calls finish, or answers it in a turn of its own if the turn ends
   first. Each user message carries a `uuid`, and each `result` lists the ones it answered in
   `user_message_uuids`, so the adapter knows when nothing is outstanding. An `interrupt` is an

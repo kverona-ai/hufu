@@ -21,7 +21,8 @@ The agents differ widely in what they accept while they work (the evidence is in
 - Claude Code with streamed input (`--input-format stream-json`) takes user messages at any time
   and reads them when its current tool calls finish; an `interrupt` control request ends the turn
   and keeps the session.
-- pi in RPC mode has `steer`, `follow_up` and `abort` commands.
+- pi in RPC mode has `steer`, `follow_up` and `abort` commands, and a `prompt` that steers or
+  follows up (`streamingBehavior`).
 - Codex's app server has `turn/steer` and `turn/interrupt`; `codex exec` takes nothing while it
   runs.
 - ACP v1 has no input during a prompt, only `session/cancel`; a session can be prompted again.
@@ -44,7 +45,8 @@ A job is a conversation, not a single prompt.
   (RPC mode), Codex through a new `codex-app` adapter for its app server, and ACP (cancel, then
   prompt the session again, in the same process). For the others the runner emulates the same
   behaviour: it stops the agent at a tool-call boundary (at once for an interrupt), with a new,
-  weakest cancel reason `redirect`, and resumes the session with the message. An agent that cannot
+  weakest cancel reason `redirect`, the way Ctrl-C does (SIGINT), and resumes the session with the
+  message. An agent that cannot
   resume a stopped session (`resume_after_stop: false`) gets a steer message as its next turn and
   restarts with the task and every message on an interrupt. A profile can turn live input off with
   `live_input: false`.

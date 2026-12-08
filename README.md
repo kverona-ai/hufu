@@ -574,7 +574,7 @@ the agent depends on the agent; Hufu takes care of it:
 | Agent | How the message gets there |
 |---|---|
 | Claude Code, pi, Codex with the `codex-app` profile, ACP agents | into the running agent: Claude Code's streamed input, pi's RPC mode, Codex's app server (`turn/steer`, `turn/interrupt`), the next prompt of the ACP session |
-| Codex with the `codex` profile, Antigravity, Grok Build, Cursor | Hufu pauses the agent after its current tool call and continues its session with the message |
+| Codex with the `codex` profile, Antigravity, Grok Build, Cursor | Hufu stops the agent after its current tool call, the way Ctrl-C does, and continues its session with the message |
 | Kimi Code in print mode | it cannot continue a stopped session, so an interrupt starts it again with the task and every message; its files stay |
 
 - A message to a job that has not started yet becomes part of its prompt. A message to a job that

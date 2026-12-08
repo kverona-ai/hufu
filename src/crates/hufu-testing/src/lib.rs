@@ -873,6 +873,10 @@ fn pi_rpc(argv: &[String]) -> i32 {
                                 respond(&v, json!({"disposition": "queued"}));
                                 later.push(v["message"].as_str().unwrap_or_default().to_string());
                             }
+                            "prompt" if v["streamingBehavior"] == "steer" => {
+                                respond(&v, json!({"disposition": "queued"}));
+                                steered.push(v["message"].as_str().unwrap_or_default().to_string());
+                            }
                             "prompt" if v["streamingBehavior"].is_string() => {
                                 respond(&v, json!({"disposition": "queued"}));
                                 later.push(v["message"].as_str().unwrap_or_default().to_string());
@@ -961,6 +965,44 @@ fn pi_rpc(argv: &[String]) -> i32 {
                     script.scenario = "ok".into();
                 }
             }
+            // The run has ended but its `agent_settled` is late, as when pi's extensions take a
+            // while: a prompt sent meanwhile starts the next run (`started`) before the old
+            // run's `agent_settled` is printed. `get_state` is answered after that.
+            "late-settle" => {
+                voice.start(&session);
+                voice.say("first turn done");
+                emit(json!({"type": "agent_end", "messages": [], "willRetry": false}));
+                let window = script.arg.as_deref().and_then(|a| a.trim().parse().ok()).unwrap_or(4000u64);
+                let until = std::time::Instant::now() + Duration::from_millis(window);
+                let mut held = Vec::new();
+                while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+                    match lines.0.recv_timeout(left) {
+                        Ok(line) => {
+                            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                            match v["type"].as_str().unwrap_or("") {
+                                "prompt" | "steer" | "follow_up" => {
+                                    respond(&v, json!({"disposition": "started"}));
+                                    waiting.push(v["message"].as_str().unwrap_or_default().to_string());
+                                    break;
+                                }
+                                "get_state" => held.push(v),
+                                "abort" => respond(&v, Value::Null),
+                                _ => {}
+                            }
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                        Err(_) => {
+                            closed = true;
+                            break;
+                        }
+                    }
+                }
+                emit(json!({"type": "agent_settled", "aborted": false}));
+                for v in held {
+                    respond(&v, state(!waiting.is_empty(), 0));
+                }
+                continue;
+            }
             _ => {}
         }
         let code = perform(&script, &mut voice);
@@ -987,7 +1029,7 @@ impl Voice for CodexApp<'_> {
     fn start(&mut self, _session: &str) {}
     fn tool(&mut self, id: &str, kind: &str, title: &str, denied: bool) {
         let item = if kind == "edit" {
-            json!({"id": id, "type": "fileChange", "changes": [{"path": title, "kind": "add", "diff": ""}], "status": "inProgress"})
+            json!({"id": id, "type": "fileChange", "changes": [{"path": title, "kind": {"type": "add"}, "diff": ""}], "status": "inProgress"})
         } else {
             json!({"id": id, "type": "commandExecution", "command": title, "cwd": ".", "status": "inProgress"})
         };
@@ -1173,6 +1215,39 @@ fn codex_app_server(argv: &[String]) -> i32 {
                 if script.scenario == "work" {
                     script.scenario = "ok".into();
                 }
+            }
+            // Codex asks for more than the sandbox allows, and an MCP server asks for a form:
+            // the answers are reported in the final message.
+            "ask" => {
+                let ask = |id: &str, method: &str, params: Value| -> Value {
+                    emit(json!({"id": id, "method": method, "params": params}));
+                    for line in lines.0.iter() {
+                        let Ok(answer) = serde_json::from_str::<Value>(&line) else { continue };
+                        if answer["id"] == id {
+                            return answer;
+                        }
+                    }
+                    Value::Null
+                };
+                let granted = ask(
+                    "ask-1",
+                    "item/permissions/requestApproval",
+                    json!({"threadId": thread, "turnId": turn, "itemId": "p1", "cwd": ".", "reason": "write outside the workspace", "permissions": {"fileSystem": {"write": ["/etc"]}}}),
+                );
+                let form = ask(
+                    "ask-2",
+                    "mcpServer/elicitation/request",
+                    json!({"threadId": thread, "turnId": turn, "serverName": "s", "message": "Your name?"}),
+                );
+                let text = format!(
+                    "permissions={} elicitation={}",
+                    granted["result"]["permissions"], form["result"]["action"]
+                );
+                emit(
+                    json!({"method": "item/completed", "params": {"item": {"id": "msg", "type": "agentMessage", "text": text}, "turnId": turn}}),
+                );
+                emit(json!({"method": "turn/completed", "params": {"turn": {"id": turn, "status": "completed"}}}));
+                continue;
             }
             _ => {}
         }

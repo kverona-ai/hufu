@@ -538,7 +538,7 @@ $ hufu send --queue j_7k2m9x4qpd "after that, update the changelog"
 | Agent | 消息怎样送到 |
 |---|---|
 | Claude Code、pi、用 `codex-app` profile 的 Codex、ACP Agent | 直接送进正在运行的 Agent：Claude Code 的流式输入、pi 的 RPC 模式、Codex app server 的 `turn/steer` 和 `turn/interrupt`、ACP 会话的下一条 prompt |
-| 用 `codex` profile 的 Codex、Antigravity、Grok Build、Cursor | 虎符在当前工具调用结束后让 Agent 暂停，再带着消息续接它的会话 |
+| 用 `codex` profile 的 Codex、Antigravity、Grok Build、Cursor | 虎符在当前工具调用结束后像按 Ctrl-C 一样停下 Agent，再带着消息续接它的会话 |
 | print 模式的 Kimi Code | 它没法续接被停下的会话，所以打断时会带着任务和全部消息重新开始；文件里的工作保留 |
 
 - 作业还没开始时发的消息，会并入它的 prompt。作业已经结束后发的消息，会在一个新作业里接着做，

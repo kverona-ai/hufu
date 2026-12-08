@@ -324,20 +324,32 @@ impl<'a> Session<'a> {
         let id = msg.get("id").filter(|i| !i.is_null()).cloned();
         match (method, id) {
             // A request from the server: approvals, and anything this client does not offer.
-            (Some(method), Some(id)) => self.server_request(p, method, id),
+            (Some(method), Some(id)) => self.server_request(p, method, id, msg.get("params").unwrap_or(&Value::Null)),
             (Some(method), None) => self.notification(method, msg.get("params").unwrap_or(&Value::Null)),
             (None, Some(id)) => self.response(p, id.as_u64().unwrap_or(u64::MAX), &msg),
             (None, None) => {}
         }
     }
 
-    fn server_request(&mut self, p: &mut Streamed, method: &str, id: Value) {
+    fn server_request(&mut self, p: &mut Streamed, method: &str, id: Value, params: &Value) {
+        let full = self.req.permission == Tier::FullAccess;
         let reply = match method {
             // The item then completes as `declined`, which records the denied action.
             "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-                let allow = self.req.permission == Tier::FullAccess;
-                json!({"id": id, "result": {"decision": if allow { "accept" } else { "decline" }}})
+                json!({"id": id, "result": {"decision": if full { "accept" } else { "decline" }}})
             }
+            // More than the sandbox allows: granted only at full access; otherwise nothing is
+            // granted and the request counts as a denied action.
+            "item/permissions/requestApproval" => {
+                let asked = params.get("permissions").cloned().unwrap_or_else(|| json!({}));
+                if !full {
+                    let why = params.get("reason").and_then(Value::as_str).unwrap_or("more than the job's tier allows");
+                    self.c.deny(self.sink, "permissions", "other", why);
+                }
+                json!({"id": id, "result": {"permissions": if full { asked } else { json!({}) }, "scope": "turn"}})
+            }
+            // Nobody is there to fill in a form.
+            "mcpServer/elicitation/request" => json!({"id": id, "result": {"action": "decline", "content": null}}),
             other => json!({"id": id, "error": {"code": -32601, "message": format!("Hufu does not handle `{other}`")}}),
         };
         let _ = p.send_line(&reply.to_string());

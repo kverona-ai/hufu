@@ -228,10 +228,10 @@ How the message reaches the agent depends on what the agent can do:
 | Agent | Delivery |
 |---|---|
 | Claude Code (`claude-cli`) | Claude Code runs with streamed input (`--input-format stream-json`). A steer message is written to it at once and Claude reads it when its tool calls finish; an interrupt is Claude Code's own `interrupt` request, then the message. One process for the whole job |
-| pi (`pi`) | pi runs in RPC mode: `steer` for a steer message, `abort` and then a new prompt for an interrupt, a new prompt for a queued one. One process |
+| pi (`pi`) | pi runs in RPC mode: a prompt that steers for a steer message (pi reads it after its current tool calls), `abort` and then a new prompt for an interrupt, a new prompt for a queued one. One process |
 | Codex through its app server (`codex-app`) | `turn/steer` adds the message to the running turn, `turn/interrupt` stops it, `turn/start` begins the next. One process, one thread |
 | ACP agents (`acp`) | ACP v1 cannot add input to a running prompt, so Hufu cancels the prompt (`session/cancel`), at once for an interrupt and after the current tool calls for a steer message, and prompts the session again with the message. One process |
-| Codex (`codex-cli`), Antigravity, Grok Build, Cursor | These run one prompt per process. Hufu stops the agent after its current tool call (at once for an interrupt) and continues its session with the message |
+| Codex (`codex-cli`), Antigravity, Grok Build, Cursor | These run one prompt per process. Hufu stops the agent after its current tool call (at once for an interrupt) the way Ctrl-C does, and continues its session with the message |
 | Kimi Code (`kimi-cli`) | Kimi's print mode cannot continue a session it was stopped in. A steer or queued message waits for the turn to end; an interrupt starts the agent again with the task and every message so far. The files it changed stay |
 
 To run an agent that can take input while it works one prompt at a time instead, set

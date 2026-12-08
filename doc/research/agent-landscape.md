@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Research snapshot, refreshed for Hufu 1.1; the flags each adapter passes are in the [adapter contract](../technical/adapter-contract.md) |
-| **Verified on** | 2026-12-08 for messages while an agent works (section 3.10); 2026-12-07, against vendor documentation and changelogs (Codex 0.174.0, Claude Code 2.1.337, Antigravity 1.5.20, Kimi Code 2.9.0, pi 1.8.0, Grok Build 2.x). On 2026-11-20, on one macOS machine, the installed CLIs were asked for `--version`, `--help` and their model lists only: Codex 0.170.0, Claude Code 2.1.328, Antigravity 1.5.12. Kimi Code, pi, Cursor and Grok Build 2.x were not installed there. On 2026-12-07 the maintainer verified every adapter against the real, logged-in agents on their own Mac (section 6), and Hufu's job logs there showed Antigravity 1.5.25's `stream-json` output |
+| **Verified on** | 2026-12-08 for messages while an agent works (section 3.10), against the newest documentation and changelogs (Antigravity 1.5.26, Kimi Code 2.9.1) and the open protocol sources; 2026-12-07, against vendor documentation and changelogs (Codex 0.174.0, Claude Code 2.1.337, Antigravity 1.5.20, Kimi Code 2.9.0, pi 1.8.0, Grok Build 2.x). On 2026-11-20, on one macOS machine, the installed CLIs were asked for `--version`, `--help` and their model lists only: Codex 0.170.0, Claude Code 2.1.328, Antigravity 1.5.12. Kimi Code, pi, Cursor and Grok Build 2.x were not installed there. On 2026-12-07 the maintainer verified every adapter against the real, logged-in agents on their own Mac (section 6), and Hufu's job logs there showed Antigravity 1.5.25's `stream-json` output |
 | **Feeds into** | [Requirements](../requirements/requirements.md), [Adapter contract](../technical/adapter-contract.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md) |
 
 Hufu drives other coding agents as subprocesses. This document records what each target agent
@@ -448,17 +448,28 @@ Cursor forum's announcement, read on 2026-12-07. Evidence ✅ unless marked.
 ### 3.10 Messages while an agent works
 
 Checked on 2026-12-08 for `hufu send` ([ADR-0015](../adr/0015-talking-to-a-running-job.md)): what
-each agent accepts after its prompt, while it works.
+each agent accepts after its prompt, while it works. Checked again the same day against each
+vendor's newest documentation and, where the protocol is open source, against the source: the
+Codex app-server protocol (`codex-rs/app-server-protocol`, v2), the Claude Agent SDK for Python
+(`query.py`, `types.py`, `subprocess_cli.py`) and pi's RPC mode (`rpc-mode.ts`,
+`agent-session.ts`).
 
 | Agent | Input while it works | Stop and keep the session | Evidence |
 |---|---|---|---|
-| Claude Code | `--input-format stream-json`: user messages at any time. "A message you send during tool calls reaches Claude after those tool calls finish"; if the turn ends first, Claude starts a new turn for it. Each message may carry a `uuid`, and each `result` lists the ones it answered (`user_message_uuids`) | An `interrupt` control request: the turn ends with an `error_during_execution` result, the session goes on, and messages it had not read follow | ✅ |
+| Claude Code | `--input-format stream-json`: user messages at any time. "A message you send during tool calls reaches Claude after those tool calls finish"; if the turn ends first, Claude starts a new turn for it. Each message may carry a `uuid`, and each `result` lists the ones it answered (`user_message_uuids`). The SDK sends each message with `session_id: "default"`; Claude Code keeps its own session id. A background task's notification can start a turn after a `result` | An `interrupt` control request: the turn ends with an `error_during_execution` result, the session goes on, and messages it had not read follow (the `interrupt_receipt_v1` capability reports which are still queued). In print mode, SIGINT ends the turn properly; SIGTERM leaves it without a result | ✅ |
 | Claude Code, cost | In streamed mode each turn has its own `result`: `usage` covers that turn, `total_cost_usd` is the running total of the process | | ✅ |
-| Codex | `codex exec`: none. `codex app-server`: `turn/steer` with `threadId`, `input` and `expectedTurnId` adds input to the active turn, and fails when no turn is active or the id does not match | `turn/interrupt`; the turn ends with `turn/completed`, status `interrupted` | ◐ |
-| pi | RPC mode (`--mode rpc`, JSONL commands): `steer` (delivered after the current tool calls, before the next model call), `follow_up` (after pi stops), `prompt` with `streamingBehavior` | `abort`, answered once the session is idle. `agent_settled` says pi will not go on by itself; `get_state` reports `sessionId`, `isStreaming`, `pendingMessageCount` | ✅ |
-| ACP v1 agents | None during `session/prompt` | `session/cancel`; the prompt ends with `stopReason: cancelled` and the session can be prompted again. `kimi acp` refuses a second prompt while one runs (`turn.agent_busy`) | ✅ |
-| Antigravity, Grok Build, Cursor (headless) | None: one prompt per process | Stopping the process and resuming the session (`--resume`) is how Hufu continues; the vendors document resume, not resume after a stop | ❓ for the stop |
+| Codex | `codex exec`: none (Ctrl-C interrupts the turn). `codex app-server`: `turn/steer` with `threadId`, `input` and `expectedTurnId` adds input to the active turn, answers `{turnId}`, and fails when no turn is active or the id does not match. While a turn runs the server may ask the client: command and file-change approvals (`decision`), `item/permissions/requestApproval` (answered with the granted `permissions` and a `scope`), `mcpServer/elicitation/request` (`accept`, `decline` or `cancel`) and `item/tool/requestUserInput` | `turn/interrupt`; the turn ends with `turn/completed`, status `interrupted`. The server exits when its input closes | ✅ |
+| pi | RPC mode (`--mode rpc`, JSONL commands): `prompt` with `streamingBehavior: "steer"` is queued while pi streams (delivered after the current tool calls, before the next model call) and starts a run when pi is idle; the response says `started` or `queued`. The `steer` and `follow_up` commands only queue: sent to an idle pi, the message waits for the next prompt | `abort`, answered once the session is idle; it does not clear queued messages. `agent_settled` says pi will not go on by itself; `get_state` reports `sessionId`, `isStreaming`, `pendingMessageCount`. Closing stdin shuts pi down in order | ✅ |
+| ACP v1 agents | None during `session/prompt` | `session/cancel`; the prompt ends with `stopReason: cancelled` and the session can be prompted again. A permission request still open must be answered `cancelled`. `kimi acp` refuses a second prompt while one runs (`turn.agent_busy`) | ✅ |
+| Antigravity | `agy -p --input-format stream-json` reads prompts from stdin and runs one turn per message in one conversation, each after the previous `result`: no input during a turn. `agy acp` lists "steering a running turn by sending another prompt" (1.5.0) without saying what the second prompt does | SIGINT ends a print-mode run as `INTERRUPTED`; `--conversation` resumes it | ✅, ❓ for ACP steering |
+| Grok Build, Cursor (headless) | None: one prompt per process | Stopping the process and resuming the session (`--resume`) is how Hufu continues. The session id is known from the start: Grok takes `--session-id`, Cursor prints it in its first event. The vendors document resume, not resume after a stop | ❓ for the stop |
 | Kimi Code print mode | None | The session id is printed only when the run ends, so a stopped run cannot be resumed | ✅ |
+
+What Hufu does with this: Claude, pi and the Codex app server take a message into the running turn;
+an ACP agent gets `session/cancel` and then the message as its next prompt; a one-shot agent whose
+session can be resumed is stopped the way Ctrl-C stops it (SIGINT to its process group; SIGTERM
+after the grace period, then a kill) and resumed with the message. Kimi's print mode and agents
+without a session id get the message when their run ends.
 
 ## 4. Corrections to the earlier analysis
 
@@ -561,8 +572,9 @@ requests to the client (1.5.16).
 - Antigravity: <https://antigravity.google/docs/cli/headless>, <https://antigravity.google/docs/models?app=cli>, <https://antigravity.google/docs/cli/commands/effort/>, <https://github.com/google-antigravity/antigravity-cli/issues/76>
 - Kimi Code: <https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command.html>, <https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/configuration-files.html>, <https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars.html>, <https://www.kimi.com/code/docs/en/kimi-code/models.html>, <https://www.kimi.com/code/docs/en/kimi-code-cli/changelog.html>
 - Claude Code: <https://code.claude.com/docs/en/cli-reference>, <https://code.claude.com/docs/en/headless>, <https://code.claude.com/docs/en/model-config>, <https://code.claude.com/docs/en/changelog>, <https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode.md>, <https://code.claude.com/docs/en/agent-sdk/cost-tracking.md>
-- Codex app server: <https://learn.chatgpt.com/docs/app-server.md>
-- pi RPC mode: <https://docs.pi.dev/latest/rpc>, <https://docs.pi.dev/latest/rpc-commands>
+- Codex app server: <https://learn.chatgpt.com/docs/app-server.md>, protocol source <https://github.com/openai/codex/tree/main/codex-rs/app-server-protocol/src/protocol/v2>
+- Claude Agent SDK for Python (streamed input, interrupt): <https://github.com/anthropics/claude-agent-sdk-python/tree/main/src/claude_agent_sdk/_internal>
+- pi RPC mode: <https://docs.pi.dev/latest/rpc>, <https://docs.pi.dev/latest/rpc-commands>, source <https://github.com/badlogic/pi-mono/tree/main/packages/coding-agent/src/modes/rpc>
 - pi: <https://docs.pi.dev/latest/cli>, <https://docs.pi.dev/latest/providers>, <https://docs.pi.dev/latest/json>, <https://docs.pi.dev/latest/quickstart>, <https://pi.dev/changelog>
 - ZCode: <https://zcode.z.ai>
 - Grok Build: <https://docs.grok.com/build/overview.md>, <https://docs.grok.com/build/whats-new.md>, <https://docs.grok.com/build/cli/headless-scripting.md>, <https://docs.grok.com/build/cli/reference>, <https://docs.grok.com/build/modes-and-commands>, <https://docs.grok.com/build/features/permissions.md>, <https://docs.grok.com/build/features/sandbox.md>, <https://docs.grok.com/build/settings/reference.md>, <https://docs.grok.com/build/features/mcp-servers.md>, <https://docs.grok.com/build/enterprise.md>, <https://docs.grok.com/build/agents-window/models/grok-4-7.md>, <https://docs.grok.com/build/agents-window/models-and-pricing.md>

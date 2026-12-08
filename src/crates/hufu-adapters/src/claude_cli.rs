@@ -227,7 +227,8 @@ fn user_line(text: &str, uuid: &str) -> String {
     json!({
         "type": "user",
         "uuid": uuid,
-        "session_id": "",
+        // What the Agent SDK sends; Claude Code keeps its own session id.
+        "session_id": "default",
         "parent_tool_use_id": null,
         "message": {"role": "user", "content": text},
     })
