@@ -181,8 +181,8 @@ impl Server<'_> {
                 )
             }
             "ping" => done(json!({})),
-            // The handshake-free revision says how long a list may be kept; ours may change with
-            // the configuration, so not at all.
+            // The handshake-free revision says how long a list may be kept. Asking again costs
+            // nothing and a new Hufu brings a new list, so a host keeps none.
             "tools/list" | "resources/list" | "prompts/list" => {
                 let mut list = match method {
                     "tools/list" => json!({"tools": tools::list(self.child_of.is_some())}),
@@ -237,7 +237,7 @@ impl Server<'_> {
             }
             // Hufu never asks a host for input, so there is nothing to update.
             "tasks/update" => done(json!({})),
-            _ => None,
+            other => Some(error(&id, -32601, format!("method not found: {other}"))),
         }
     }
 

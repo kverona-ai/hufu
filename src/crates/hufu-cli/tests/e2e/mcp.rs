@@ -694,6 +694,8 @@ fn a_host_that_takes_tasks_gets_a_wait_as_one_and_its_outcome_when_a_job_ends() 
     // started anew, after the host was restarted, takes it up again.
     let unknown = host.request("tasks/get", json!({"taskId": "nothing~0", "_meta": tasks_meta()}));
     assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
+    let listed = host.request("tasks/list", json!({"_meta": tasks_meta()}));
+    assert_eq!(listed["error"]["code"], -32601, "a method of the extension Hufu does not serve is answered: {listed}");
     let open = call(&mut host, "hufu_wait", json!({"jobs": [hung]}));
     let open = open["taskId"].as_str().unwrap().to_string();
     drop(host);
