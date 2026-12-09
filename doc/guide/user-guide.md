@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Describes Hufu 1.2 as implemented. The examples in it are checked by the test suite where they are files under `doc/examples/` |
-| **Last updated** | 2026-12-08 (1.2.1: one-shot agents are stopped for a message the way Ctrl-C stops them; 1.2.0: talking to a running job with `hufu send` and `hufu_send`, the `codex-app` profile, `live_input`, a set lifetime for every job and file; 1.1.3: the caller as advisor, `hufu mission answer`, `hufu_mission_wait`, `hufu_mission_answer`; 1.1.2: automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
+| **Status** | Describes Hufu 1.3 as implemented. The examples in it are checked by the test suite where they are files under `doc/examples/` |
+| **Last updated** | 2026-12-09 (1.3.0: `hufu_wait` returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits as background tasks for Claude Code, `hufu logs -f` under Claude Code's Monitor tool, `hufu setup` after an update; 2026-12-08, 1.2.1: one-shot agents are stopped for a message the way Ctrl-C stops them; 1.2.0: talking to a running job with `hufu send` and `hufu_send`, the `codex-app` profile, `live_input`, a set lifetime for every job and file; 1.1.3: the caller as advisor, `hufu mission answer`, `hufu_mission_wait`, `hufu_mission_answer`; 1.1.2: automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
 | **Related** | [Agent install guide](agent-install.md), [Deployment](../deployment/deployment.md), [Technical design](../technical/technical-design.md), [Adapter contract](../technical/adapter-contract.md) |
 
 Everything you can do with Hufu, from the first command to missions and computer use.
@@ -114,6 +114,8 @@ What an update leaves alone:
 - **Agents that have Hufu connected.** Each keeps its old MCP server until that agent is
   restarted. Jobs it submits in the meantime already run with the new program. Restart the agent
   to get new tools.
+- **The Claude Code skill.** `hufu setup` wrote it, and `hufu update` does not rewrite it. Run
+  `hufu setup --agent claude` (with `--project` for a project's copy) to bring it up to date.
 
 When there is no release to download (none is published where Hufu looks, or it has no binary for
 this platform), `hufu update` builds from source with cargo instead and says that it does.
@@ -157,9 +159,9 @@ j_7k2m9x4qpd
 |---|---|
 | `hufu run [options] "<prompt>"` | Start a job. `-` reads the prompt from stdin, `--prompt-file` from a file, `-f` takes a [task file](#12-task-files) |
 | `hufu status [job]` | One job, or the active jobs plus the most recent ones. `--all`, `--state <s>`, `--mission <id>`, `--limit <n>` |
-| `hufu wait <job>...` | Block until the jobs have ended. `--timeout 10m` gives up waiting (the jobs go on), `--any` returns on the first one |
-| `hufu result <job>` | The final message, changed files, denied actions, check outcomes, usage. `--full` does not clip the message |
-| `hufu logs <job>` | Normalized events. `-f` follows, `--raw` prints the agent's own output, `--raw --stderr` its stderr |
+| `hufu wait <job>...` | Block until the jobs have ended. `--timeout 10m` gives up waiting (the jobs go on), `--any` returns on the first one to end (one that had already ended counts) |
+| `hufu result <job>` | The final message, changed files, denied actions, check outcomes, usage. A final message longer than `defaults.result_chars` keeps its start (a quarter) and its end (three quarters), where agents put their conclusion; `--full` prints all of it |
+| `hufu logs <job>` | Normalized events. `-f` prints each event as it happens and exits when the job ends, `--raw` prints the agent's own output, `--raw --stderr` its stderr |
 | `hufu cancel <job>...` | Stop the agent and everything it started. `--force` skips the grace period |
 | `hufu send <job> "<message>"` | Tell a job something while it works, the way you type into Claude Code while it works. `--interrupt` stops the agent first (Esc), `--queue` waits for its turn to end, `-w` waits for the result. See [Talking to a running job](#talking-to-a-running-job) |
 | `hufu resume <job> "<prompt>"` | A follow-up in the same agent session, as a new job. It keeps the workspace, the tier and the checks of the first job |
@@ -256,9 +258,14 @@ acceptance checks and the output schema. For any of those, start a new job.
   job takes up to 50 messages of up to 64 KiB each.
 - An interrupt never overrides a cancel or a timeout: `hufu cancel` and the time limits always win.
   Before a new turn starts, the previous agent process and everything it started have exited.
-- When the job ends with a message that could not reach the agent any more (the job failed, was
-  cancelled or ran out of time), the message is reported as `undelivered` and in the result's
-  warnings; send it again to continue in a new job.
+- When the job ends with a message the agent never took (the job failed, was cancelled or ran
+  out of time, perhaps while the message waited behind a turn that failed), the message is
+  reported as `undelivered`, and a warning in the result says when it was sent and how the job
+  ended, for example:
+
+  ```text
+  message <id>, sent <time>, was not delivered: the job ended (failed) before the agent took it; send it again to continue the session in a new job
+  ```
 - If the runner dies, the job is `lost` and its inbox closes. A job the daemon retries gets its
   inbox back, with every message folded into its prompt.
 
@@ -802,9 +809,9 @@ gpt-6.2-sol at high effort."
 `agent` and `prompt` are required. `model` and `effort` override the profile for this job only;
 see [Model and effort](#model-and-effort). With `"dry_run": true` the call returns the command
 line it would run (`launch`), the profile, tier and effort it resolved to, and any warnings, and
-starts nothing. The answer is otherwise a job id; the agent follows it with `hufu_wait` or
-`hufu_status` and reads `hufu_result`, whose `agent` block names the profile, model and effort
-that really ran.
+starts nothing. The answer is otherwise a job id; the agent follows it with `hufu_wait` (see
+[Hearing back from a job](#hearing-back-from-a-job)) or `hufu_status` and reads `hufu_result`,
+whose `agent` block names the profile, model and effort that really ran.
 
 **Two tasks side by side, on different executors.** "Have Codex fix the failing auth tests in a
 worktree, and at the same time have Antigravity update the API docs."
@@ -813,11 +820,12 @@ worktree, and at the same time have Antigravity update the API docs."
 // hufu_submit, twice
 { "agent": "codex", "prompt": "...", "permission": "workspace-write", "isolation": "worktree" }
 { "agent": "agy",   "prompt": "...", "permission": "workspace-write", "isolation": "worktree" }
-// then one hufu_wait
-{ "jobs": ["j_...", "j_..."], "timeout_s": 50 }
+// then one hufu_wait: it returns as soon as the first of the two has ended
+{ "jobs": ["j_...", "j_..."] }
 ```
 
 The agent is the commander here: it chose who gets which task, from what `hufu_agents` told it.
+It reports the job that ended first and waits again for the one in `pending`.
 
 **A correction while it works.** "Tell the Codex job to leave the public API alone." Then, a
 minute later: "Stop it, it is on the wrong file; it should start with src/auth/session.ts."
@@ -907,8 +915,89 @@ See [Advising a mission yourself](#advising-a-mission-yourself).
 tells you what would go and how much space that frees, and calls it again without `dry_run` once
 you agree. See [Freeing disk space](#freeing-disk-space).
 
+### Hearing back from a job
+
+"Tell me when the Codex job or the Antigravity job is done." The agent waits with `hufu_wait`:
+
+```jsonc
+// hufu_wait: `job` or `jobs`; `until` is "any" (the default) or "all"; `timeout_s`
+{ "jobs": ["j_7k2m9x4qpd", "j_3n8c5w1zte"] }
+
+// the answer, as soon as j_7k2m9x4qpd has ended
+{
+  "wait_timed_out": false,
+  "jobs": [
+    { "job": "j_7k2m9x4qpd", "state": "succeeded", "verdict": "accepted", "elapsed_s": 412,
+      "final_message": "All 214 tests pass. The token refresh now lives in src/auth/refresh.ts, with a test for the expired-token race.",
+      "final_message_chars": 111 /* , title, agent, profile, permission */ },
+    { "job": "j_3n8c5w1zte", "state": "running", "verdict": "unchecked", "elapsed_s": 415,
+      "last_activity": "edit docs/api/auth.md [completed]" /* , ... */ }
+  ],
+  "pending": ["j_3n8c5w1zte"],
+  "next": "hufu_result gives a finished job's whole outcome: final message, changed files, checks; 1 job is still running, not failed: call hufu_wait with {\"jobs\":[\"j_3n8c5w1zte\"]}"
+}
+```
+
+- **The first job that ends comes back at once.** With `until: any`, the default, the wait
+  returns as soon as one of its jobs has ended. A job that had already ended counts, so a
+  finished job never waits unseen behind a longer one. `"until": "all"` waits for every one.
+- **What the answer holds.** `jobs` shows each job the way `hufu_status` does. A job that ended
+  also brings `final_message`: the end of its final message, at most 1,500 characters, because
+  agents put their conclusion last, with `final_message_chars` for its whole length and
+  `final_message_clipped: true` when it was cut. `pending` lists the jobs still running, and
+  `next` says what to call next.
+- **The timeout.** `timeout_s` is 50 seconds by default and at most 600. `wait_timed_out: true`
+  means that nothing the call waited for happened in that time: the jobs are still running, not
+  failed.
+- **The whole outcome is in `hufu_result`.** A final message longer than `defaults.result_chars`
+  (4000 characters) keeps its first quarter and its last three quarters there, around a line that
+  says how many characters were left out, with `final_message_clipped`, `final_message_chars` and
+  a `note`. `"full": true` gives all of it.
+- **Other calls go on.** A wait runs on a thread of its own, so the agent's other calls are
+  answered while it waits. A host that gives up the call (`notifications/cancelled`) stops
+  the wait, and the call gets no answer; the jobs go on. When the host disconnects, the server
+  stops its waits and exits at once. `hufu_mission_wait` works the same way.
+
+**In Claude Code, a background task.** A host that supports MCP background tasks (the tasks
+extension, `io.modelcontextprotocol/tasks`) gets `hufu_wait` and `hufu_mission_wait` as a task:
+Hufu answers the call at once, and the host follows the task with `tasks/get` until the wait is
+over. Claude Code does this in the terminal and, from version 2.1.331, in the desktop app's local
+sessions and the VS Code extension. It moves the call to the background at once and, when a job
+ends, hands the answer to your agent as a task notification. Your agent goes on working instead
+of polling, and if it is idle when the answer arrives, it starts on it unprompted. Claude Code
+does this for calls of the main conversation, not in a one-shot `claude -p` run, and not for a
+server configured in Claude Desktop's `claude_desktop_config.json`; details are in the
+[agent landscape](../research/agent-landscape.md#311-mcp-background-tasks-in-claude-code).
+
+- As a task, a wait lasts until what it waits for happens (one job ended, or all of them with
+  `until: all`), whatever `timeout_s` says.
+- While it runs, `tasks/get` says what it waits for: each job's state, how many minutes it has
+  been running and its last activity.
+- Cancelling the task (`tasks/cancel`; in Claude Code, TaskStop or stopping it in `/tasks`, not
+  Esc) stops the wait, not the jobs.
+- The task's id names what it waits for, such as `hufu_wait.any.j_7k2m9x4qpd~0`. A Hufu MCP server
+  started anew, for example after Claude Code was restarted and resumed its session, takes the task
+  up again.
+
+A host without the extension gets the answers described above.
+
+**Watching a job live.** "Watch the Codex job and tell me as soon as it hits an error."
+`hufu logs <job> -f` prints each event as it happens and exits when the job ends. Run under
+Claude Code's Monitor tool, each line it prints reaches the agent as a notification;
+`grep --line-buffered` keeps only the lines that matter:
+
+```console
+$ hufu logs j_7k2m9x4qpd -f | grep --line-buffered -E 'state|answer|denied|error|warning'
+```
+
+A line reads `<seq>  <time>  <event>`, and the event starts with what it is: `state`, `says`,
+`answer` (the final message), `thinks`, a tool kind such as `edit` or `execute`, `permission`,
+`denied`, `plan`, `usage`, `message`, `turn`, `warning` or `error`. With `--json`, each event is
+one JSON line.
+
 `hufu mcp` speaks MCP over stdio and accepts the protocol revisions `2025-11-25`, `2025-06-18`,
-`2025-03-26` and `2024-11-05`, as well as the handshake-free revision `2026-07-28`.
+`2025-03-26` and `2024-11-05`, as well as the handshake-free revision `2026-07-28` with the tasks
+extension.
 
 ## 10. The daemon
 
@@ -950,7 +1039,7 @@ Values are read as YAML: `4`, `true`, `[a, b]`, `{k: v}`.
 | `defaults.timeout` | `30m` | Per attempt |
 | `defaults.inactivity_timeout` | `10m` | Stop a job whose agent has been silent this long |
 | `defaults.isolation` | `none` | Or `worktree` |
-| `defaults.result_chars` | `4000` | How much of the final message `hufu result` prints without `--full` |
+| `defaults.result_chars` | `4000` | How much of the final message `hufu result` and `hufu_result` show without `--full` (`full`): a longer one keeps its first quarter and its last three quarters |
 | `defaults.retry` | `{max_attempts: 1, on: [rate_limited], backoff: 15s}` | |
 | `limits.max_concurrent_jobs` | `4` | Across all agents |
 | `limits.per_profile.<name>` | none | Jobs of one profile at a time |
@@ -1088,7 +1177,7 @@ private.
 | `hufu update` says `cannot write next to ...` | The program was installed by another user or by a package manager. Run the update as that user, or run the install script again |
 | `hufu update` says `checksum mismatch` | The download is damaged or is not what the release published. Nothing was changed. Try again; if it repeats, do not install the file |
 | `hufu update` builds from source, or says `building from source needs Rust` | There is no release with a binary for this platform where Hufu looked. Install Rust from <https://rustup.rs>, or check `HUFU_DOWNLOAD_BASE` |
-| After `hufu update`, an agent still shows the old tools | Its MCP server was started before the update. Restart that agent |
+| After `hufu update`, an agent still shows the old tools | Its MCP server was started before the update. Restart that agent. For Claude Code, `hufu setup --agent claude` also brings its Hufu skill up to date |
 | Nothing works | `hufu doctor`, then `hufu doctor --self-test` |
 
 ## 16. Known limits
@@ -1103,7 +1192,8 @@ private.
 - **A lost job's agent process is not killed automatically.** Hufu will not kill by a process id
   that may have been reused. `hufu cancel --force <job>` does it on request.
 - **Cancelling during an acceptance command** takes effect when that command ends.
-- **`hufu_wait` over MCP blocks that connection** until it returns; keep its timeout short, as its
-  description tells the calling agent.
+- **A host without MCP background tasks has to ask again.** There `hufu_wait` answers after at most
+  `timeout_s` (600 seconds at most), and the agent calls it again while the jobs run; Hufu sends
+  nothing on its own when a job ends.
 - **Windows.** A cancelled agent is stopped by ending its process tree at once, since there is no
   polite signal to send. Processes that outlived their parent are not found by that.

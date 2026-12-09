@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Research snapshot, refreshed for Hufu 1.1; the flags each adapter passes are in the [adapter contract](../technical/adapter-contract.md) |
-| **Verified on** | 2026-12-08 for messages while an agent works (section 3.10), against the newest documentation and changelogs (Antigravity 1.5.26, Kimi Code 2.9.1) and the open protocol sources; 2026-12-07, against vendor documentation and changelogs (Codex 0.174.0, Claude Code 2.1.337, Antigravity 1.5.20, Kimi Code 2.9.0, pi 1.8.0, Grok Build 2.x). On 2026-11-20, on one macOS machine, the installed CLIs were asked for `--version`, `--help` and their model lists only: Codex 0.170.0, Claude Code 2.1.328, Antigravity 1.5.12. Kimi Code, pi, Cursor and Grok Build 2.x were not installed there. On 2026-12-07 the maintainer verified every adapter against the real, logged-in agents on their own Mac (section 6), and Hufu's job logs there showed Antigravity 1.5.25's `stream-json` output |
+| **Status** | Research snapshot, refreshed for Hufu 1.1, with Claude Code's MCP background tasks for 1.3 (section 3.11); the flags each adapter passes are in the [adapter contract](../technical/adapter-contract.md) |
+| **Verified on** | 2026-12-09 for Claude Code's MCP background tasks (section 3.11), against its MCP documentation and changelog, the tasks extension's specification and the Claude Code 2.1.337 binary bundled with the Claude desktop app; 2026-12-08 for messages while an agent works (section 3.10), against the newest documentation and changelogs (Antigravity 1.5.26, Kimi Code 2.9.1) and the open protocol sources; 2026-12-07, against vendor documentation and changelogs (Codex 0.174.0, Claude Code 2.1.337, Antigravity 1.5.20, Kimi Code 2.9.0, pi 1.8.0, Grok Build 2.x). On 2026-11-20, on one macOS machine, the installed CLIs were asked for `--version`, `--help` and their model lists only: Codex 0.170.0, Claude Code 2.1.328, Antigravity 1.5.12. Kimi Code, pi, Cursor and Grok Build 2.x were not installed there. On 2026-12-07 the maintainer verified every adapter against the real, logged-in agents on their own Mac (section 6), and Hufu's job logs there showed Antigravity 1.5.25's `stream-json` output |
 | **Feeds into** | [Requirements](../requirements/requirements.md), [Adapter contract](../technical/adapter-contract.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md) |
 
 Hufu drives other coding agents as subprocesses. This document records what each target agent
@@ -473,6 +473,60 @@ session can be resumed is stopped the way Ctrl-C stops it (SIGINT to its process
 after the grace period, then a kill) and resumed with the message. Kimi's print mode and agents
 without a session id get the message when their run ends.
 
+### 3.11 MCP background tasks in Claude Code
+
+Checked on 2026-12-09 for `hufu_wait` and `hufu_mission_wait` as background tasks
+([technical design, section 11](../technical/technical-design.md#11-mcp-server)), with Claude Code
+as the host. Sources: Claude Code's MCP page (`code.claude.com/docs/en/mcp`, its sections on MCP
+tasks), the changelog entry that introduced them (`claude.com/changelog/claude-code-mcp-tasks`) and
+the extension's specification (SEP-2663). 🖥 here marks what the Claude Code 2.1.337 binary
+bundled with the Claude desktop app contains, read from its strings on 2026-12-09, not the output
+of a run.
+
+- **The extension.** `io.modelcontextprotocol/tasks`, for protocol revision `2026-07-28`; a server
+  lists it under `capabilities.extensions` of its `server/discover` result ✅. Claude Code 2.1.337
+  knows it by that name 🖥 and does not use the experimental tasks of revision `2025-11-25`
+  (`capabilities.tasks`, `tasks/result`, `tasks/list`) 🖥.
+- **When a server may answer with a task.** Only when the `tools/call` request carries the
+  extension in `params._meta["io.modelcontextprotocol/clientCapabilities"].extensions`; otherwise
+  Claude Code fails the call with the tool error `Unsupported result type 'task' for tools/call`
+  ✅. It leaves the key out of a call it would not move to the background 🖥.
+- **Shapes.** A task answer is a `CreateTaskResult` with `resultType: "task"`, `taskId`, `status`,
+  `createdAt`, `lastUpdatedAt` and `ttlMs` (a number or `null`), optionally `statusMessage` and
+  `pollIntervalMs` ✅. `tasks/get` answers with `resultType: "complete"`, the task's fields and,
+  by status, `result` (`completed`) or `error` (`failed`); a tool result with `isError: true` still
+  counts as `completed` ✅. `tasks/cancel` answers with `resultType: "complete"` ✅. Claude Code
+  accepts the statuses `working`, `input_required`, `completed`, `failed` and `cancelled`, and
+  task ids of printable ASCII without spaces 🖥.
+- **What Claude Code does with a task.** It moves the call to the background right away ✅; the
+  model gets a placeholder tool result saying that the tool "started server-side task" and that it
+  keeps running in the background 🖥. It polls `tasks/get`, with `pollIntervalMs` clamped to 250 to
+  30000 ms (2000 when absent) ✅, and `/tasks` shows the latest `statusMessage` ✅. When the task
+  ends, the result goes to Claude as a task notification, not into the transcript, and a Claude
+  that is idle starts on it unprompted ✅; `isError: true` is reported as a failure ✅. TaskStop,
+  or stopping it in `/tasks`, sends `tasks/cancel`; Esc does not ✅. `tasks/result`, `tasks/list`
+  and `notifications/tasks` are not used ✅. An unknown task (`-32602`) is asked about again for
+  about five minutes before the outcome is reported as unknown ✅. On `--resume` Claude Code polls
+  the old task id again once the server is connected ✅.
+- **Progress notifications** only reset Claude Code's idle timer and drive its progress display;
+  they never become model input 🖥.
+- **Where it applies.** In the terminal, and from 2.1.331 in local sessions of the desktop app and
+  in the VS Code extension, in a session that fetches feature flags ✅. Only on a connection that
+  negotiated `2026-07-28` (`MCP_SDK_GENERATION=v1` or `MCP_PROTOCOL_NEGOTIATION=legacy` rule it
+  out) ✅. Not in a one-shot `claude -p` run; the Agent SDK and `claude -p --input-format
+  stream-json` need `CLAUDE_AUTO_BACKGROUND_TASKS=1` ✅. Calls of the main conversation only; a
+  subagent's calls only in an interactive terminal from 2.1.331, behind a flag ✅. A server from
+  `claude_desktop_config.json` gets no tasks ✅. `CLAUDE_CODE_DISABLE_MCP_TASKS` turns them off 🖥.
+- **Hufu's own connection.** Claude Code's MCP log for Hufu on the maintainer's Mac showed
+  revision `2026-07-28` negotiated, and that Hufu's `tools/list` lacked the `ttlMs` and
+  `cacheScope` that revision requires (Claude Code filled them in) 🖥 (2026-12-09).
+
+What Hufu does with this: on a request that names the extension, `hufu_wait` and
+`hufu_mission_wait` answer at once with a task whose id names what it waits for, so that a new
+Hufu process can answer `tasks/get` after `--resume`; the outcome goes into `tasks/get`, and no
+progress notifications are sent. `tasks/cancel` stops the wait, not the jobs. The lists carry
+`ttlMs: 0` and `cacheScope: "private"`.
+
 ## 4. Corrections to the earlier analysis
 
 The project was scoped from an earlier conversation. Checking it against primary sources changed
@@ -575,6 +629,8 @@ requests to the client (1.5.16).
 - Kimi Code: <https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command.html>, <https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/configuration-files.html>, <https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars.html>, <https://www.kimi.com/code/docs/en/kimi-code/models.html>, <https://www.kimi.com/code/docs/en/kimi-code-cli/changelog.html>
 - Claude Code: <https://code.claude.com/docs/en/cli-reference>, <https://code.claude.com/docs/en/headless>, <https://code.claude.com/docs/en/model-config>, <https://code.claude.com/docs/en/changelog>, <https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode.md>, <https://code.claude.com/docs/en/agent-sdk/cost-tracking.md>
 - Codex app server: <https://learn.chatgpt.com/docs/app-server.md>, protocol source <https://github.com/openai/codex/tree/main/codex-rs/app-server-protocol/src/protocol/v2>
+- Claude Code MCP tasks: <https://code.claude.com/docs/en/mcp>, <https://claude.com/changelog/claude-code-mcp-tasks>
+- MCP tasks extension (SEP-2663): <https://modelcontextprotocol.io/seps/2663-tasks-extension>
 - Claude Agent SDK for Python (streamed input, interrupt): <https://github.com/anthropics/claude-agent-sdk-python/tree/main/src/claude_agent_sdk/_internal>
 - pi RPC mode: <https://docs.pi.dev/latest/rpc>, <https://docs.pi.dev/latest/rpc-commands>, source <https://github.com/badlogic/pi-mono/tree/main/packages/coding-agent/src/modes/rpc>
 - pi: <https://docs.pi.dev/latest/cli>, <https://docs.pi.dev/latest/providers>, <https://docs.pi.dev/latest/json>, <https://docs.pi.dev/latest/quickstart>, <https://pi.dev/changelog>

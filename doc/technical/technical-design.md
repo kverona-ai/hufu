@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Describes Hufu 1.2 as implemented |
-| **Last updated** | 2026-12-08 (1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
+| **Status** | Describes Hufu 1.3 as implemented |
+| **Last updated** | 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
 | **Related** | [Architecture](../architecture/architecture.md), [Adapter contract](adapter-contract.md), [Requirements](../requirements/requirements.md), [User guide](../guide/user-guide.md) |
 
 This document turns the [architecture](../architecture/architecture.md) into concrete formats and
@@ -195,7 +195,12 @@ generated from the same definitions. What matters to callers that are agents or 
 - `hufu run` prints the job id and returns as soon as the job is recorded and its runner started.
   `--wait` blocks until a terminal state and prints the result.
 - `hufu result` is compact by default: state, verdict, final message clipped to
-  `defaults.result_chars`, changed files, denied actions, warnings. `--full` returns everything.
+  `defaults.result_chars`, changed files, denied actions, warnings. A longer final message keeps
+  its first quarter and its last three quarters around a line that says how much was left out
+  (`runner::clip_middle`), because agents put their conclusion last. `--full` returns everything.
+- `hufu wait` blocks until every job has ended or, with `--any`, until one has (a job that had
+  already ended counts), or until `--timeout` runs out. `runner::wait_jobs` does this for the CLI
+  and the MCP server alike.
 - `--json` makes every command print one document with a `v` field. An error is then
   `{"v": 1, "error": {"kind", "message"}}` with the usual exit code.
 - Every error message says what was wrong, where, and what would be accepted.
@@ -264,7 +269,9 @@ What writes each file and when it goes: [storage](storage.md).
 - **`state.json`** holds the state, verdict, reason, the profile that is running, runner and agent
   process ids, times, heartbeat, attempt number, last activity and the resolved agent version.
 - **Ordering.** `result.json` is written before `state.json` turns terminal, so a waiter that sees
-  a terminal state always finds the result.
+  a terminal state always finds the result. The runner builds the result from a copy of the state
+  and marks its shared state terminal only once `result.json` is on disk, because the watchdog
+  saves the shared state on its own.
 - **No secrets.** `spec.json` records the names of passed-through environment variables, not values.
 
 ## 7. Events and results
@@ -393,6 +400,8 @@ withdraws a message by deleting it. Exactly one of the two succeeds.
   the job in a new one. A job never waits for a message.
 - **Ending.** The result counts `turns`. Messages still waiting when the job ends (it failed, was
   cancelled or timed out) are reported as `undelivered` events and warnings, and the inbox closes.
+  A message can wait since long before the end, queued behind a turn that failed, so each warning
+  says when the message was sent and in which state the job ended.
   A lost job's inbox is closed by whoever marks it lost; the daemon reopens it when it requeues
   the job, and the new attempt's prompt carries every message.
 - **Time.** The job's `timeout` runs from the start of its first turn and covers all of them;
@@ -562,9 +571,54 @@ the CLI, so it works with or without one.
 | Configuration | `hufu_config_get`, `hufu_config_set`, `hufu_profile_set`, `hufu_profile_remove`, `hufu_pool_set`, `hufu_pool_remove`, `hufu_init`, `hufu_setup` |
 | Health and disk | `hufu_doctor`, `hufu_prune` |
 
-- **No tool call lasts as long as a job.** `hufu_submit` returns the id at once. `hufu_wait` blocks
-  for a bounded time (default 50 s, at most 600 s) and then answers `wait_timed_out: true`, which
-  its description tells the caller to read as "still running".
+- **Waiting.** `hufu_submit` returns the id at once. `hufu_wait` blocks until one of its jobs has
+  ended (`until: any`, the default; a job that had already ended counts) or every one has
+  (`until: all`), or until `timeout_s` (default 50 s, at most 600 s) runs out. It answers with
+  `wait_timed_out` (true when what it waited for did not happen in time, which its description
+  tells the caller to read as "still running"), `jobs`, `pending` (the ids still running) and
+  `next` (the calls to make next). A job that ended carries the last 1,500 characters of its final
+  message (`runner::clip_start`), with `final_message_chars` and `final_message_clipped`, so the
+  conclusion arrives with the news. `hufu_result` clips with `runner::clip_middle` like
+  `hufu result`, adds `final_message_clipped`, `final_message_chars` and a `note`, and gives all
+  of it with `full: true`.
+- **Waits on their own thread.** `hufu_wait` and `hufu_mission_wait` are the tools that block.
+  Called on their own (not in a batch), each runs on a scoped thread of its own, so the loop
+  that reads requests goes on answering other calls. The thread is registered under the request
+  id with a stop flag. `notifications/cancelled` for that id sets the flag; the wait returns at
+  its next look (within 250 ms) and its answer is dropped, since a cancelled request gets none.
+  When stdin closes, every flag is set and the server exits without waiting out a call. Answers
+  from all threads go through one lock on stdout, one line each.
+- **Background tasks.** The server implements the MCP tasks extension
+  (`io.modelcontextprotocol/tasks`) of the revision `2026-07-28`. `server/discover` lists it under
+  `capabilities.extensions` (not in child mode). A `tools/call` of `hufu_wait` or
+  `hufu_mission_wait` whose `params._meta["io.modelcontextprotocol/clientCapabilities"].extensions`
+  names the extension is answered at once with a task: `resultType: "task"`, `taskId`,
+  `status: "working"`, `createdAt`, `lastUpdatedAt`, `pollIntervalMs: 3000` and `ttlMs: null`.
+  The wait runs on its own thread without a time limit, whatever `timeout_s` says, since it holds
+  no call open.
+  - `tasks/get` answers with the task. While it works, `statusMessage` says what it waits for
+    (for `hufu_wait` each job's id, state, minutes running and last activity; for
+    `hufu_mission_wait` the mission's state; at most 600 characters). Once the wait is over,
+    `status: "completed"` and `result` holds the tool's answer, the same `CallToolResult` a
+    synchronous call gets.
+  - `tasks/cancel` stops the wait, not the jobs: the task turns `cancelled`, and an answer that
+    comes later does not replace that. `tasks/update` is answered and changes nothing, since Hufu
+    never asks the host for input.
+  - **Revival.** A task id names the tool and what it waits for:
+    `hufu_wait.<until>.<job>...~<n>` or `hufu_mission_wait.<mission>~<n>`. A server started anew,
+    after the host was restarted and resumed its session, does not know the task; on `tasks/get`
+    it decodes the id, starts the same wait again and answers as if it had opened it. Claude Code
+    polls the old id again after `--resume`, and asks about an unknown task for about five minutes
+    before it reports the outcome as unknown. When a job
+    or mission reference holds anything but letters, digits, `_` and `-`, or the id would pass 128
+    characters, the task gets an id that names nothing (`hufu_wait~<pid>-<n>`); a new server
+    answers `tasks/get` for it with `-32602`, as for any task it does not know.
+  - When the host disconnects, every task's wait is stopped.
+  - Hufu sends no progress notifications: Claude Code, the host that uses this, never shows them
+    to the model. It moves such a call to the background and hands the model the result as a task
+    notification when the task completes; where and how is in the
+    [agent landscape](../research/agent-landscape.md#311-mcp-background-tasks-in-claude-code).
+  - A host whose request does not name the extension gets the synchronous answers above.
 - **Results are structured.** A tool answers with text and, for objects, the same value as
   `structuredContent`. Failures are tool results with `isError: true` and Hufu's error kind, so
   the calling model can read and react to them; protocol errors are reserved for the protocol.
@@ -572,9 +626,13 @@ the CLI, so it works with or without one.
   agents registers with every agent found, exactly like `hufu setup`.
 - **Protocol.** Newline-delimited JSON-RPC 2.0. Handshake revisions `2025-11-25`, `2025-06-18`,
   `2025-03-26` and `2024-11-05`; the handshake-free revision `2026-07-28`, where each request
-  names its revision and results carry `resultType: "complete"`; `server/discover`; batches.
-  Errors: `-32700` parse, `-32601` unknown method, `-32602` unknown tool or bad arguments, `-32022`
-  unsupported revision.
+  names its revision and results carry `resultType: "complete"` (or `"task"`, above);
+  `server/discover`, which also carries the server info in
+  `_meta["io.modelcontextprotocol/serverInfo"]`; batches. On `2026-07-28`, `tools/list`,
+  `resources/list` and `prompts/list` carry `ttlMs: 0` and `cacheScope: "private"`, so a host
+  asks again rather than keep them.
+  Errors: `-32700` parse, `-32601` unknown method, `-32602` unknown tool, bad arguments or unknown
+  task, `-32022` unsupported revision.
 - **Child mode.** `hufu mcp --child-of <job>` serves exactly one tool, `computer_use`, to the
   executor of that job (section 12).
 - A panic inside one tool is answered as a tool error; the server and the host's session go on.

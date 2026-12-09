@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | M0 to M5 are implemented, the adapters follow each agent's documentation as of 2026-12-08, and Hufu 1.2.1 is the current stable release (1.0.0 was the first). Every adapter has been verified by the maintainer against the real, logged-in agents on their own Mac |
-| **Last updated** | 2026-12-08 (1.2.1: fixes for messages to a running job after a check against every agent's newest documentation and a run with the real Antigravity; 1.2.0: talking to a running job, `codex-app`, a set lifetime for every file; 1.1.3: the caller as advisor, for hosts such as Claude Desktop; 2026-12-07, 1.1: Grok Build adapter after Cursor's merge into it, Codex approvals pinned, Fable 5.2, ACP speed option; every adapter verified against the real agents) |
+| **Status** | M0 to M5 are implemented, the adapters follow each agent's documentation as of 2026-12-08, and Hufu 1.3.0 is the current stable release (1.0.0 was the first). Every adapter has been verified by the maintainer against the real, logged-in agents on their own Mac |
+| **Last updated** | 2026-12-09 (1.3.0: outcomes reach the caller: a wait returns with the first job that ends and the end of its answer, results keep the end of long answers, waits run as background tasks for Claude Code; 2026-12-08, 1.2.1: fixes for messages to a running job after a check against every agent's newest documentation and a run with the real Antigravity; 1.2.0: talking to a running job, `codex-app`, a set lifetime for every file; 1.1.3: the caller as advisor, for hosts such as Claude Desktop; 2026-12-07, 1.1: Grok Build adapter after Cursor's merge into it, Codex approvals pinned, Fable 5.2, ACP speed option; every adapter verified against the real agents) |
 | **Related** | [Requirements](requirements/requirements.md), [Architecture](architecture/architecture.md), [User guide](guide/user-guide.md) |
 
 The milestones were planned so that each would be useful on its own. The project owner then asked
@@ -107,7 +107,7 @@ executors (2026-12-07).
 |---|---|
 | Concurrency limits, global and per profile, enforced with and without the daemon | FR-32 |
 | Optional daemon: ordered queue, restart of lost jobs, pruning | FR-46 |
-| MCP server with 22 tools (23 since 1.0, with `hufu_models`; 24 since 1.1.2, with `hufu_prune`; 26 since 1.1.3, with `hufu_mission_wait` and `hufu_mission_answer`; 27 since 1.2.0, with `hufu_send`), including configuration tools | FR-45, FR-58, FR-59 |
+| MCP server with 22 tools (23 since 1.0, with `hufu_models`; 24 since 1.1.2, with `hufu_prune`; 26 since 1.1.3, with `hufu_mission_wait` and `hufu_mission_answer`; 27 since 1.2.0, with `hufu_send`), including configuration tools; since 1.3.0 waits run as background tasks for hosts that take them | FR-45, FR-58, FR-59, FR-69 |
 | Retry policies | FR-10 |
 | Several accounts per agent, pools with failover, round-robin and least-busy | FR-60 to FR-62 |
 | One-command setup: `hufu up`, `hufu init`, `hufu setup` for five hosts (six since 1.1, with Grok Build); install scripts; an [install guide written for agents](guide/agent-install.md), found through `AGENTS.md` and `llms.txt` | FR-63, FR-64, FR-66 |
@@ -208,6 +208,20 @@ install scripts and `hufu update` now serve it.
 | A job never waits for messages, never loses one, and its time limit spans all its turns; a message to an ended job continues it in a new job, with a worktree that was cleaned up brought back from its branch | |
 | A set lifetime for everything Hufu writes: work nobody can finish ends as `abandoned`, branches with no commit of their own go with their worktree, logs are capped, leftovers are swept | [Storage](technical/storage.md) |
 | 1.2.1: a message to pi that arrives as its run ends starts the next run in the same process; Codex's app server gets answers to permission and form requests; one-shot agents are stopped for a message the way Ctrl-C stops them; Antigravity's report of that stop is not an error; ACP usage adds up each turn's tokens | Checked against every agent's newest documentation and, for Antigravity 1.5.26, `agy` and `agy acp` on the maintainer's Mac |
+
+## 1.3.0. Outcomes reach the caller
+
+**State: released.**
+
+| Delivered | Notes |
+|---|---|
+| `hufu_wait` returns as soon as one of its jobs has ended (a job that had already ended counts), with `pending` and `next`; `until: all` waits for every one | FR-69. Before, it waited for the jobs one after another, so the first to end was seen only when all had |
+| A job that ended brings the end of its final message, at most 1,500 characters, in the wait's answer | Agents put their conclusion last |
+| `hufu_result` and `hufu result` keep the start and the end of a long final message instead of its first `defaults.result_chars` characters | `full: true`, `--full` for all of it |
+| `hufu_wait` and `hufu_mission_wait` run on a thread of their own: a long wait holds up no other call, a cancelled one stops, and the server exits at once when the host leaves | |
+| The MCP tasks extension: a host that takes background tasks gets a wait answered at once with a task and follows it with `tasks/get`; a server started anew takes a task up again | Claude Code hands the outcome to the model as a task notification: in the terminal, and from 2.1.331 in the desktop app's local sessions and VS Code; see the [agent landscape, section 3.11](research/agent-landscape.md#311-mcp-background-tasks-in-claude-code) |
+| `hufu logs <job> -f` under Claude Code's Monitor tool brings each event to the model as it happens | |
+| An undelivered message's warning says when it was sent and how the job ended; the result is on disk before the state turns terminal | |
 
 ## Later
 

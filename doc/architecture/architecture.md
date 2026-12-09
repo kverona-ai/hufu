@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Describes Hufu 1.2 as implemented |
-| **Last updated** | 2026-12-08 (1.2.0: the `codex-app` adapter and messages to a running job; 2026-12-07: Grok Build adapter; earlier: as built, with an optional daemon, MCP server in the core, accounts and pools, setup, three platforms) |
+| **Status** | Describes Hufu 1.3 as implemented |
+| **Last updated** | 2026-12-09 (1.3.0: waits in the MCP server; 2026-12-08, 1.2.0: the `codex-app` adapter and messages to a running job; 2026-12-07: Grok Build adapter; earlier: as built, with an optional daemon, MCP server in the core, accounts and pools, setup, three platforms) |
 | **Related** | [Requirements](../requirements/requirements.md), [Technical design](../technical/technical-design.md), [ADRs](../adr/README.md) |
 
 This document describes the shape of the system: its parts, how they talk to each other, what
@@ -118,7 +118,7 @@ flowchart TB
 | Component | Responsibility | Does not do |
 |---|---|---|
 | **CLI** | Parse commands, print human or JSON output, set exit codes | Hold any business logic |
-| **MCP server** | Expose the same operations as MCP tools, including missions and configuration; submit returns immediately | Wait on long jobs inside a tool call |
+| **MCP server** | Expose the same operations as MCP tools, including missions and configuration; submit returns immediately; a wait returns with the first job that ends, runs on a thread of its own, and runs as a background task for hosts that take one | Hold a call open for as long as a job runs: a wait answers within its timeout, or at once with a task the host follows |
 | **Spec validator** | Normalize a task spec, apply profile defaults, check it against the profile's capabilities | Run anything |
 | **Profile and capability registry** | Load configuration, resolve profiles to adapters, cache what each adapter declares it can do | Decide scheduling |
 | **Scheduling** | Apply concurrency limits through slot files, order pool members, release jobs whose dependencies are met. Lives in each runner; the optional daemon adds strict ordering | Talk to agents |
