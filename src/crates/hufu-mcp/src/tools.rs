@@ -128,10 +128,10 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "hufu_wait",
         title: "Wait for jobs",
-        description: "Blocks until the job (or all of `jobs`) reached a terminal state, or until the timeout. `wait_timed_out: true` means still running, not failed. Keep timeouts short and call again.",
+        description: "Blocks until one of the jobs has ended (`until: all` waits for every one), or until the timeout, then gives each job's state; a job that ended also brings the end of its final message. `pending` lists the jobs still running: wait for those next. `wait_timed_out: true` means nothing ended yet, not that anything failed: call again. Read a finished job's whole outcome with hufu_result.",
         schema: || {
             obj(
-                json!({"job": {"type": "string"}, "jobs": {"type": "array", "items": {"type": "string"}}, "timeout_s": {"type": "integer", "minimum": 1, "maximum": 600, "description": "Default 50."}}),
+                json!({"job": {"type": "string"}, "jobs": {"type": "array", "items": {"type": "string"}}, "until": {"type": "string", "enum": ["any", "all"], "description": "any (the default): return as soon as one of the jobs has ended, so none waits unseen behind a longer one. all: once every job has ended."}, "timeout_s": {"type": "integer", "minimum": 1, "maximum": 600, "description": "Default 50."}}),
                 &[],
             )
         },
@@ -139,7 +139,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "hufu_result",
         title: "Job result",
-        description: "The result of a finished job: state, verdict, final message, structured output, changed files, denied actions, tally outcomes, usage. The final message is clipped unless `full` is set.",
+        description: "The result of a finished job: state, verdict, final message, structured output, changed files, denied actions, tally outcomes, usage. A long final message keeps its start and its end (where agents put their conclusion) unless `full` is set.",
         schema: || obj(json!({"job": {"type": "string"}, "full": {"type": "boolean"}}), &["job"]),
     },
     Tool {
@@ -426,7 +426,35 @@ impl Server<'_> {
     }
 }
 
-pub fn call(server: &Server, name: &str, args: &Value) -> Result<Value> {
+/// How much of a finished job's final message hufu_wait shows: its end, where the conclusion is.
+const WAIT_MESSAGE_CHARS: usize = 1500;
+
+/// A job as hufu_wait shows it: the compact view, and for a job that ended the end of its final
+/// message, so the outcome arrives with the news that the job ended.
+fn wait_view(server: &Server, state: &JobState) -> Value {
+    let mut v = job_view(state);
+    if !state.state.is_terminal() {
+        return v;
+    }
+    let message = runner::result_of(&server.home, &state.id).ok().flatten().and_then(|r| r.final_message);
+    match message {
+        Some(message) => {
+            v["final_message_chars"] = json!(message.chars().count());
+            match runner::clip_start(&message, WAIT_MESSAGE_CHARS) {
+                Some(end) => {
+                    v["final_message"] = json!(end);
+                    v["final_message_clipped"] = json!(true);
+                }
+                None => v["final_message"] = json!(message),
+            }
+        }
+        None => v["final_message"] = Value::Null,
+    }
+    v
+}
+
+/// Runs a tool. `stop` answers true once the host cancelled the call; tools that block check it.
+pub fn call(server: &Server, name: &str, args: &Value, stop: &dyn Fn() -> bool) -> Result<Value> {
     let home = &server.home;
     let adapters = server.adapters;
     match name {
@@ -520,16 +548,40 @@ pub fn call(server: &Server, name: &str, args: &Value) -> Result<Value> {
             if ids.is_empty() {
                 return Err(HufuError::usage("give `job` or `jobs`"));
             }
+            let mut seen = std::collections::BTreeSet::new();
+            ids.retain(|id| seen.insert(id.clone()));
+            let any = match text(args, "until") {
+                None | Some("any") => true,
+                Some("all") => false,
+                Some(other) => return Err(HufuError::usage(format!("`until` is any or all, not `{other}`"))),
+            };
             let limit = Duration::from_secs(args.get("timeout_s").and_then(Value::as_u64).unwrap_or(50).clamp(1, 600));
-            let started = Instant::now();
-            let mut views = Vec::new();
-            let mut pending = false;
-            for id in &ids {
-                let state = runner::wait(home, id, Some(limit.saturating_sub(started.elapsed())))?;
-                pending |= !state.state.is_terminal();
-                views.push(job_view(&state));
+            let (states, end) = runner::wait_jobs(home, &ids, any, Some(limit), stop)?;
+            let pending: Vec<&str> = states.iter().filter(|s| !s.state.is_terminal()).map(|s| s.id.as_str()).collect();
+            let ended = states.len() - pending.len();
+            let mut next = Vec::new();
+            if ended > 0 {
+                next.push(
+                    "hufu_result gives a finished job's whole outcome: final message, changed files, checks"
+                        .to_string(),
+                );
             }
-            Ok(json!({"wait_timed_out": pending, "jobs": views}))
+            if !pending.is_empty() {
+                next.push(format!(
+                    "{} still running, not failed: call hufu_wait with {}",
+                    if pending.len() == 1 { "1 job is" } else { "these jobs are" },
+                    json!({"jobs": pending})
+                ));
+            }
+            let mut v = json!({
+                "wait_timed_out": end != runner::WaitEnd::Settled,
+                "jobs": states.iter().map(|s| wait_view(server, s)).collect::<Vec<_>>(),
+            });
+            if !pending.is_empty() {
+                v["pending"] = json!(pending);
+            }
+            v["next"] = json!(next.join("; "));
+            Ok(v)
         }
         "hufu_result" => {
             let id = store::resolve_job(home, need(args, "job")?)?;
@@ -541,18 +593,21 @@ pub fn call(server: &Server, name: &str, args: &Value) -> Result<Value> {
             };
             let (loaded, _) = server.load(None)?;
             let max = loaded.config.defaults.result_chars;
-            let mut clipped = false;
+            let mut clipped = None;
             if !flag(args, "full")
                 && let Some(message) = &result.final_message
-                && message.chars().count() > max
+                && let Some(short) = runner::clip_middle(message, max)
             {
-                result.final_message = Some(message.chars().take(max).collect());
-                clipped = true;
+                clipped = Some(message.chars().count());
+                result.final_message = Some(short);
             }
             let mut value = serde_json::to_value(&result).map_err(|e| HufuError::internal(e.to_string()))?;
-            if clipped {
+            if let Some(chars) = clipped {
                 value["final_message_clipped"] = json!(true);
-                value["note"] = json!("the final message was clipped; pass full: true for all of it");
+                value["final_message_chars"] = json!(chars);
+                value["note"] = json!(
+                    "the final message was clipped to its start and its end; the middle is left out: pass full: true for all of it"
+                );
             }
             Ok(value)
         }
@@ -643,7 +698,7 @@ pub fn call(server: &Server, name: &str, args: &Value) -> Result<Value> {
             loop {
                 let m = mission::load(home, &id)?;
                 let settled = mission::settled(home, &m);
-                if settled || started.elapsed() >= limit {
+                if settled || started.elapsed() >= limit || stop() {
                     let mut v = mission_view(server, &m)?;
                     v["wait_timed_out"] = json!(!settled);
                     return Ok(v);

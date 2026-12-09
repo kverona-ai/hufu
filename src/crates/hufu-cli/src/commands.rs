@@ -411,21 +411,8 @@ fn cmd_status(app: &App, a: StatusArgs) -> Result<i32> {
 fn cmd_wait(app: &App, a: WaitArgs) -> Result<i32> {
     let ids: Vec<String> = a.jobs.iter().map(|j| store::resolve_job(&app.home, j)).collect::<Result<_>>()?;
     let limit = a.timeout.as_deref().map(|t| duration("--timeout", t)).transpose()?;
-    let started = Instant::now();
-    for id in &ids {
-        submit::kick(&app.home, id);
-    }
-    let states: Vec<JobState> = loop {
-        let states: Vec<JobState> = ids.iter().map(|id| store::load_state(&app.home, id)).collect::<Result<_>>()?;
-        let finished = states.iter().filter(|s| s.state.is_terminal()).count();
-        if finished == states.len() || (a.any && finished > 0) || limit.map(|l| started.elapsed() >= l).unwrap_or(false)
-        {
-            break states;
-        }
-        std::thread::sleep(Duration::from_millis(150));
-    };
-    let pending = states.iter().any(|s| !s.state.is_terminal());
-    let timed_out = pending && !(a.any && states.iter().any(|s| s.state.is_terminal()));
+    let (states, end) = runner::wait_jobs(&app.home, &ids, a.any, limit, &|| false)?;
+    let timed_out = end != runner::WaitEnd::Settled;
     app.out(
         &json!({"wait_timed_out": timed_out, "jobs": states.iter().map(hufu_mcp_view).collect::<Vec<_>>()}),
         || render::jobs(&states),

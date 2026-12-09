@@ -9,8 +9,11 @@
 
 mod tools;
 
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use hufu_contract::AdapterRegistry;
 use hufu_core::config::Home;
@@ -41,8 +44,34 @@ inspect and change Hufu's configuration; every change is validated before it is 
 (old worktrees and records; branches are kept): call it with dry_run first. hufu_mission_start runs a whole goal as a mission; with advisor `caller` \
 you write the plan and judge each task yourself: hufu_mission_wait returns when the mission needs you, hufu_mission_answer answers.";
 
+/// Tools that block until something happens. They run beside the loop that reads requests, so a
+/// long wait holds up no other call, and a host that cancels one stops it.
+const BLOCKING: &[&str] = &["hufu_wait", "hufu_mission_wait"];
+
 fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message.into()}})
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn send(out: &Mutex<std::io::Stdout>, answer: &Value) -> std::io::Result<()> {
+    let mut out = lock(out);
+    writeln!(out, "{answer}")?;
+    out.flush()
+}
+
+/// The request a `notifications/cancelled` names, keyed like [`key`].
+fn cancelled(msg: &Value) -> Option<String> {
+    (msg.get("method").and_then(Value::as_str) == Some("notifications/cancelled"))
+        .then(|| msg.pointer("/params/requestId").map(Value::to_string))
+        .flatten()
+}
+
+/// A request id as a key: `5` and `"5"` stay apart.
+fn key(msg: &Value) -> String {
+    msg.get("id").map(Value::to_string).unwrap_or_default()
 }
 
 impl Server<'_> {
@@ -56,6 +85,19 @@ impl Server<'_> {
 
     /// Handles one message. Notifications produce no answer.
     pub fn handle(&self, msg: &Value) -> Option<Value> {
+        self.handle_until(msg, &|| false)
+    }
+
+    /// Whether the message is a call of a tool that blocks.
+    fn blocks(&self, msg: &Value) -> bool {
+        self.child_of.is_none()
+            && msg.get("id").is_some_and(|id| !id.is_null())
+            && msg.get("method").and_then(Value::as_str) == Some("tools/call")
+            && msg.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| BLOCKING.contains(&n))
+    }
+
+    /// Handles one message; a tool that blocks returns early once `stop` answers true.
+    fn handle_until(&self, msg: &Value, stop: &dyn Fn() -> bool) -> Option<Value> {
         let id = msg.get("id").cloned().unwrap_or(Value::Null);
         let Some(method) = msg.get("method").and_then(Value::as_str) else {
             // A response to something we never asked, or garbage with an id.
@@ -112,10 +154,11 @@ impl Server<'_> {
                     return Some(error(&id, -32602, format!("unknown tool: {name}")));
                 }
                 // A bug in one tool must not take the server, and the host's session, down with it.
-                let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tools::call(self, name, &args)))
-                    .unwrap_or_else(|_| {
-                        Err(hufu_core::error::HufuError::internal(format!("`{name}` hit a bug in Hufu")))
-                    });
+                let called =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tools::call(self, name, &args, stop)))
+                        .unwrap_or_else(|_| {
+                            Err(hufu_core::error::HufuError::internal(format!("`{name}` hit a bug in Hufu")))
+                        });
                 match called {
                     Ok(value) => {
                         let text = match &value {
@@ -139,29 +182,62 @@ impl Server<'_> {
         }
     }
 
-    /// Serves until stdin closes.
+    /// Serves until stdin closes. Calls of tools that block each run on a thread of their own.
     pub fn serve(&self) -> std::io::Result<()> {
-        let stdin = std::io::stdin();
-        let stdout = std::io::stdout();
-        for line in stdin.lock().lines() {
-            let line = line?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            let answer = match serde_json::from_str::<Value>(&line) {
-                Err(e) => Some(error(&Value::Null, -32700, format!("parse error: {e}"))),
-                Ok(Value::Array(batch)) => {
-                    let answers: Vec<Value> = batch.iter().filter_map(|m| self.handle(m)).collect();
-                    (!answers.is_empty()).then_some(Value::Array(answers))
+        let out = Mutex::new(std::io::stdout());
+        // The calls running on their own thread, by request id, with the flag that stops them.
+        let running: Mutex<HashMap<String, Arc<AtomicBool>>> = Mutex::default();
+        std::thread::scope(|scope| {
+            let read = (|| -> std::io::Result<()> {
+                for line in std::io::stdin().lock().lines() {
+                    let line = line?;
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    let answer = match serde_json::from_str::<Value>(&line) {
+                        Err(e) => Some(error(&Value::Null, -32700, format!("parse error: {e}"))),
+                        Ok(Value::Array(batch)) => {
+                            let answers: Vec<Value> = batch.iter().filter_map(|m| self.handle(m)).collect();
+                            (!answers.is_empty()).then_some(Value::Array(answers))
+                        }
+                        Ok(msg) => {
+                            if let Some(request) = cancelled(&msg) {
+                                if let Some(flag) = lock(&running).get(&request) {
+                                    flag.store(true, Ordering::Relaxed);
+                                }
+                                continue;
+                            }
+                            if self.blocks(&msg) {
+                                let flag = Arc::new(AtomicBool::new(false));
+                                let request = key(&msg);
+                                lock(&running).insert(request.clone(), flag.clone());
+                                let (out, running) = (&out, &running);
+                                scope.spawn(move || {
+                                    let answer = self.handle_until(&msg, &|| flag.load(Ordering::Relaxed));
+                                    lock(running).remove(&request);
+                                    // A cancelled call gets no answer, and a host that left reads none.
+                                    if let Some(answer) = answer
+                                        && !flag.load(Ordering::Relaxed)
+                                    {
+                                        let _ = send(out, &answer);
+                                    }
+                                });
+                                continue;
+                            }
+                            self.handle(&msg)
+                        }
+                    };
+                    if let Some(answer) = answer {
+                        send(&out, &answer)?;
+                    }
                 }
-                Ok(msg) => self.handle(&msg),
-            };
-            if let Some(answer) = answer {
-                let mut out = stdout.lock();
-                writeln!(out, "{answer}")?;
-                out.flush()?;
+                Ok(())
+            })();
+            // The host is gone: whatever still waits stops, so the server exits now.
+            for flag in lock(&running).values() {
+                flag.store(true, Ordering::Relaxed);
             }
-        }
-        Ok(())
+            read
+        })
     }
 }

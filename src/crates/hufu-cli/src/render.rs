@@ -163,12 +163,13 @@ pub fn result(r: &JobResult, max_chars: Option<usize>) {
     }
     if let Some(message) = &r.final_message {
         println!("\n--- final message ---");
-        match max_chars {
-            Some(max) if message.chars().count() > max => {
-                println!("{}", message.chars().take(max).collect::<String>());
-                println!("… ({} more characters; use --full)", message.chars().count() - max);
+        // A long message keeps its start and its end, where agents put their conclusion.
+        match max_chars.and_then(|max| hufu_core::runner::clip_middle(message, max)) {
+            Some(short) => {
+                println!("{}", short.trim_end());
+                println!("… (clipped from {} characters; use --full)", message.chars().count());
             }
-            _ => println!("{}", message.trim_end()),
+            None => println!("{}", message.trim_end()),
         }
     }
     if !r.changes.files.is_empty() {
