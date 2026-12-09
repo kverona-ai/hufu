@@ -9,7 +9,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="许可证：Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-d9931f"></a>
   <a href="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="版本：1.2.1" src="https://img.shields.io/badge/release-1.2.1-2e7d32"></a>
+  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="版本：1.3.0" src="https://img.shields.io/badge/release-1.3.0-2e7d32"></a>
   <a href="doc/deployment/deployment.md"><img alt="Linux、macOS、Windows" src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-4b6bfb"></a>
   <a href="doc/adr/0007-implement-in-rust.md"><img alt="使用 Rust 编写" src="https://img.shields.io/badge/built%20with-Rust-b7410e"></a>
   <a href="https://github.com/kverona-ai/hufu/issues"><img alt="欢迎提 issue" src="https://img.shields.io/badge/issues-welcome-8e44ad"></a>
@@ -21,7 +21,7 @@
 advisor，正在和你对话的 Agent 也可以，哪怕虎符自己启动不了它，比如 Claude Desktop。任意其他 Agent
 都可以被派去执行任务。无论两端是哪些 Agent，用的都是同一份任务规格、同一组命令和同一种结果格式。
 
-虎符 1.2 可以驱动 Codex、Claude Code、Antigravity、Grok Build（Cursor 的 CLI 已于 2026 年 11 月 30 日
+虎符 1.3 可以驱动 Codex、Claude Code、Antigravity、Grok Build（Cursor 的 CLI 已于 2026 年 11 月 30 日
 并入它）、Cursor、Kimi Code、pi（以及通过 pi 接入的 OpenRouter、DeepSeek、Z.ai 等模型 API），以及任何
 支持 Agent Client Protocol 的 Agent。它在 Linux、macOS、Windows 上都是一个自包含的程序，每个版本都
 带有六个平台的预编译程序。维护者已经在自己的 Mac 上实际使用虎符，调度真实登录的 Agent。
@@ -408,7 +408,31 @@ $ hufu run -a codex -m gpt-6.2-sol -e high --dry-run "x"    # 只打印命令行
 > 告诉我。
 
 你的 Agent 会发起两次 `hufu_submit`，一次是 `"agent": "codex"`，一次是 `"agent": "agy"`，都带上
-`"permission": "workspace-write"` 和 `"isolation": "worktree"`，然后用一次 `hufu_wait` 等两个作业。
+`"permission": "workspace-write"` 和 `"isolation": "worktree"`，然后用一次 `hufu_wait` 同时盯着
+两个作业：
+
+```jsonc
+// hufu_wait：两个作业中先结束的那个一结束就返回
+{ "jobs": ["j_7k2m9x4qpd", "j_3n8c5w1zte"] }
+```
+
+```console
+$ hufu wait --any j_7k2m9x4qpd j_3n8c5w1zte
+$ hufu logs j_3n8c5w1zte -f | grep --line-buffered -E 'state|answer|error'
+```
+
+**结果怎样送到你的 Agent 手上。**
+
+- **先结束的作业马上回报。** 盯着的作业里只要有一个结束，`hufu_wait` 就返回，并带上这个作业最终
+  回复的结尾（Agent 通常把结论写在最后），其余还在运行的作业列在 `pending` 里，接着等它们即可。
+  `hufu_result` 给出完整结果：很长的最终回复保留开头和结尾，`"full": true` 返回全文。
+- **在 Claude Code 里，等待在后台进行。** Claude Code（终端里；2.1.331 起，桌面应用的本地会话和
+  VS Code 里也是）会立刻把这次调用转到后台，作业一结束就以任务通知的形式把结果交给你的 Agent。
+  它不用反复轮询，可以继续做别的事；它空闲时收到结果会自己接着处理。其他情况（一次性的
+  `claude -p`、其他宿主）最多等 `timeout_s`（默认 50 秒）就会拿到回复，而且一次长时间的等待不会
+  卡住其他调用。
+- **想看实时进度也可以。** 在 Claude Code 的 Monitor 工具里运行 `hufu logs <job> -f`，每条事件
+  一发生就会交给你的 Agent，作业结束时命令也随之结束；用 `grep --line-buffered` 可以只留下关心的行。
 
 **账号池：可以互相替代的执行者。** 账号池用来放可以互相顶替的 profile，典型情况是同一个 Agent
 的多个账号。
@@ -599,6 +623,7 @@ $ hufu prune --worktrees-older-than 7d
 | **1.1.2** | 磁盘清理：旧 worktree 自动删除，`hufu prune` 覆盖虎符的全部磁盘占用，Agent 可用 `hufu_prune` | ✅ 已发布 |
 | **1.1.3** | 调用方当 advisor：Claude Desktop 或任何调用虎符的 Agent 可以自己规划和复核 mission | ✅ 已发布 |
 | **1.2.0** | 作业运行中插话（`hufu send`、`hufu_send`），Claude Code、pi、Codex app server 和 ACP 直接把消息送进运行中的 Agent；每个作业、虎符写下的每个文件都有明确的寿命 | ✅ 已发布 |
+| **1.3.0** | 结果及时送到你的 Agent：等待在第一个作业结束时就带着它回复的结尾返回，长回复保住结论，Claude Code 把等待当作后台任务运行 | ✅ 已发布 |
 
 详见 [doc/roadmap.md](doc/roadmap.md)。
 

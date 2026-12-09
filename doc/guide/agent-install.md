@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Describes Hufu 1.2 as implemented. The install script downloads the latest stable release and builds from source only where no prebuilt binary can be downloaded |
-| **Last updated** | 2026-12-07 (Grok Build) |
+| **Status** | Describes Hufu 1.3 as implemented. The install script downloads the latest stable release and builds from source only where no prebuilt binary can be downloaded |
+| **Last updated** | 2026-12-09 (1.3: after an update, `hufu setup --agent claude` brings the Claude Code skill up to date; 2026-12-07: Grok Build) |
 | **Audience** | A coding agent (Claude Code, Codex, Grok Build, Cursor, Kimi Code, Antigravity or any other agent with a shell) whose user asked it to install or configure Hufu |
 | **Related** | [User guide](user-guide.md), [Deployment](../deployment/deployment.md), [sample configuration](../examples/config.yaml) |
 
@@ -420,6 +420,9 @@ there is no release to download. Then:
   report's `hints` as in [section 4](#4-read-the-result). `"updated": false` with
   `"reason": "up_to_date"` means there was nothing to do;
 - tell the user to **restart their agent**: its MCP server is still the old program until then;
+- where Claude Code has Hufu connected, run `hufu --json setup --agent claude` (add `--project`
+  for a skill installed in a project): `hufu update` does not rewrite the Hufu skill, and this
+  brings it up to date;
 - if the command is not there (`unrecognized subcommand 'update'`), the installed Hufu is older
   than this command: run the install command from [section 3](#3-install-and-set-up) again, then
   `hufu doctor`.

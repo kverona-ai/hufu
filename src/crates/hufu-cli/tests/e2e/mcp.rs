@@ -520,3 +520,189 @@ fn a_fresh_home_is_served_and_can_be_initialized() {
     assert_eq!(host.call("hufu_init", json!({}))["action"], "kept");
     let _ = HUFU;
 }
+
+/// The id of a job hufu_submit started.
+#[track_caller]
+fn submit(host: &mut Host, prompt: &str) -> String {
+    host.call("hufu_submit", json!({"agent": "codex", "prompt": prompt}))["job"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_wait_comes_back_with_the_first_job_that_ends_and_its_answer() {
+    let env = Env::new("mcp-wait-any");
+    let mut host = Host::start(&env, &[]);
+    host.handshake();
+    let slow = submit(&mut host, "[[fake:hang]]");
+    let answer = format!("{}THE CONCLUSION", "step. ".repeat(1000));
+    let fast = submit(&mut host, &format!("[[fake:reply={answer}]]"));
+
+    // One wait on both returns once the fast one ended, long before its timeout.
+    let started = std::time::Instant::now();
+    let waited = host.call("hufu_wait", json!({"jobs": [slow, fast], "timeout_s": 120}));
+    assert!(started.elapsed() < std::time::Duration::from_secs(60), "{waited}");
+    assert_eq!(waited["wait_timed_out"], false, "{waited}");
+    assert_eq!(strings(&waited["pending"]), vec![slow.clone()], "{waited}");
+    assert!(waited["next"].as_str().unwrap().contains(&slow), "{waited}");
+    assert!(!["succeeded", "failed", "cancelled"].contains(&waited["jobs"][0]["state"].as_str().unwrap()));
+    // The job that ended brings the end of its answer, where the conclusion is.
+    let done = &waited["jobs"][1];
+    assert_eq!((done["job"].as_str(), done["state"].as_str()), (Some(fast.as_str()), Some("succeeded")), "{done}");
+    let shown = done["final_message"].as_str().unwrap();
+    assert!(shown.ends_with("THE CONCLUSION") && shown.chars().count() < 1600, "{shown}");
+    assert_eq!(done["final_message_clipped"], true);
+    assert_eq!(done["final_message_chars"], json!(answer.chars().count()));
+
+    // A job that had already ended counts: nothing finished waits unseen behind a running one.
+    let again = host.call("hufu_wait", json!({"jobs": [slow, fast], "timeout_s": 120}));
+    assert!(started.elapsed() < std::time::Duration::from_secs(60), "{again}");
+    assert_eq!(again["jobs"][1]["state"], "succeeded");
+    // `until: all` waits for every job.
+    let all = host.call("hufu_wait", json!({"jobs": [fast, slow], "until": "all", "timeout_s": 1}));
+    assert_eq!(all["wait_timed_out"], true, "{all}");
+    assert!(all["next"].as_str().unwrap().contains("not failed"), "{all}");
+    assert!(host.call_err("hufu_wait", json!({"job": fast, "until": "some"})).contains("until"));
+
+    // hufu_result keeps the start and the end of a long answer, and all of it with `full`.
+    let result = host.call("hufu_result", json!({"job": fast}));
+    let clipped = result["final_message"].as_str().unwrap();
+    assert!(clipped.starts_with("step.") && clipped.ends_with("THE CONCLUSION"), "{clipped}");
+    assert!(clipped.contains("characters left out"), "{clipped}");
+    assert_eq!(
+        (result["final_message_clipped"].as_bool(), result["final_message_chars"].as_u64()),
+        (Some(true), Some(answer.chars().count() as u64))
+    );
+    let full = host.call("hufu_result", json!({"job": fast, "full": true}));
+    assert_eq!(full["final_message"].as_str().unwrap().chars().count(), answer.chars().count());
+    host.call("hufu_cancel", json!({"job": slow}));
+}
+
+#[test]
+fn a_long_wait_holds_up_no_other_call_and_a_cancelled_one_stops() {
+    let env = Env::new("mcp-wait-thread");
+    let mut host = Host::start(&env, &[]);
+    host.handshake();
+    let hung = submit(&mut host, "[[fake:hang]]");
+    let wait = |id: &str| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "hufu_wait", "arguments": {"job": hung, "timeout_s": 120}}});
+    host.send(&wait("w1"));
+
+    // Other calls answer while it waits.
+    let started = std::time::Instant::now();
+    assert_eq!(host.call("hufu_status", json!({"job": hung}))["job"], hung.as_str());
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+
+    // A cancelled wait stops and gets no answer; the server goes on. A ping would read the
+    // wait's answer instead of its own if one came.
+    host.send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "w1", "reason": "the user pressed Esc"}}));
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(host.request("ping", json!({}))["result"], json!({}));
+
+    // A host that leaves does not keep the server waiting.
+    host.send(&wait("w2"));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    drop(host.stdin.take());
+    let gone = std::time::Instant::now();
+    host.child.wait().unwrap();
+    assert!(gone.elapsed() < std::time::Duration::from_secs(10), "the server waited out the call");
+    env.hufu(&["cancel", &hung]);
+}
+
+/// The `_meta` of a request from a host on the handshake-free revision that takes background tasks.
+fn tasks_meta() -> Value {
+    json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {"extensions": {"io.modelcontextprotocol/tasks": {}}}})
+}
+
+/// Follows a task with tasks/get until it is no longer working.
+#[track_caller]
+fn task_outcome(host: &mut Host, task: &str) -> Value {
+    let since = std::time::Instant::now();
+    loop {
+        let got = host.request("tasks/get", json!({"taskId": task, "_meta": tasks_meta()}))["result"].clone();
+        assert_eq!(got["resultType"], "complete", "{got}");
+        if got["status"] != "working" {
+            return got;
+        }
+        assert!(since.elapsed() < std::time::Duration::from_secs(60), "the task never ended: {got}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+#[test]
+fn a_host_that_takes_tasks_gets_a_wait_as_one_and_its_outcome_when_a_job_ends() {
+    let env = Env::new("mcp-tasks");
+    let mut host = Host::start(&env, &[]);
+    let found = host.request("server/discover", json!({"_meta": tasks_meta()}))["result"].clone();
+    assert_eq!(found["capabilities"]["extensions"]["io.modelcontextprotocol/tasks"], json!({}), "{found}");
+    assert_eq!(found["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "hufu");
+    let tools = host.request("tools/list", json!({"_meta": tasks_meta()}))["result"].clone();
+    assert_eq!((tools["ttlMs"].as_u64(), tools["cacheScope"].as_str()), (Some(0), Some("private")));
+
+    let call = |host: &mut Host, name: &str, arguments: Value| {
+        host.request("tools/call", json!({"name": name, "arguments": arguments, "_meta": tasks_meta()}))["result"]
+            .clone()
+    };
+    let job = call(
+        &mut host,
+        "hufu_submit",
+        json!({"agent": "codex", "prompt": "[[fake:slow=1500]] [[fake:reply=all done]]"}),
+    );
+    let job = job["structuredContent"]["job"].as_str().unwrap().to_string();
+
+    // The wait is answered at once with a task, which brings the outcome once the job ended,
+    // however short the timeout asked for.
+    let task = call(&mut host, "hufu_wait", json!({"job": job, "timeout_s": 1}));
+    assert_eq!((task["resultType"].as_str(), task["status"].as_str()), (Some("task"), Some("working")), "{task}");
+    let id = task["taskId"].as_str().unwrap().to_string();
+    assert!(id.chars().all(|c| ('\x21'..='\x7e').contains(&c)) && id.len() <= 128, "{id}");
+    assert!(task["pollIntervalMs"].as_u64().is_some() && task.get("ttlMs").is_some() && task["createdAt"].is_string());
+    let done = task_outcome(&mut host, &id);
+    assert_eq!(done["status"], "completed", "{done}");
+    let waited = &done["result"]["structuredContent"];
+    assert_eq!((done["result"]["isError"].as_bool(), waited["wait_timed_out"].as_bool()), (Some(false), Some(false)));
+    assert_eq!(
+        (waited["jobs"][0]["state"].as_str(), waited["jobs"][0]["final_message"].as_str()),
+        (Some("succeeded"), Some("all done"))
+    );
+
+    // Without the extension in the request, the wait is answered as before.
+    let plain = host.request("tools/call", json!({"name": "hufu_wait", "arguments": {"job": job}, "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}))["result"].clone();
+    assert_eq!(
+        (plain["resultType"].as_str(), plain["structuredContent"]["jobs"][0]["state"].as_str()),
+        (Some("complete"), Some("succeeded"))
+    );
+
+    // A running task says what it waits for; cancelling it stops the wait, not the job.
+    let hung = call(&mut host, "hufu_submit", json!({"agent": "codex", "prompt": "[[fake:hang]]"}));
+    let hung = hung["structuredContent"]["job"].as_str().unwrap().to_string();
+    let task = call(&mut host, "hufu_wait", json!({"jobs": [hung]}));
+    let id = task["taskId"].as_str().unwrap().to_string();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let running = host.request("tasks/get", json!({"taskId": id, "_meta": tasks_meta()}))["result"].clone();
+    assert_eq!(running["status"], "working", "{running}");
+    assert!(running["statusMessage"].as_str().unwrap().contains(&hung), "{running}");
+    assert_eq!(
+        host.request("tasks/cancel", json!({"taskId": id, "_meta": tasks_meta()}))["result"],
+        json!({"resultType": "complete"})
+    );
+    let stopped = task_outcome(&mut host, &id);
+    assert_eq!(stopped["status"], "cancelled", "{stopped}");
+    assert!(
+        !["cancelled", "failed"].contains(&host.call("hufu_status", json!({"job": hung}))["state"].as_str().unwrap())
+    );
+
+    // A task unknown to this server is an error, unless its id says what it waits for: a server
+    // started anew, after the host was restarted, takes it up again.
+    let unknown = host.request("tasks/get", json!({"taskId": "nothing~0", "_meta": tasks_meta()}));
+    assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
+    let listed = host.request("tasks/list", json!({"_meta": tasks_meta()}));
+    assert_eq!(listed["error"]["code"], -32601, "a method of the extension Hufu does not serve is answered: {listed}");
+    let open = call(&mut host, "hufu_wait", json!({"jobs": [hung]}));
+    let open = open["taskId"].as_str().unwrap().to_string();
+    drop(host);
+    let mut again = Host::start(&env, &[]);
+    let taken = again.request("tasks/get", json!({"taskId": open, "_meta": tasks_meta()}))["result"].clone();
+    assert_eq!(taken["status"], "working", "{taken}");
+    env.hufu(&["cancel", &hung]).expect(0);
+    let ended = task_outcome(&mut again, &open);
+    assert_eq!(ended["result"]["structuredContent"]["jobs"][0]["state"], "cancelled", "{ended}");
+}

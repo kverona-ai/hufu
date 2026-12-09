@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Implemented in Hufu 1.2 (first in 0.1). How far each milestone has been verified is recorded in the [roadmap](../roadmap.md) |
-| **Last updated** | 2026-12-08 (FR-68: talking to a running job, and FR-13/FR-14 extended to a set lifetime for every job and file; FR-67: the caller as advisor; 2026-12-07: Grok Build among the agents; earlier: many executors and accounts, one advisor, computer use assigned to any capable executor, one-command setup, configuration over MCP, three platforms) |
+| **Status** | Implemented in Hufu 1.3 (first in 0.1). How far each milestone has been verified is recorded in the [roadmap](../roadmap.md) |
+| **Last updated** | 2026-12-09 (FR-69: outcomes reach the caller as soon as a job ends; 2026-12-08: FR-68: talking to a running job, and FR-13/FR-14 extended to a set lifetime for every job and file; FR-67: the caller as advisor; 2026-12-07: Grok Build among the agents; earlier: many executors and accounts, one advisor, computer use assigned to any capable executor, one-command setup, configuration over MCP, three platforms) |
 | **Related** | [Research](../research/agent-landscape.md), [Architecture](../architecture/architecture.md), [Roadmap](../roadmap.md) |
 
 ## 1. Background
@@ -222,6 +222,7 @@ theme a requirement belongs to; all of them are in Hufu 0.1 and later.
 | FR-47 | Configuration in a global file and an optional per-project file, with the project overriding the global | P0 | M1 |
 | FR-58 | The MCP server also exposes missions (start, status, pause, resume, abort), the agent list and the health check | P1 | M4 |
 | FR-59 | Hufu can be configured through MCP tools: roles, limits and any other key, profiles, pools, the first configuration and host registration. A change is validated against the whole configuration before it is written; an invalid one changes nothing | P0 | M4 |
+| FR-69 | **Outcomes reach the caller.** `hufu_wait` returns as soon as one of the jobs it follows has ended, with the end of that job's final message, where agents put their conclusion; a result keeps the start and the end of a long final message. A wait holds up no other MCP call and stops when the host cancels it, and through a host that takes background tasks (the MCP tasks extension) the outcome reaches the caller when a job ends, without the caller polling | P1 | M4 |
 
 ### 7.8 Observability
 

@@ -14,11 +14,13 @@ executor, and `hufu doctor` says so); run
 (Windows PowerShell: `$env:HUFU_UP = "1"; irm https://raw.githubusercontent.com/kverona-ai/hufu/main/src/install/install.ps1 | iex`);
 check with `hufu --json doctor`; ask the user to restart their agent so that the `hufu_*` MCP tools
 appear. API keys stay in the user's environment; the configuration holds only variable names.
-To update an installed Hufu, run `hufu --json update` (`--check` only reports), then ask the user
-to restart their agent. An agent that Hufu cannot start itself, such as Claude Desktop, can still be
-the advisor of missions: set `roles.advisor` to `caller`, then answer the plan and the reviews with
-`hufu_mission_answer`. To correct or add to a job while it runs, call `hufu_send` on that job
-instead of submitting a new one (`"mode": "interrupt"` stops the agent first, like Esc).
+To update an installed Hufu, run `hufu --json update` (`--check` only reports) and, where Claude
+Code has Hufu connected, `hufu --json setup --agent claude` to bring its Hufu skill up to date;
+then ask the user to restart their agent. An agent that Hufu cannot start itself, such as Claude
+Desktop, can still be the advisor of missions: set `roles.advisor` to `caller`, then answer the
+plan and the reviews with `hufu_mission_answer`. To correct or add to a job while it runs, call
+`hufu_send` on that job instead of submitting a new one (`"mode": "interrupt"` stops the agent
+first, like Esc).
 
 ## Install and configure
 

@@ -25,13 +25,27 @@ Use the `hufu_*` MCP tools when they are available. The `hufu` command line does
    - optional `cwd`, `isolation: worktree` (own copy of the repository on its own branch),
      `acceptance` (commands that must exit 0, path rules), `output_schema`, and `dry_run: true`
      to see the command line without starting anything.
-3. Keep working. Check with `hufu_status`, or block for a bounded time with `hufu_wait`.
+3. Keep working, and follow the job with `hufu_wait` (`job`, or `jobs: [...]` for several):
+   - It returns as soon as one of the jobs has ended, with the end of that job's final message.
+     Wait next for the ids in `pending`.
+   - In Claude Code's main conversation the call moves to the background at once, and its outcome
+     arrives as a task notification when a job ends. Go on with other work; do not poll in a loop.
+   - Where it is answered in place instead (a subagent, `claude -p`, another host), the answer
+     comes after `timeout_s` (50 s by default) at the latest, with `wait_timed_out: true` if
+     nothing ended: call it again.
+   - `hufu_status` looks without waiting. To watch a job live, run `hufu logs <job> -f` with the
+     Monitor tool: each event line reaches you as it happens, and the command ends with the job.
+     `| grep --line-buffered -E 'state|answer|denied|error|warning'` keeps only the news.
+
    If the user corrects or adds to the task while it runs, do not submit a new job: `hufu_send`
    gives the message to the running job, in the same session and workspace. The default (`steer`)
    reaches the agent when its current tool calls finish; `"mode": "interrupt"` stops it first,
    like Esc; `"mode": "queue"` waits for its turn to end. Sent to a job that has already ended, it
    continues the job in a new one (`continued_as`).
-4. `hufu_result` – the final message, changed files, skipped actions, tally outcomes, usage.
+4. `hufu_result` – the whole outcome: the final message, changed files, skipped actions, tally
+   outcomes, usage. The `final_message` in a wait answer is only the end of the job's final
+   message; read `hufu_result` before you judge. A long final message keeps its start and its end
+   there; `full: true` gives all of it.
 5. Judge the result yourself. If it needs changes, `hufu_send` (or `hufu_resume`) sends a follow-up
    to the same session.
 
@@ -45,8 +59,9 @@ one pool.
 - A **pool** is a set of interchangeable profiles, usually several accounts of one agent. Name the
   pool and Hufu picks the member, and moves on to the next one when a member is not logged in or
   is rate limited.
-- Independent tasks can go to different executors at the same time: submit each one, then wait
-  for all of them with one `hufu_wait` (`jobs: [...]`).
+- Independent tasks can go to different executors at the same time: submit each one, then follow
+  them with one `hufu_wait` (`jobs: [...]`). It returns when the first one ends; deal with that
+  one, then wait for the rest (`pending`).
 - The result's `agent` block says which profile, model and effort really ran.
 
 ## Rules
@@ -57,7 +72,7 @@ one pool.
 - `denied_actions` lists what the executor wanted to do but was not allowed to. A result with
   denied actions is usually incomplete: report it or resubmit with a higher tier if the user agrees.
 - Two writers in one directory overwrite each other. For parallel write tasks use `isolation: worktree`.
-- `hufu_wait` is bounded (60 s by default). A `wait_timed_out` answer means "still running", not failure.
+- `wait_timed_out: true` means "still running", not failure.
 - Desktop control (computer use) needs an explicit grant listing the applications. Never add one on your own.
 
 ## Larger pieces of work
@@ -65,7 +80,8 @@ one pool.
 `hufu_mission_start` runs a managed loop: an advisor profile plans, executors work, the advisor
 reviews, within budgets. There the advisor, not you, assigns each task to one of the `executors`
 you list (default: `roles.executors`). Use it when the user wants a goal carried out unattended.
-Follow it with `hufu_mission_wait` and read the report in `hufu_mission_status` when it ends.
+Follow it with `hufu_mission_wait` (in Claude Code a background task, like `hufu_wait`) and read
+the report in `hufu_mission_status` when it ends.
 
 With `"advisor": "caller"` (or `roles.advisor: caller`) you are the advisor: Hufu runs the tasks
 in order, the checks, the rounds and the budgets, and asks you for the plan and the reviews. Pass
@@ -91,7 +107,7 @@ for everything that names none.
 ```
 hufu run -a codex -p workspace-write --isolation worktree "Refactor the token refresh logic"
 hufu run -a codex -m <model> -e high "Review src/auth for race conditions"
-hufu status            hufu wait <job>            hufu result <job>
+hufu status            hufu wait --any <job>...   hufu result <job>
 hufu logs <job> -f     hufu cancel <job>          hufu resume <job> "Also update the docs"
 hufu send <job> "Leave the public API alone"     hufu send --interrupt <job> "Stop, wrong file"
 ```

@@ -9,7 +9,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-d9931f"></a>
   <a href="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="Release: 1.2.1" src="https://img.shields.io/badge/release-1.2.1-2e7d32"></a>
+  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="Release: 1.3.0" src="https://img.shields.io/badge/release-1.3.0-2e7d32"></a>
   <a href="doc/deployment/deployment.md"><img alt="Linux, macOS, Windows" src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-4b6bfb"></a>
   <a href="doc/adr/0007-implement-in-rust.md"><img alt="Written in Rust" src="https://img.shields.io/badge/built%20with-Rust-b7410e"></a>
   <a href="https://github.com/kverona-ai/hufu/issues"><img alt="Issues welcome" src="https://img.shields.io/badge/issues-welcome-8e44ad"></a>
@@ -22,7 +22,7 @@ act as the advisor that plans and reviews, and so can the agent you are talking 
 cannot start itself, such as Claude Desktop. Any other agent can be dispatched to do the work. One
 task spec, one set of commands and one result format, whichever agents are on either side.
 
-Hufu 1.2 drives Codex, Claude Code, Antigravity, Grok Build (which Cursor's CLI became on 30 November
+Hufu 1.3 drives Codex, Claude Code, Antigravity, Grok Build (which Cursor's CLI became on 30 November
 2026), Cursor, Kimi Code, pi (and through it OpenRouter, DeepSeek, Z.ai and other model APIs) and
 any agent that speaks the Agent Client Protocol. It runs on Linux, macOS and Windows as one
 self-contained program, every release comes with prebuilt binaries for six platforms, and it is in
@@ -436,7 +436,33 @@ its agent.
 
 Your agent makes two `hufu_submit` calls, one with `"agent": "codex"` and one with
 `"agent": "agy"`, each with `"permission": "workspace-write"` and `"isolation": "worktree"`, and
-then follows both with one `hufu_wait`.
+then follows both with one `hufu_wait`:
+
+```jsonc
+// hufu_wait: returns as soon as the first of the two has ended
+{ "jobs": ["j_7k2m9x4qpd", "j_3n8c5w1zte"] }
+```
+
+```console
+$ hufu wait --any j_7k2m9x4qpd j_3n8c5w1zte
+$ hufu logs j_3n8c5w1zte -f | grep --line-buffered -E 'state|answer|error'
+```
+
+**How the outcome reaches your agent.**
+
+- **The first job that ends comes back at once.** `hufu_wait` returns as soon as one of its jobs
+  has ended, with the end of that job's final message, where agents put their conclusion, and
+  lists the others under `pending` to wait for next. `hufu_result` gives the whole outcome; a
+  long final message keeps its start and its end, and `"full": true` gives all of it.
+- **In Claude Code the wait runs in the background.** Claude Code (in the terminal, and from
+  2.1.331 in the desktop app's local sessions and in VS Code) moves the call to the background at
+  once and hands your agent the outcome as a task notification when a job ends. It keeps working
+  instead of polling, and an idle agent starts on the news unprompted. Elsewhere (a one-shot
+  `claude -p`, other hosts) the answer comes after at most `timeout_s` (50 s by default), and a
+  long wait holds up none of the other calls.
+- **Live progress, if you want it.** Under Claude Code's Monitor tool, `hufu logs <job> -f` hands
+  your agent each event line as it happens and ends with the job; `grep --line-buffered` keeps
+  only the lines you care about.
 
 **Pools: interchangeable executors.** A pool is for profiles that can stand in for each other,
 typically several accounts of one agent.
@@ -643,6 +669,7 @@ and when it goes: [storage](doc/technical/storage.md).
 | **1.1.2** | Disk cleanup: old worktrees removed on their own, `hufu prune` for all of Hufu's disk use, `hufu_prune` for agents | ✅ Released |
 | **1.1.3** | The caller as advisor: Claude Desktop, or any agent that calls Hufu, plans and reviews a mission itself | ✅ Released |
 | **1.2.0** | Talk to a running job (`hufu send`, `hufu_send`), with input into the running agent for Claude Code, pi, Codex's app server and ACP; a set lifetime for every job and every file Hufu writes | ✅ Released |
+| **1.3.0** | Outcomes reach your agent: a wait returns with the first job that ends and the end of its answer, long answers keep their conclusion, and Claude Code runs waits as background tasks | ✅ Released |
 
 Details: [doc/roadmap.md](doc/roadmap.md).
 

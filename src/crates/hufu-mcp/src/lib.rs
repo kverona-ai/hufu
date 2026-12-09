@@ -4,13 +4,21 @@
 //! of MCP (`initialize`, then `notifications/initialized`) and also answers hosts that use the
 //! handshake-free revision, where each request carries its protocol version in `_meta`.
 //!
+//! Waits run on a thread of their own, so a long one holds up no other call and a host can cancel
+//! it. A host on the handshake-free revision that takes background tasks (the MCP tasks extension)
+//! gets a wait as a task: answered at once, and followed with `tasks/get` until the wait is over.
+//!
 //! Started as `hufu mcp --child-of <job>` it serves a single tool, `computer_use`, to the executor
 //! of that job: the hand-over to the agent configured for desktop control.
 
+mod tasks;
 mod tools;
 
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use hufu_contract::AdapterRegistry;
 use hufu_core::config::Home;
@@ -33,7 +41,8 @@ pub struct Server<'a> {
 }
 
 const INSTRUCTIONS: &str = "Hufu dispatches work to other coding agents as background jobs. Call hufu_agents to see the available profiles and pools, \
-hufu_submit to start a job (it returns at once), hufu_wait or hufu_status to follow it, and hufu_result to read the outcome. Read both `state` (did the run finish) \
+hufu_submit to start a job (it returns at once), hufu_wait or hufu_status to follow it, and hufu_result to read the outcome. hufu_wait returns as soon as one \
+of its jobs ends, with the end of that job's answer; in a host that takes background tasks it runs as one and tells you when it is over. Read both `state` (did the run finish) \
 and `verdict` (did it pass its acceptance checks). To correct or add to a job you already started, call hufu_send with the job instead of starting \
 another one: the agent gets the message as soon as its current tool calls finish, the way Claude Code takes what you type while it works \
 (mode interrupt stops it first, like Esc). A finished job answers with `continued_as`, a new job that goes on in its session. Ask for the lowest permission tier that works. hufu_doctor, hufu_profile_set, hufu_pool_set and hufu_config_set \
@@ -41,8 +50,34 @@ inspect and change Hufu's configuration; every change is validated before it is 
 (old worktrees and records; branches are kept): call it with dry_run first. hufu_mission_start runs a whole goal as a mission; with advisor `caller` \
 you write the plan and judge each task yourself: hufu_mission_wait returns when the mission needs you, hufu_mission_answer answers.";
 
+/// Tools that block until something happens. They run beside the loop that reads requests, so a
+/// long wait holds up no other call, and a host that cancels one stops it.
+const BLOCKING: &[&str] = &["hufu_wait", "hufu_mission_wait"];
+
 fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message.into()}})
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn send(out: &Mutex<std::io::Stdout>, answer: &Value) -> std::io::Result<()> {
+    let mut out = lock(out);
+    writeln!(out, "{answer}")?;
+    out.flush()
+}
+
+/// The request a `notifications/cancelled` names, keyed like [`key`].
+fn cancelled(msg: &Value) -> Option<String> {
+    (msg.get("method").and_then(Value::as_str) == Some("notifications/cancelled"))
+        .then(|| msg.pointer("/params/requestId").map(Value::to_string))
+        .flatten()
+}
+
+/// A request id as a key: `5` and `"5"` stay apart.
+fn key(msg: &Value) -> String {
+    msg.get("id").map(Value::to_string).unwrap_or_default()
 }
 
 impl Server<'_> {
@@ -56,6 +91,43 @@ impl Server<'_> {
 
     /// Handles one message. Notifications produce no answer.
     pub fn handle(&self, msg: &Value) -> Option<Value> {
+        self.handle_with(msg, &tools::Ctl { stop: &|| false, background: false })
+    }
+
+    /// Whether the message is a call of a tool that blocks.
+    fn blocks(&self, msg: &Value) -> bool {
+        self.child_of.is_none()
+            && msg.get("id").is_some_and(|id| !id.is_null())
+            && msg.get("method").and_then(Value::as_str) == Some("tools/call")
+            && msg.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| BLOCKING.contains(&n))
+    }
+
+    /// Runs a tool and gives its answer as a `CallToolResult`. A failure is a tool error the
+    /// model can read, and a bug in one tool must not take the server, and the host's session,
+    /// down with it.
+    fn call_tool(&self, name: &str, args: &Value, ctl: &tools::Ctl) -> Value {
+        let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tools::call(self, name, args, ctl)))
+            .unwrap_or_else(|_| Err(hufu_core::error::HufuError::internal(format!("`{name}` hit a bug in Hufu"))));
+        match called {
+            Ok(value) => {
+                let text = match &value {
+                    Value::String(s) => s.clone(),
+                    other => serde_json::to_string_pretty(other).unwrap_or_default(),
+                };
+                let mut result = json!({"content": [{"type": "text", "text": text}], "isError": false});
+                if value.is_object() {
+                    result["structuredContent"] = value;
+                }
+                result
+            }
+            Err(e) => {
+                json!({"content": [{"type": "text", "text": format!("{}: {}", e.kind_str(), e.message)}], "isError": true})
+            }
+        }
+    }
+
+    /// Handles one message; a tool that blocks returns early once the host stops it.
+    fn handle_with(&self, msg: &Value, ctl: &tools::Ctl) -> Option<Value> {
         let id = msg.get("id").cloned().unwrap_or(Value::Null);
         let Some(method) = msg.get("method").and_then(Value::as_str) else {
             // A response to something we never asked, or garbage with an id.
@@ -99,69 +171,157 @@ impl Server<'_> {
             "server/discover" => {
                 let mut supported = vec![STATELESS_VERSION];
                 supported.extend(HANDSHAKE_VERSIONS);
+                let mut capabilities = self.capabilities();
+                if self.child_of.is_none() {
+                    capabilities["extensions"] = json!({tasks::EXTENSION: {}});
+                }
                 done(
-                    json!({"supportedVersions": supported, "capabilities": self.capabilities(), "serverInfo": self.info(), "instructions": INSTRUCTIONS}),
+                    json!({"supportedVersions": supported, "capabilities": capabilities, "serverInfo": self.info(), "instructions": INSTRUCTIONS,
+                        "_meta": {"io.modelcontextprotocol/serverInfo": self.info()}}),
                 )
             }
             "ping" => done(json!({})),
-            "tools/list" => done(json!({"tools": tools::list(self.child_of.is_some())})),
+            // The handshake-free revision says how long a list may be kept. Asking again costs
+            // nothing and a new Hufu brings a new list, so a host keeps none.
+            "tools/list" | "resources/list" | "prompts/list" => {
+                let mut list = match method {
+                    "tools/list" => json!({"tools": tools::list(self.child_of.is_some())}),
+                    "resources/list" => json!({"resources": []}),
+                    _ => json!({"prompts": []}),
+                };
+                if stateless {
+                    list["ttlMs"] = json!(0);
+                    list["cacheScope"] = json!("private");
+                }
+                done(list)
+            }
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
                 if !tools::names(self.child_of.is_some()).contains(&name) {
                     return Some(error(&id, -32602, format!("unknown tool: {name}")));
                 }
-                // A bug in one tool must not take the server, and the host's session, down with it.
-                let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tools::call(self, name, &args)))
-                    .unwrap_or_else(|_| {
-                        Err(hufu_core::error::HufuError::internal(format!("`{name}` hit a bug in Hufu")))
-                    });
-                match called {
-                    Ok(value) => {
-                        let text = match &value {
-                            Value::String(s) => s.clone(),
-                            other => serde_json::to_string_pretty(other).unwrap_or_default(),
-                        };
-                        let mut result = json!({"content": [{"type": "text", "text": text}], "isError": false});
-                        if value.is_object() {
-                            result["structuredContent"] = value;
-                        }
-                        done(result)
-                    }
-                    Err(e) => done(
-                        json!({"content": [{"type": "text", "text": format!("{}: {}", e.kind_str(), e.message)}], "isError": true}),
-                    ),
-                }
+                done(self.call_tool(name, &args, ctl))
             }
-            "resources/list" => done(json!({"resources": []})),
-            "prompts/list" => done(json!({"prompts": []})),
             other => Some(error(&id, -32601, format!("method not found: {other}"))),
         }
     }
 
-    /// Serves until stdin closes.
-    pub fn serve(&self) -> std::io::Result<()> {
-        let stdin = std::io::stdin();
-        let stdout = std::io::stdout();
-        for line in stdin.lock().lines() {
-            let line = line?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            let answer = match serde_json::from_str::<Value>(&line) {
-                Err(e) => Some(error(&Value::Null, -32700, format!("parse error: {e}"))),
-                Ok(Value::Array(batch)) => {
-                    let answers: Vec<Value> = batch.iter().filter_map(|m| self.handle(m)).collect();
-                    (!answers.is_empty()).then_some(Value::Array(answers))
+    /// Answers the methods of the tasks extension.
+    fn task_method(&self, msg: &Value, tasks: &tasks::Tasks, spawn: &dyn Fn(tasks::Started)) -> Option<Value> {
+        let id = msg.get("id").cloned().filter(|id| !id.is_null())?;
+        let method = msg.get("method").and_then(Value::as_str)?;
+        let task = msg.pointer("/params/taskId").and_then(Value::as_str).unwrap_or("");
+        let unknown = || Some(error(&id, -32602, format!("no such task: {task}")));
+        let done = |mut result: Value| {
+            result["resultType"] = json!("complete");
+            Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+        };
+        match method {
+            "tasks/get" => {
+                // A task an earlier server opened: the host was restarted and resumed its session.
+                if let Some(started) = tasks.revive(task) {
+                    spawn(started);
                 }
-                Ok(msg) => self.handle(&msg),
-            };
-            if let Some(answer) = answer {
-                let mut out = stdout.lock();
-                writeln!(out, "{answer}")?;
-                out.flush()?;
+                match tasks.view(task, &|name, args| tools::describe(self, name, args)) {
+                    Some(view) => done(view),
+                    None => unknown(),
+                }
             }
+            "tasks/cancel" => {
+                if tasks.cancel(task) {
+                    done(json!({}))
+                } else {
+                    unknown()
+                }
+            }
+            // Hufu never asks a host for input, so there is nothing to update.
+            "tasks/update" => done(json!({})),
+            other => Some(error(&id, -32601, format!("method not found: {other}"))),
         }
-        Ok(())
+    }
+
+    /// Serves until stdin closes. Calls of tools that block each run on a thread of their own, as
+    /// a background task when the host takes one.
+    pub fn serve(&self) -> std::io::Result<()> {
+        let out = Mutex::new(std::io::stdout());
+        // The calls running on their own thread, by request id, with the flag that stops them.
+        let running: Mutex<HashMap<String, Arc<AtomicBool>>> = Mutex::default();
+        let tasks = tasks::Tasks::default();
+        std::thread::scope(|scope| {
+            let (out, running, tasks) = (&out, &running, &tasks);
+            let spawn = |started: tasks::Started| {
+                scope.spawn(move || {
+                    let stop = || started.stop.load(Ordering::Relaxed);
+                    let ctl = tools::Ctl { stop: &stop, background: true };
+                    tasks.finish(&started.id, self.call_tool(&started.name, &started.args, &ctl));
+                });
+            };
+            let read = (|| -> std::io::Result<()> {
+                for line in std::io::stdin().lock().lines() {
+                    let line = line?;
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    let answer = match serde_json::from_str::<Value>(&line) {
+                        Err(e) => Some(error(&Value::Null, -32700, format!("parse error: {e}"))),
+                        Ok(Value::Array(batch)) => {
+                            let answers: Vec<Value> = batch.iter().filter_map(|m| self.handle(m)).collect();
+                            (!answers.is_empty()).then_some(Value::Array(answers))
+                        }
+                        Ok(msg) => {
+                            if let Some(request) = cancelled(&msg) {
+                                if let Some(flag) = lock(running).get(&request) {
+                                    flag.store(true, Ordering::Relaxed);
+                                }
+                                continue;
+                            }
+                            if msg.get("method").and_then(Value::as_str).is_some_and(|m| m.starts_with("tasks/")) {
+                                self.task_method(&msg, tasks, &spawn)
+                            } else if self.blocks(&msg) && tasks::wanted(&msg["params"]) {
+                                // A background task: answered now, followed with tasks/get.
+                                let name = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
+                                let args = msg.pointer("/params/arguments").cloned().unwrap_or(json!({}));
+                                let started = tasks.open(name, &args);
+                                let id = started.id.clone();
+                                spawn(started);
+                                tasks.view(&id, &|name, args| tools::describe(self, name, args)).map(|mut task| {
+                                    task["resultType"] = json!("task");
+                                    json!({"jsonrpc": "2.0", "id": msg["id"], "result": task})
+                                })
+                            } else if self.blocks(&msg) {
+                                let flag = Arc::new(AtomicBool::new(false));
+                                let request = key(&msg);
+                                lock(running).insert(request.clone(), flag.clone());
+                                scope.spawn(move || {
+                                    let stop = || flag.load(Ordering::Relaxed);
+                                    let answer = self.handle_with(&msg, &tools::Ctl { stop: &stop, background: false });
+                                    lock(running).remove(&request);
+                                    // A cancelled call gets no answer, and a host that left reads none.
+                                    if let Some(answer) = answer
+                                        && !stop()
+                                    {
+                                        let _ = send(out, &answer);
+                                    }
+                                });
+                                continue;
+                            } else {
+                                self.handle(&msg)
+                            }
+                        }
+                    };
+                    if let Some(answer) = answer {
+                        send(out, &answer)?;
+                    }
+                }
+                Ok(())
+            })();
+            // The host is gone: whatever still waits stops, so the server exits now.
+            for flag in lock(running).values() {
+                flag.store(true, Ordering::Relaxed);
+            }
+            tasks.stop_all();
+            read
+        })
     }
 }

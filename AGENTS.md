@@ -42,8 +42,10 @@ configuration holds the names of environment variables, never their values), and
 
 Run `hufu --json update` (or `hufu --json update --check` to only look). It downloads the newest
 release, checks it, replaces the program, restarts the daemon if one was running and runs
-`hufu doctor`; the result says `updated`, `from`, `to` and `doctor_ok`. Afterwards tell the user to
-restart their agent, whose MCP server is the old program until then. Details and the fallback for
+`hufu doctor`; the result says `updated`, `from`, `to` and `doctor_ok`. Where Claude Code has Hufu
+connected, also run `hufu --json setup --agent claude`: `hufu update` does not rewrite the Hufu
+skill, and this brings it up to date. Afterwards tell the user to restart their agent, whose MCP
+server is the old program until then. Details and the fallback for
 an installation too old to have the command:
 [doc/guide/agent-install.md, section 10](doc/guide/agent-install.md#10-upgrade-and-uninstall).
 

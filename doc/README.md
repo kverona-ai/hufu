@@ -73,7 +73,7 @@ doc/
 ### Deployment
 - [Deployment and operations](deployment/deployment.md)
 - [Cloud development environment](deployment/cloud-environment.md)
-- [Release notes](releases/): [1.2.1](releases/v1.2.1.md), [1.2.0](releases/v1.2.0.md), [1.1.3](releases/v1.1.3.md), [1.1.2](releases/v1.1.2.md), [1.1.1](releases/v1.1.1.md), [1.1.0](releases/v1.1.0.md), [1.0.0](releases/v1.0.0.md)
+- [Release notes](releases/): [1.3.0](releases/v1.3.0.md), [1.2.1](releases/v1.2.1.md), [1.2.0](releases/v1.2.0.md), [1.1.3](releases/v1.1.3.md), [1.1.2](releases/v1.1.2.md), [1.1.1](releases/v1.1.1.md), [1.1.0](releases/v1.1.0.md), [1.0.0](releases/v1.0.0.md)
 
 ## Conventions
 

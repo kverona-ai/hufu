@@ -1058,9 +1058,12 @@ fn write_end(shared: &Shared, sink: &JobSink, spec: &JobSpec, mut end: End) -> J
     late.extend(store::waiting_notes(home, &spec.id));
     for note in &late {
         sink.emit(note_event(note, note_status::UNDELIVERED, None));
+        // A message can wait here since long before the end: queued behind a turn that failed.
+        let sent = if note.at.is_empty() { String::new() } else { format!(", sent {},", note.at) };
         end.warnings.push(format!(
-            "message {} arrived as the job ended and was not delivered; send it again to continue the session in a new job",
-            note.id
+            "message {}{sent} was not delivered: the job ended ({}) before the agent took it; send it again to continue the session in a new job",
+            note.id,
+            end.state.as_str()
         ));
     }
     // Computer use is scoped to the job: no step outlives it.
@@ -1076,16 +1079,18 @@ fn write_end(shared: &Shared, sink: &JobSink, spec: &JobSpec, mut end: End) -> J
         (end.profile.effort.clone().unwrap_or_default(), end.profile.model.clone())
     };
     let outcome = end.outcome;
-    let state = {
-        let mut state = lock(&shared.state);
+    // The state turns terminal only once the result is on disk: the watchdog saves the state on
+    // its own, and a waiter that saw a terminal state would otherwise read no result.
+    let terminal = |state: &mut JobState| {
         state.state = end.state;
         state.verdict = end.verdict;
         state.reason = end.reason.clone();
         state.detail = end.detail.clone();
         state.finished_at = Some(finished.clone());
         state.agent_pid = None;
-        state.clone()
     };
+    let mut state = lock(&shared.state).clone();
+    terminal(&mut state);
     let started_ms = state.started_at.as_deref().and_then(parse_rfc3339);
     let finished_ms = parse_rfc3339(&finished).unwrap_or(0);
     let result = JobResult {
@@ -1115,7 +1120,7 @@ fn write_end(shared: &Shared, sink: &JobSink, spec: &JobSpec, mut end: End) -> J
         timing: Timing {
             queued_at: state.created_at.clone(),
             started_at: state.started_at.clone(),
-            finished_at: finished,
+            finished_at: finished.clone(),
             duration_s: started_ms.map(|s| finished_ms.saturating_sub(s) / 1000).unwrap_or(0),
         },
         tally: end.tally,
@@ -1124,8 +1129,12 @@ fn write_end(shared: &Shared, sink: &JobSink, spec: &JobSpec, mut end: End) -> J
         children: store::children_of(home, &spec.id),
         mission: spec.mission.clone(),
     };
-    // The result is written before the state turns terminal, so a waiter never sees one without the other.
     let _ = store::write_result(home, &result);
+    let state = {
+        let mut shared_state = lock(&shared.state);
+        terminal(&mut shared_state);
+        shared_state.clone()
+    };
     sink.emit(EventBody::JobState { state: end.state.as_str().into(), reason: end.reason.clone() });
     shared.save();
     state
@@ -1293,6 +1302,78 @@ pub fn force_cancel(home: &Home, id: &str) -> Result<JobState> {
         }
     }
     Ok(state)
+}
+
+/// Why [`wait_jobs`] returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitEnd {
+    /// What was waited for happened: every job ended, or one did when waiting for any.
+    Settled,
+    /// The time ran out first.
+    TimedOut,
+    /// The caller stopped the wait.
+    Stopped,
+}
+
+/// Blocks until the jobs reach a terminal state: every one of them, or with `any` the first one
+/// (a job that had already ended counts, so nothing finished stays unseen behind one still
+/// running). Returns early when the time runs out or `stop` answers true, and gives the last state
+/// seen of each job, in the order of `ids`.
+pub fn wait_jobs(
+    home: &Home,
+    ids: &[String],
+    any: bool,
+    limit: Option<Duration>,
+    stop: &dyn Fn() -> bool,
+) -> Result<(Vec<JobState>, WaitEnd)> {
+    let started = Instant::now();
+    let mut pause = Duration::from_millis(50);
+    for id in ids {
+        submit::kick(home, id);
+    }
+    loop {
+        let states: Vec<JobState> = ids.iter().map(|id| store::load_state(home, id)).collect::<Result<_>>()?;
+        let ended = states.iter().filter(|s| s.state.is_terminal()).count();
+        if ended == states.len() || (any && ended > 0) {
+            return Ok((states, WaitEnd::Settled));
+        }
+        if stop() {
+            return Ok((states, WaitEnd::Stopped));
+        }
+        if let Some(limit) = limit {
+            if started.elapsed() >= limit {
+                return Ok((states, WaitEnd::TimedOut));
+            }
+            pause = pause.min(limit.saturating_sub(started.elapsed()).max(Duration::from_millis(10)));
+        }
+        std::thread::sleep(pause);
+        // A few small files per look: a short pause costs little and the news arrives at once.
+        pause = (pause * 2).min(Duration::from_millis(150));
+    }
+}
+
+/// `text` cut to at most `max` characters around a marker that says how much was left out, or
+/// `None` when it fits. Agents put their conclusion last, so the end keeps three quarters.
+pub fn clip_middle(text: &str, max: usize) -> Option<String> {
+    let total = text.chars().count();
+    if total <= max {
+        return None;
+    }
+    let head = max / 4;
+    let tail = max - head;
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(total - tail).collect();
+    Some(format!("{}\n\n[… {} characters left out …]\n\n{}", start.trim_end(), total - head - tail, end.trim_start()))
+}
+
+/// The last `max` characters of `text` behind a marker, or `None` when it fits.
+pub fn clip_start(text: &str, max: usize) -> Option<String> {
+    let total = text.chars().count();
+    if total <= max {
+        return None;
+    }
+    let end: String = text.chars().skip(total - max).collect();
+    Some(format!("[… {} characters before this …]\n\n{}", total - max, end.trim_start()))
 }
 
 /// Blocks until a job reaches a terminal state or the time runs out. Returns the last state seen.

@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Describes Hufu 1.2 as implemented. Releases are published with prebuilt binaries; 1.0.0 was the first stable one, after the pre-release `v0.1.0-alpha.1`, and 1.2.1 is the current one. The install scripts and `hufu update` download the latest release and build from source only when no binary fits |
-| **Last updated** | 2026-12-08 (1.2.1: fixes from running Antigravity with messages, ACP usage, earlier release texts kept in step; 1.2.0: talking to a running job, a set lifetime for every file Hufu writes; 1.1.3: the caller can be a mission's advisor; 1.1.2: old worktrees are cleaned up on their own, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed) |
+| **Status** | Describes Hufu 1.3 as implemented. Releases are published with prebuilt binaries; 1.0.0 was the first stable one, after the pre-release `v0.1.0-alpha.1`, and 1.3.0 is the current one. The install scripts and `hufu update` download the latest release and build from source only when no binary fits |
+| **Last updated** | 2026-12-09 (1.3.0: a wait brings the first job that ends with the end of its answer, waits run as background tasks for Claude Code, `hufu setup` brings the Claude Code skill up to date after an update; 2026-12-08, 1.2.1: fixes from running Antigravity with messages, ACP usage, earlier release texts kept in step; 1.2.0: talking to a running job, a set lifetime for every file Hufu writes; 1.1.3: the caller can be a mission's advisor; 1.1.2: old worktrees are cleaned up on their own, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed) |
 | **Related** | [Agent install guide](../guide/agent-install.md), [User guide](../guide/user-guide.md), [Architecture](../architecture/architecture.md), [Cloud environment](cloud-environment.md), [Roadmap](../roadmap.md) |
 
 Hufu is deployed on a developer's own machine, next to the agents it drives. There is no server to
@@ -236,6 +236,8 @@ Hufu does not install these units itself.
   installed Hufu. It never asks for more rights.
 - Agents that have Hufu connected keep their old MCP server until they are restarted. Such a
   server still starts jobs, and those jobs run with the new program.
+- It does not rewrite the Claude Code skill that `hufu setup` installed. `hufu setup --agent claude`
+  (with `--project` for a project's copy) brings it up to date.
 - A mirror for `HUFU_DOWNLOAD_BASE` holds the files of one release side by side:
   `hufu-manifest.json`, the six archives and, for the install scripts, their `.sha256` files.
   `hufu update` also accepts a local directory there.
