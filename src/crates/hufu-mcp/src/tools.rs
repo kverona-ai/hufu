@@ -453,8 +453,56 @@ fn wait_view(server: &Server, state: &JobState) -> Value {
     v
 }
 
-/// Runs a tool. `stop` answers true once the host cancelled the call; tools that block check it.
-pub fn call(server: &Server, name: &str, args: &Value, stop: &dyn Fn() -> bool) -> Result<Value> {
+/// How a call runs.
+pub struct Ctl<'a> {
+    /// Answers true once the host stopped the call. Tools that block check it.
+    pub stop: &'a dyn Fn() -> bool,
+    /// The call runs as a background task: a wait lasts until what it waits for happens, whatever
+    /// its timeout says, since it holds nothing up.
+    pub background: bool,
+}
+
+/// How long a wait may block: `timeout_s` (default 50, at most 600), or as a background task
+/// until it is over.
+fn wait_limit(args: &Value, ctl: &Ctl) -> Option<Duration> {
+    (!ctl.background)
+        .then(|| Duration::from_secs(args.get("timeout_s").and_then(Value::as_u64).unwrap_or(50).clamp(1, 600)))
+}
+
+/// What a background task is waiting for, as a host shows it while the task runs.
+pub fn describe(server: &Server, name: &str, args: &Value) -> Option<String> {
+    let home = &server.home;
+    let text = match name {
+        "hufu_wait" => {
+            let refs = args
+                .get("job")
+                .and_then(Value::as_str)
+                .into_iter()
+                .chain(args.get("jobs").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str));
+            let jobs: Vec<String> = refs
+                .filter_map(|r| store::load_state(home, &store::resolve_job(home, r).ok()?).ok())
+                .map(|s| {
+                    let mut line = format!("{} {} {}m", s.id, s.state.as_str(), s.elapsed_s() / 60);
+                    if let Some(activity) = &s.last_activity {
+                        line.push_str(&format!(": {}", activity.chars().take(120).collect::<String>()));
+                    }
+                    line
+                })
+                .collect();
+            (!jobs.is_empty()).then(|| jobs.join("; "))?
+        }
+        "hufu_mission_wait" => {
+            let m = mission::load(home, &mission::resolve(home, text(args, "mission")?).ok()?).ok()?;
+            format!("mission {} {}", m.id, m.state.as_str())
+        }
+        _ => return None,
+    };
+    Some(text.chars().take(600).collect())
+}
+
+/// Runs a tool.
+pub fn call(server: &Server, name: &str, args: &Value, ctl: &Ctl) -> Result<Value> {
+    let stop = ctl.stop;
     let home = &server.home;
     let adapters = server.adapters;
     match name {
@@ -555,8 +603,7 @@ pub fn call(server: &Server, name: &str, args: &Value, stop: &dyn Fn() -> bool) 
                 Some("all") => false,
                 Some(other) => return Err(HufuError::usage(format!("`until` is any or all, not `{other}`"))),
             };
-            let limit = Duration::from_secs(args.get("timeout_s").and_then(Value::as_u64).unwrap_or(50).clamp(1, 600));
-            let (states, end) = runner::wait_jobs(home, &ids, any, Some(limit), stop)?;
+            let (states, end) = runner::wait_jobs(home, &ids, any, wait_limit(args, ctl), stop)?;
             let pending: Vec<&str> = states.iter().filter(|s| !s.state.is_terminal()).map(|s| s.id.as_str()).collect();
             let ended = states.len() - pending.len();
             let mut next = Vec::new();
@@ -693,12 +740,12 @@ pub fn call(server: &Server, name: &str, args: &Value, stop: &dyn Fn() -> bool) 
         },
         "hufu_mission_wait" => {
             let id = mission::resolve(home, need(args, "mission")?)?;
-            let limit = Duration::from_secs(args.get("timeout_s").and_then(Value::as_u64).unwrap_or(50).clamp(1, 600));
+            let limit = wait_limit(args, ctl);
             let started = Instant::now();
             loop {
                 let m = mission::load(home, &id)?;
                 let settled = mission::settled(home, &m);
-                if settled || started.elapsed() >= limit || stop() {
+                if settled || limit.is_some_and(|l| started.elapsed() >= l) || stop() {
                     let mut v = mission_view(server, &m)?;
                     v["wait_timed_out"] = json!(!settled);
                     return Ok(v);
