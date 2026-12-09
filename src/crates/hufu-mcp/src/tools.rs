@@ -128,7 +128,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "hufu_wait",
         title: "Wait for jobs",
-        description: "Blocks until one of the jobs has ended (`until: all` waits for every one), or until the timeout, then gives each job's state; a job that ended also brings the end of its final message. `pending` lists the jobs still running: wait for those next. `wait_timed_out: true` means nothing ended yet, not that anything failed: call again. Read a finished job's whole outcome with hufu_result.",
+        description: "Blocks until one of the jobs has ended (`until: all` waits for every one), or until the timeout, then gives each job's state; a job that ended also brings the end of its final message. `pending` lists the jobs still running: wait for those next. `wait_timed_out: true` means the time ran out first, not that anything failed: call again. A host that takes background tasks (Claude Code does) gets the wait as a task instead, which ends when the jobs do, whatever the timeout, and brings this same answer. Read a finished job's whole outcome with hufu_result.",
         schema: || {
             obj(
                 json!({"job": {"type": "string"}, "jobs": {"type": "array", "items": {"type": "string"}}, "until": {"type": "string", "enum": ["any", "all"], "description": "any (the default): return as soon as one of the jobs has ended, so none waits unseen behind a longer one. all: once every job has ended."}, "timeout_s": {"type": "integer", "minimum": 1, "maximum": 600, "description": "Default 50."}}),
@@ -213,7 +213,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "hufu_mission_wait",
         title: "Wait for a mission",
-        description: "Blocks until the mission ended, paused, or needs you (its advisor is `caller` and `needs` is not empty), or until the timeout. `wait_timed_out: true` means still running. Keep timeouts short and call again.",
+        description: "Blocks until the mission ended, paused, or needs you (its advisor is `caller` and `needs` is not empty), or until the timeout. `wait_timed_out: true` means still running: call again. A host that takes background tasks gets the wait as a task, which ends when the mission does one of these, whatever the timeout.",
         schema: || {
             obj(
                 json!({"mission": {"type": "string"}, "timeout_s": {"type": "integer", "minimum": 1, "maximum": 600, "description": "Default 50."}}),
