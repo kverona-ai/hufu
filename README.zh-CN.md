@@ -256,11 +256,19 @@ Grok Build 的统一版 CLI（`grok --version` 以 `2.` 开头）。虎符能识
 Cursor 的 CLI 已不在，并指向 `grok` profile，后者用 Grok Build 自己的参数驱动同一个程序。想继续用
 Cursor 自己的 CLI，运行 `cursor-agent update --channel cursor`。
 
-**Antigravity 遇到被拒的操作会停下。** 无头运行时，`agy` 一旦有需要批准的操作被拒（低于 `full-access`
-时最常见的是 shell 命令），就会不给答复直接结束这一轮。虎符会记下被拒的操作，在同一个会话里续跑，并告诉
-Agent 不做这个操作把任务完成，所以作业照样以 Agent 的答复结束，被拒的操作列在 `denied_actions` 里。同一个
-作业里这样停下三次后，作业以 `permission_denied` 失败。想让命令能跑，在
-`~/.gemini/antigravity-cli/settings.json` 的 `permissions.allow` 里加一条允许规则，或者给任务 `full-access`。
+**低于 `full-access` 的运行。** 无头运行时没有人能批准任何操作，所以虎符统一算好一次运行不经批准能做什么，
+再由各个适配器用各自 Agent 的方式告诉它。能接受单次运行规则的 Agent（Antigravity、Claude Code、已核实的 ACP
+Agent、声明了这项能力的适配器程序）都可以用几条只读命令（`ls`、`cat`、`grep`、`git status` 等；`workspace-write`
+时再加上 profile 的 `allow_execute` 前缀）。比如 Antigravity 拿到的是这次运行专用的 `--settings` 文件，由你自己的
+`~/.gemini/antigravity-cli/settings.json` 加上 `command(...)` 放行规则生成。遇到需要批准的操作就结束这一轮的
+Agent（比如 Antigravity），提示词开头会先告诉它可以改做什么。它仍然没给答复就结束这一轮时（停在被拒的操作上，
+或者子代理还没干完时只回了一句进度说明），虎符在同一个会话里续跑并让它把任务做完，每个作业最多三次；之后仍停在
+被拒操作上的，作业以 `permission_denied` 失败。`denied_actions` 里每个被拒的操作都会写明下次怎样放行，不管被拒的是
+哪个 Agent，都用虎符自己的说法，比如 `` `git log` in the profile's `allow_execute` ``。
+
+**工作区之外的更多目录。** `--add-dir <目录>`（任务文件或 `hufu_submit` 里写 `add_dirs`）让 Agent 在作业的权限
+档位内也能用另一个目录，比如需要读取的同级仓库。Antigravity、Claude Code、Codex（`codex-cli`）和声明了
+`extra_dirs` 的适配器程序支持。
 
 ## 在任何 Agent 里使用
 

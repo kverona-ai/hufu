@@ -171,8 +171,9 @@ fn skipped_actions_are_reported_and_strict_mode_fails_on_them() {
 #[test]
 fn an_agy_turn_that_ends_at_a_denied_command_is_resumed() {
     let env = Env::new("agy-stop");
-    // agy 1.5.25 ends the turn at the first command that needs approval, with an empty answer.
-    // Hufu resumes the conversation once and the job ends with the agent's answer.
+    // agy 1.5.25 ends the turn at the first command that needs approval, with an empty answer. The
+    // adapter reports the turn unfinished; Hufu continues the session once and the job ends with
+    // the agent's answer.
     let (code, r) = env.run(&["-a", "agy", "-p", "workspace-write", "Fix it [[fake:deny-stop]]"]);
     assert_eq!(code, 0, "{r}");
     assert_eq!(r["state"], "succeeded", "{r}");
@@ -182,10 +183,12 @@ fn an_agy_turn_that_ends_at_a_denied_command_is_resumed() {
     let denied = r["denied_actions"].as_array().unwrap();
     assert_eq!(denied.len(), 1, "{r}");
     assert_eq!(denied[0]["kind"], "execute");
+    // The denial says what would let it through next time, in Hufu's terms.
+    assert_eq!(denied[0]["allow"], "`find` in the profile's `allow_execute`", "{r}");
     assert_eq!(r["session"]["id"], "fake-session-1");
     let job = r["job"].as_str().unwrap();
     let ndjson = env.hufu(&["--json", "logs", job]).expect(0).stdout;
-    assert!(ndjson.contains("Hufu resumes conversation fake-session-1"), "{ndjson}");
+    assert!(ndjson.contains("Hufu continues its session and tells it to finish (1/3)"), "{ndjson}");
 
     // An agent that stops at every turn is not resumed forever: the job fails as a denial.
     env.config(json!({"profiles": {"agy-stuck": {"adapter": "agy-cli", "command": fake("agy"), "vars": {"HUFU_FAKE_SCENARIO": "deny-stop"}}}}));
@@ -193,7 +196,123 @@ fn an_agy_turn_that_ends_at_a_denied_command_is_resumed() {
     assert_eq!(code, 3, "{r}");
     assert_eq!(r["reason"], "permission_denied", "{r}");
     let detail = r["detail"].as_str().unwrap_or_default();
-    assert!(detail.contains("permissions.allow") && detail.contains("after 3 resumption"), "{detail}");
+    assert!(detail.contains("needed approval") && detail.contains("also after 3 continuation(s)"), "{detail}");
+    assert!(detail.contains("What would allow it: `find` in the profile's `allow_execute`"), "{detail}");
+}
+
+/// The arguments the fake agent was started with, from its `args` answer.
+fn argv(result: &Value) -> Vec<String> {
+    serde_json::from_str(result["final_message"].as_str().unwrap_or_default()).unwrap_or_default()
+}
+
+fn after<'a>(argv: &'a [String], flag: &str) -> Vec<&'a str> {
+    argv.windows(2).filter(|w| w[0] == flag).map(|w| w[1].as_str()).collect()
+}
+
+#[test]
+fn agy_runs_below_full_access_may_use_read_only_commands_and_are_told_so() {
+    let mut env = Env::new("agy-settings");
+    // The user's own agy CLI settings are kept for the run, with Hufu's rules added.
+    let user_home = env.root.join("user-home");
+    let cli = user_home.join(".gemini").join("antigravity-cli");
+    std::fs::create_dir_all(&cli).unwrap();
+    std::fs::write(cli.join("settings.json"), r#"{"model":"Fake","permissions":{"deny":["command(rm)"]}}"#).unwrap();
+    env.set("HOME", &user_home.to_string_lossy());
+    env.set("USERPROFILE", &user_home.to_string_lossy());
+    env.config(json!({"profiles": {"agy": {"allow_execute": ["npm test"]}}}));
+    let settings_of = |r: &Value| -> Value {
+        let argv = argv(r);
+        let path = after(&argv, "--settings");
+        assert_eq!(path.len(), 1, "{argv:?}");
+        let job = r["job"].as_str().unwrap();
+        assert_eq!(std::path::Path::new(path[0]), env.job_file(job, "agy-settings.json"));
+        serde_json::from_str(&std::fs::read_to_string(path[0]).unwrap()).unwrap()
+    };
+    let (code, r) = env.run(&["-a", "agy", "-p", "workspace-write", "Look around [[fake:args]]"]);
+    assert_eq!(code, 0, "{r}");
+    let settings = settings_of(&r);
+    assert_eq!(settings["model"], "Fake");
+    assert_eq!(settings["permissions"]["deny"], json!(["command(rm)"]));
+    let allow = strings(&settings["permissions"]["allow"]);
+    for rule in ["command(ls)", "command(grep)", "command(git status)", "command(npm test)"] {
+        assert!(allow.contains(&rule.to_string()), "{rule} missing from {allow:?}");
+    }
+    let prompt = argv(&r);
+    let prompt = after(&prompt, "-p")[0].to_string();
+    assert!(
+        prompt.starts_with("[Hufu: nobody can approve") && prompt.ends_with("]\n\nLook around [[fake:args]]"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("npm test"), "{prompt}");
+
+    // At read-only the profile's own commands are not added.
+    let (code, r) = env.run(&["-a", "agy", "Look around [[fake:args]]"]);
+    assert_eq!(code, 0, "{r}");
+    assert!(!strings(&settings_of(&r)["permissions"]["allow"]).contains(&"command(npm test)".to_string()));
+    // full-access asks for nothing, so it gets neither.
+    let (code, r) = env.run(&["-a", "agy", "-p", "full-access", "Look around [[fake:args]]"]);
+    assert_eq!(code, 0, "{r}");
+    assert!(after(&argv(&r), "--settings").is_empty(), "{r}");
+    assert_eq!(after(&argv(&r), "-p"), ["Look around [[fake:args]]"]);
+}
+
+#[test]
+fn an_agy_turn_that_ends_while_its_subagents_work_is_resumed() {
+    let env = Env::new("agy-subagent");
+    // agy 1.5.30 can hand work to a subagent and end its turn with a progress note. Hufu resumes
+    // the conversation and asks for the work itself.
+    let (code, r) = env.run(&["-a", "agy", "Survey it [[fake:subagent-stop]]"]);
+    assert_eq!(code, 0, "{r}");
+    let message = r["final_message"].as_str().unwrap_or_default();
+    assert!(message.contains("(resumed fake-session-1)") && message.contains("Fake Researcher"), "{message}");
+    let job = r["job"].as_str().unwrap();
+    let ndjson = env.hufu(&["--json", "logs", job]).expect(0).stdout;
+    assert!(ndjson.contains("while its subagents (Fake Researcher) were still working"), "{ndjson}");
+
+    // One that keeps doing it ends with its note after three resumptions, and a warning says so.
+    env.config(json!({"profiles": {"agy-busy": {"adapter": "agy-cli", "command": fake("agy"), "vars": {"HUFU_FAKE_SCENARIO": "subagent-stop"}}}}));
+    let (code, r) = env.run(&["-a", "agy-busy", "Survey it"]);
+    assert_eq!(code, 0, "{r}");
+    assert!(r["final_message"].as_str().unwrap_or_default().contains("正在等待"), "{r}");
+    let job = r["job"].as_str().unwrap();
+    let ndjson = env.hufu(&["--json", "logs", job]).expect(0).stdout;
+    assert!(ndjson.contains("(3/3)") && ndjson.contains("the answer may be incomplete"), "{ndjson}");
+}
+
+#[test]
+fn a_job_can_use_more_directories_than_its_workspace() {
+    let env = Env::new("add-dir");
+    let other = env.root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let other_text = other.to_string_lossy().to_string();
+    // agy, Claude Code and Codex get each directory as `--add-dir`; an adapter program gets it in
+    // its request (the fake one shows it as `--add-dir`).
+    for agent in ["agy", "claude", "codex", "ext"] {
+        let (code, r) = env.run(&["-a", agent, "--add-dir", &other_text, "--add-dir", &other_text, "[[fake:args]]"]);
+        assert_eq!(code, 0, "{agent}: {r}");
+        assert_eq!(after(&argv(&r), "--add-dir"), [other_text.as_str()], "{agent}: {r}");
+    }
+    // A relative directory is taken from where the command runs; the workspace itself is left out.
+    let (code, r) = env.run(&["-a", "agy", "--add-dir", "../other", "--add-dir", ".", "[[fake:args]]"]);
+    assert_eq!(code, 0, "{r}");
+    assert_eq!(after(&argv(&r), "--add-dir"), [other_text.as_str()], "{r}");
+    // An adapter program that applies command rules is sent the run's allowed commands too.
+    let (code, r) = env.run(&["-a", "ext", "[[fake:args]]"]);
+    assert_eq!(code, 0, "{r}");
+    let args = argv(&r);
+    let allowed = after(&args, "--allow");
+    assert!(allowed.contains(&"ls") && allowed.contains(&"git status"), "{r}");
+    // An agent that cannot take more directories, or a directory that is not there, is refused.
+    let refused = env.hufu(&["run", "-a", "cursor", "--add-dir", &other_text, "x"]).expect(2);
+    assert!(refused.stderr.contains("cannot be given more directories"), "{}", refused.stderr);
+    let missing = env.hufu(&["run", "-a", "agy", "--add-dir", "no-such-dir", "x"]).expect(2);
+    assert!(missing.stderr.contains("add_dirs[0]"), "{}", missing.stderr);
+    // A follow-up keeps them.
+    let (_, first) = env.run(&["-a", "codex", "--add-dir", &other_text, "first"]);
+    let job = first["job"].as_str().unwrap();
+    let (code, r) = env.json(&["resume", job, "--wait", "[[fake:args]]"]);
+    assert_eq!(code, 0, "{r}");
+    assert_eq!(after(&argv(&r), "--add-dir"), [other_text.as_str()], "{r}");
 }
 
 #[test]

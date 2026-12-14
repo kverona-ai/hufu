@@ -5,6 +5,7 @@
 //! cross-platform process helpers both sides need.
 
 pub mod event;
+pub mod headless;
 pub mod json;
 pub mod mailbox;
 pub mod proc;

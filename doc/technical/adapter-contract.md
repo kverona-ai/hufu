@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented. Per-agent details follow each vendor's documentation as read on 2026-12-07 (the CLI checks date from 2026-11-20), checked against the installed Codex, Claude Code and Antigravity CLIs on one machine (help and model lists only). On 2026-12-07 the maintainer verified every adapter against the real, logged-in agents on their own Mac |
-| **Last updated** | 2026-12-09 (status for 1.3, which changes no adapter; 2026-12-08: messages to a running job: `live_input`, `resume_after_stop`, the mailbox and the `redirect` cancel reason; Claude Code with streamed input, pi in RPC mode, the new `codex-app` adapter for Codex's app server; 2026-12-07: Grok Build adapter `grok-cli` and preset `grok-acp`; Cursor's move to Grok Build detected; Codex lower tiers pin `approval_policy="never"`; Claude Code Fable 5.2; ACP `speed` option and auth methods tried in order) |
+| **Last updated** | 2026-12-14 (headless runs below `full-access` as one layer for every agent, section 3.3: `Capabilities::command_rules` and `stops_at_approval`, `RunRequest::allowed_commands`, `RunOutcome::unfinished` continued by the runner, `DeniedAction::allow` in Hufu's terms; Antigravity `command(...)` rules in a per-run `--settings`, Claude Code `--allowedTools` rules, ACP answers by the run's allowed commands at both lower tiers, adapter programs get `add_dirs` and `allowed_commands`; `RunRequest::add_dirs` and `Capabilities::extra_dirs` for `--add-dir`); 2026-12-09 (status for 1.3, which changes no adapter; 2026-12-08: messages to a running job: `live_input`, `resume_after_stop`, the mailbox and the `redirect` cancel reason; Claude Code with streamed input, pi in RPC mode, the new `codex-app` adapter for Codex's app server; 2026-12-07: Grok Build adapter `grok-cli` and preset `grok-acp`; Cursor's move to Grok Build detected; Codex lower tiers pin `approval_policy="never"`; Claude Code Fable 5.2; ACP `speed` option and auth methods tried in order) |
 | **Related** | [Agent landscape](../research/agent-landscape.md), [Technical design](technical-design.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md), [ADR-0005](../adr/0005-explicit-permission-and-effort-mapping.md), [ADR-0009](../adr/0009-synchronous-core-and-own-protocol-clients.md) |
 
 An adapter is the only code that knows how one kind of agent is driven. This document defines what
@@ -69,6 +69,9 @@ pub struct Capabilities {
     pub reports_usage: bool,
     pub reports_denials: bool,                // can skipped actions be detected?
     pub accepts_mcp_servers: bool,            // can Hufu attach an MCP server to one run?
+    pub extra_dirs: bool,                     // can the agent be given directories beside cwd?
+    pub command_rules: bool,                  // allowed_commands become the agent's own rules (3.3)
+    pub stops_at_approval: bool,              // ends its turn at an action that needs approval (3.3)
     pub provides: Vec<String>,                // capabilities beyond code tools
     pub notes: Vec<String>,                   // caveats shown by `hufu profile show`
 }
@@ -84,12 +87,14 @@ pub struct RunRequest {
     pub resume_session: Option<String>,
     pub env: BTreeMap<String, String>,        // already filtered by the runner
     pub mcp_servers: Vec<McpServerSpec>,      // servers Hufu attaches, if any
+    pub add_dirs: Vec<PathBuf>,               // more directories under the tier; only with extra_dirs
+    pub allowed_commands: Vec<String>,        // run without approval; only with command_rules (3.3)
     pub scratch_dir: PathBuf,                 // the job's directory, for files the agent needs
     pub mailbox: Option<Mailbox>,             // the requester's messages, for a live_input adapter
 }
 
 pub struct RunOutcome {
-    pub status: RunStatus,                    // Completed | Failed | Cancelled
+    pub status: RunStatus,                    // Succeeded | Failed | Cancelled
     pub reason: Option<String>,               // a reason code, section 2.1
     pub detail: Option<String>,
     pub final_message: Option<String>,
@@ -100,6 +105,19 @@ pub struct RunOutcome {
     pub exit_code: Option<i32>,
     pub retryable: bool,
     pub touched_paths: Vec<String>,           // paths the agent said it changed
+    pub unfinished: Option<Unfinished>,       // no answer yet; the runner continues the turn (3.3)
+}
+
+pub struct DeniedAction {
+    pub tool: String,
+    pub kind: String,                         // a tool.call kind: read, edit, execute, fetch, ...
+    pub detail: String,
+    pub allow: Option<String>,                // what would let it through, in Hufu's terms (3.3)
+}
+
+pub enum Unfinished {                         // tagged by `why`: "refused" or "delegated"
+    Refused,                                  // ended at actions it was refused (denied_actions)
+    Delegated { roles: Vec<String> },         // a progress note while its subagents worked
 }
 
 pub struct ModelList {
@@ -113,7 +131,10 @@ pub struct ModelList {
 
 `hufu-adapters/src/common.rs` holds what the CLI adapters share: resolving the program, building
 the environment, running the process with line-by-line output, collecting an outcome, recognising
-login and rate-limit messages, and the prompt suffix that asks an agent for JSON.
+login and rate-limit messages, and the prompt suffix that asks an agent for JSON. A collector made
+with `Collected::for_run` knows the run's tier and the adapter's capabilities, so that
+`Collected::hint` can say what would allow a refused action and `Collected::deny_with` records it
+with that `allow`.
 
 ### 1.1 Third-party adapters
 
@@ -126,9 +147,14 @@ is called with one of three subcommands and reads one JSON document from stdin:
 | `<cmd> capabilities` | `{"v":1,"profile":{...}}` | one `Capabilities` object |
 | `<cmd> run` | `{"v":1,"profile":{...},"request":{...}}` | JSON Lines: normalized events, then one `{"type":"outcome", ...}` line |
 
-The shapes are the serialized forms of the types above. Hufu still validates the task against the
-declared capabilities, stops the program's process tree on cancel, and applies rule 4 below. The
-fake agent `hufu __fake-agent external` is a complete example.
+The shapes are the serialized forms of the types above. The run request carries `add_dirs` and
+`allowed_commands` beside the prompt, tier, effort and the rest. A program that can use them
+declares `extra_dirs` and `command_rules` in its capabilities (both `false` when left out); one
+whose agent ends its turn at an action that needs approval declares `stops_at_approval`, and its
+outcome may carry `unfinished` (`{"why": "refused"}`, or `{"why": "delegated", "roles": [...]}`)
+for the runner to continue (section 3.3). Hufu still validates the task against the declared
+capabilities, stops the program's process tree on cancel, and applies rule 4 below. The fake agent
+`hufu __fake-agent external` is a complete example.
 
 ### 1.2 Messages while the agent works
 
@@ -179,7 +205,8 @@ time; `Profile::wants_live_input` says which applies.
 4. **Do not trust exit codes alone.** A run counts as completed only if a final message was
    produced. An exit code of `0` with no message is `failed` with reason `empty_output`.
 5. **Report denials.** Where the agent says it skipped an action for lack of permission, emit
-   `permission.denied` and list it in the outcome.
+   `permission.denied` and list it in the outcome, with `allow` where Hufu can say what would let
+   it through (section 3.3).
 6. **Close stdin** unless the protocol needs it, and never attach the caller's terminal.
 7. **Set the working directory** by flag where the agent has one, and always as the child process's
    cwd as well.
@@ -203,7 +230,7 @@ time; `Profile::wants_live_input` says which applies.
 | `protocol_error` | An ACP or adapter-protocol exchange went wrong | 〃 |
 | `refusal`, `max_tokens`, `max_turn_requests` | ACP stop reasons other than a normal end | 〃 |
 | `unsupported` | The request cannot be expressed for this agent (caught at validation in normal use) | No |
-| `permission_denied` | `strict_permissions` and an action was denied | No |
+| `permission_denied` | `strict_permissions` and an action was denied, or the agent ended its turn at a refused action and the runner's continuations (section 3.3) did not get past it | No |
 | `tier_violated` | A read-only job changed files | No |
 | `timeout`, `inactivity_timeout` | Hufu's timers; the job ends `timed_out` | No |
 | `cancelled` | Asked to stop; the job ends `cancelled` | No |
@@ -222,13 +249,13 @@ time; `Profile::wants_live_input` says which applies.
 | Agent (adapter) | `read-only` | `workspace-write` | `full-access` |
 |---|---|---|---|
 | **Codex** (`codex-cli`) ◐ | `--sandbox read-only -c approval_policy="never"` | `--sandbox workspace-write -c approval_policy="never"` | `--dangerously-bypass-approvals-and-sandbox` |
-| **Antigravity** (`agy-cli`) ✅ | `--mode plan --sandbox` | `--mode accept-edits --sandbox`: workspace edits are applied, commands need an allow rule in agy's own settings or are soft-denied | `--dangerously-skip-permissions` |
+| **Antigravity** (`agy-cli`) ✅ | `--mode plan --sandbox --settings <file>`: the run's allowed commands (section 3.3) are allowed | `--mode accept-edits --sandbox --settings <file>`: workspace edits are applied; the run's allowed commands (with the profile's `allow_execute`) are allowed, other commands need an allow rule in agy's own settings or are soft-denied | `--dangerously-skip-permissions` |
 | **Grok Build** (`grok-cli`) ✅ | `--permission-mode dontAsk --allow Read --allow Grep`, plus `--sandbox read-only` on macOS and Linux | `--permission-mode dontAsk --allow Read --allow Grep --allow Edit --sandbox workspace`; not offered on Windows, where Grok has no sandbox | `--always-approve`, plus `--sandbox off` on macOS and Linux |
 | **Cursor** (`cursor-cli`) ✅ | `--mode plan` | Print mode without `--force`: workspace edits applied, other actions rejected. Refused when `cli-config.json` sets `approvalMode: unrestricted` | `--force` |
-| **Claude Code** (`claude-cli`) ✅ | `--permission-mode plan --permission-prompts none` | `--permission-mode acceptEdits --permission-prompts none`: file edits allowed, other tools need Claude Code's own allow rules | `--dangerously-skip-permissions` |
+| **Claude Code** (`claude-cli`) ✅ | `--permission-mode plan --permission-prompts none`, after `--allowedTools` with the run's allowed commands (section 3.3) | `--permission-mode acceptEdits --permission-prompts none`, after `--allowedTools` with the run's allowed commands (with the profile's `allow_execute`): file edits allowed, other tools need Claude Code's own allow rules | `--dangerously-skip-permissions` |
 | **Kimi Code** (`kimi-cli`) ✅ | Not available | Not available | Print mode, which approves every tool call that `[[permission.rules]]` do not deny |
 | **pi** (`pi`) ✅ | `--tools read --no-mcp`: only pi's `read` tool is offered | Not available: pi cannot confine edits to the workspace | No restriction: pi has no permission system |
-| **ACP agent** (`acp`), `verified` | Allow `read`, `search`, `think`; reject the rest | Also allow `edit`, `delete`, `move` for paths inside the workspace, and `execute` for commands starting with a prefix in `allow_execute` | Allow every request |
+| **ACP agent** (`acp`), `verified` | Allow `read`, `search`, `think`, and `execute` of the run's allowed commands (section 3.3); reject the rest | Also allow `edit`, `delete`, `move` for paths inside the workspace, `execute` also of the profile's `allow_execute` prefixes, and `fetch` when `allow_execute` lists `fetch` | Allow every request |
 | **ACP agent** (`acp`), not verified | Not available | Not available | Allow every request |
 
 Notes:
@@ -243,7 +270,7 @@ Notes:
   advertises `read-only` and `workspace-write` only when it is marked
   `permission_requests: verified`, after someone has checked that agent. Every permission request
   is answered with a once-only option, never "always", and an `execute` request whose command text
-  is not given is rejected at `workspace-write`.
+  is not given is rejected below `full-access`.
 - **The middle tier of Cursor, Antigravity, Claude Code and Grok Build is the agent's own
   boundary**, not Hufu's. Rejections inside it surface as denied actions, except Grok's: `dontAsk`
   denies silently and its JSON result does not list denials, so a `grok` job's denials are not
@@ -255,14 +282,94 @@ Notes:
 |---|---|
 | Codex ◐ | Failed or declined command items in the `--json` event stream |
 | Cursor ✅ | `tool_call` events that complete as rejected |
-| Antigravity ✅ | Step events whose tool error is a permission denial, else the result's `denied_actions`, else the "no output produced" notice on stderr; the process still exits `0`, so this check is mandatory. A denial also ends the turn, and the adapter resumes it (section 5.2) |
-| Claude Code ◐ | `permission_denials` in the result event |
+| Antigravity ✅ | Step events whose tool error is a permission denial, else the result's `denied_actions`, else the "no output produced" notice on stderr; the process still exits `0`, so this check is mandatory. A denial also ends the turn: the adapter reports it unfinished and the runner continues it (sections 3.3 and 5.2) |
+| Claude Code ◐ | `permission_denials` in the result event. A refused call does not end the turn |
 | ACP | Hufu's own `reject` answers |
 | Grok Build | Not reported: `dontAsk` denies without a word, and the JSON result has no list of denials |
 | Kimi print mode, pi | Not applicable: nothing is ever denied |
 
 Denied actions are listed in the result. With `strict_permissions: true` any of them fails the job
 with reason `permission_denied`; the default is `false`.
+
+### 3.3 Headless runs below `full-access`
+
+Nobody can approve anything in a headless run. What a run below `full-access` may do without
+approval is worked out once, in `hufu_contract::headless`, and each adapter says it in its agent's
+own terms. Hufu's core does this part:
+
+- **Allowed commands.** `headless::allowed_commands(profile, tier)` gives none at `full-access`,
+  which needs no rule; below it `READ_ONLY_COMMANDS` (`ls`, `pwd`, `cat`, `head`, `tail`, `wc`,
+  `which`, `grep`, `cd`, `git status`, `git rev-parse`, `git ls-files`,
+  `git branch --show-current`); and at `workspace-write` also the profile's `allow_execute`
+  prefixes, without the entry `fetch`, which allows web fetches in ACP agents and is no command.
+  Commands with an option that writes a file or runs another program (`git diff --output`,
+  `sort -o`, `find -delete`, `rg --pre`) are left out. `submit::run_request` puts the list in
+  `RunRequest::allowed_commands` when the adapter has `command_rules`, and leaves it empty
+  otherwise.
+- **A command line counts as a whole.** `headless::command_allowed` allows a line only when it
+  starts with an allowed command as a whole word (`ls` does not allow `lsof`), alone or piped into
+  other allowed commands. A line that chains, redirects or substitutes (`;`, `&`, `>`, `<`, a
+  backtick, `$(`) is refused. The ACP adapter decides with it; an adapter that hands rules to its
+  agent relies on the agent's own matching, which must not allow more.
+- **The note.** When the adapter has `stops_at_approval` and the tier is below `full-access`,
+  `run_request` starts the prompt with `headless::note`: `[Hufu: ...]` and a blank line, saying
+  that an action that needs approval is refused and ends the turn, and that without approval the
+  run can read files (and at `workspace-write` edit them) in the workspace and the `add_dirs`, and
+  run the allowed commands alone or piped into each other, without redirection. Every turn of the
+  job gets it, and `--dry-run` shows it.
+- **Continuing an unfinished turn.** The runner (`converse` in `hufu-core/src/runner.rs`) continues
+  a turn whose outcome has `unfinished`, in the same session, with `headless::continue_prompt`:
+  for `refused`, that the actions were denied and the agent should finish without them; for
+  `delegated`, that the subagents' results will not arrive and it should do their part itself. At
+  most `MAX_CONTINUES` (3) times per job, only when the session can be resumed, and not for
+  `delegated` when the task has an output schema, where the progress note fails the schema check.
+  Each continuation is a `turn` event and a warning such as `the agent ended its turn without its
+  answer, …; Hufu continues its session and tells it to finish (1/3)`. A turn still `refused` at
+  the end keeps the adapter's failure, and its detail gets `, also after N continuation(s)` and
+  `. What would allow it: ` with the denied actions' hints. A turn still `delegated` in a run that
+  succeeded adds the warning `the answer may be incomplete: …`.
+- **Hints.** `headless::allow_hint(kind, target, tier, capabilities)` says what would let a refused
+  action through next time, in Hufu's terms, whichever agent was refused. Nothing at `full-access`:
+
+| Refused | Tier | `allow` | Only for adapters with |
+|---|---|---|---|
+| `execute` of one command | `workspace-write` | `` `<prefix>` in the profile's `allow_execute` `` | `command_rules` |
+| `execute` of one command | `read-only` | `` permission `workspace-write` with `<prefix>` in the profile's `allow_execute` `` | `command_rules` |
+| `read`, `search` | both | `` `add_dirs: [<dir>]` on the job `` | `extra_dirs` |
+| `edit`, `delete`, `move` | `read-only` | `` permission `workspace-write` `` | any |
+| `edit`, `delete`, `move` | `workspace-write` | `` `add_dirs: [<dir>]` on the job `` | `extra_dirs` |
+
+`<prefix>` is the program, with its subcommand for tools that take one (`git log`, `npm test`,
+`cargo build`); a line that chains, pipes or redirects gets no hint. `<dir>` is the directory of
+the path, or the path itself when it ends in `/`. Other kinds get none, except that the ACP adapter
+adds its own for `fetch`: `` `fetch` in the profile's `allow_execute` ``, and at `read-only`
+`` permission `workspace-write` with `fetch` in the profile's `allow_execute` ``.
+
+An adapter does the rest:
+
+- With `command_rules`, it turns `RunRequest::allowed_commands` into its agent's own rules, for
+  this run only.
+- With `stops_at_approval`, it runs one turn and reports a turn that ended without the answer:
+  `unfinished: refused` when the agent stopped at a refused action (`agy-cli` also fails the run
+  with `permission_denied` and a detail naming the actions), or `unfinished: delegated` with the
+  subagents' roles when it ended with a progress note while they worked. The runner, not the
+  adapter, continues the session.
+- It records refusals through a collector made with `Collected::for_run`, with `Collected::hint`
+  and `Collected::deny_with`, so that each `DeniedAction` and `permission.denied` event carries
+  `allow`.
+
+| Adapter | `command_rules` | `stops_at_approval` | `extra_dirs` | How |
+|---|---|---|---|---|
+| `agy-cli` | yes | yes | yes | `command(<command>)` rules in `--settings <job>/agy-settings.json`, built from the user's own settings; `--add-dir`; hints from agy's denial message (section 5.2) |
+| `claude-cli` | yes | no | yes | `--allowedTools` with `Bash(<command>)` and `Bash(<command> *)`; `--add-dir`; hints from `permission_denials` (section 5.6) |
+| `acp` | yes | no | no | Hufu answers the agent's permission requests by the run's allowed commands, at both lower tiers; rejections carry hints |
+| `codex-cli` | no | no | yes | Codex's sandbox runs commands and keeps them to the tier, so no rules are needed; `--add-dir`; hints for refused edits |
+| `codex-app` | no | no | no | The sandbox as for `codex-cli`; the app server takes its workspace from the thread |
+| `cursor-cli` | no | no | no | Cursor keeps its rules in its own configuration files; hints for edits refused at `read-only` |
+| `grok-cli` | no | no | no | A per-run `--allow` rule without `*` matches any command that starts with the same letters, so `ls` would also allow `lsof`; shell commands stay refused below `full-access` |
+| `kimi-cli` | no | no | no | `full-access` only; Kimi keeps its rules in its own configuration file |
+| `pi` | no | no | no | pi has no permission rules |
+| `external` | as declared | as declared | as declared | The request carries `allowed_commands` and `add_dirs`; the outcome may carry `unfinished` (section 1.1) |
 
 ## 4. Effort mapping
 
@@ -381,15 +488,28 @@ thread is never looser than its job.
 Evidence: ✅ vendor documentation; 🖥 output of the installed 1.5.25 where marked.
 
 ```text
-agy -p <prompt> --output-format stream-json [--mode plan|accept-edits --sandbox | --dangerously-skip-permissions] \
-  [--model <slug>] [--effort <level>] [--json-schema <file>] [--conversation <id>]
+agy -p <note + prompt> --output-format stream-json \
+  [--mode plan|accept-edits --sandbox --settings <job>/agy-settings.json | --dangerously-skip-permissions] \
+  [--add-dir <dir>]... [--model <slug>] [--effort <level>] [--json-schema <file>] [--conversation <id>]
 agy acp                                                      # preset `agy-acp`
 ```
 
 - Two surfaces: the headless CLI (preset `agy`) and, since `agy acp` appeared, ACP (preset
   `agy-acp`) when permission answers per action are wanted.
 - Every tier names its mode, because the mode a run gets without `--mode` follows the user's
-  `agentMode` setting. `--settings` can widen permissions per run and is refused in `args`.
+  `agentMode` setting. `--settings` and `--add-dir` are refused in `args`: Hufu sets them.
+- The adapter declares `command_rules`, `stops_at_approval` and `extra_dirs` (section 3.3).
+- **Per-run settings below `full-access`.** The run gets `--settings <job>/agy-settings.json`:
+  the user's `~/.gemini/antigravity-cli/settings.json` as it is, with a `command(<command>)` rule
+  added to `permissions.allow` for each of the run's allowed commands. Carrying the whole file
+  keeps the user's settings whether agy lays `--settings` over them or replaces them; their `deny`
+  and `ask` rules stay. agy 1.5.30 🖥: the rules hold in plan mode too, the shared grants of
+  `~/.gemini/config/config.json` still apply on top, a rule matches the start of the command line,
+  and a line with any part that is not allowed is refused (`ls > f`, `ls; touch f`).
+- **A note before the prompt.** Because the adapter declares `stops_at_approval`, the prompt it
+  gets below `full-access` already starts with Hufu's note (section 3.3), and goes to agy with `-p`.
+- **`add_dirs`** become `--add-dir <dir>`, which adds the directory to agy's workspace: read at
+  `read-only`, edits allowed at `workspace-write` (1.5.30 🖥: `read_file` there succeeds).
 - Models: `hufu models` runs `agy models` (one `slug<TAB>name` line each). A slug that ends in a
   level (`gemini-4-neon-high`) already picks the effort; `--effort` switches the current model to
   its variant, `xhigh` and `max` only where the model publishes them, and Orchestrator models take
@@ -403,12 +523,27 @@ agy acp                                                      # preset `agy-acp`
 - **Soft denial ends the turn.** Without `--dangerously-skip-permissions`, an action that needs
   approval is denied, and `agy` then ends the turn at once: the result says `SUCCESS` with an empty
   `response` and lists the action under `denied_actions`, stderr says "no output produced", and
-  the process exits `0` (seen with 1.5.25 🖥). The adapter records the denial and resumes the
-  conversation (`--conversation <id>`, same flags) with a prompt that says the action was denied
-  and asks the agent to finish the task without it, at most three times per job. If a turn still
-  ends that way, the job fails with `permission_denied` and a detail that says how to allow the
-  action. Usage is added up over the turns. A denied or failed tool step ends with state `ERROR`;
-  files are named `Path` (1.5.25) or `AbsolutePath`/`TargetFile` (earlier versions).
+  the process exits `0` (seen with 1.5.25 🖥). The adapter records the denial, fails the run with
+  `permission_denied` and a detail naming the actions, and reports the turn `unfinished: refused`.
+  The runner continues the conversation (`--conversation <id>`, same flags) and tells the agent to
+  finish without the action, at most three times per job (section 3.3). Usage is added up over the
+  turns.
+- **Hints in Hufu's terms.** A denial taken from a tool step names what was refused in its first
+  line, `permission check failed for <kind> "<target>"`. The adapter maps the kind to a `tool.call`
+  kind (`command` to `execute`; `read_file`, `view_file` and `list_dir` to `read`, the last with
+  the directory as target; `write_file` to `edit`; `execute_url` to `fetch`; anything else, `mcp`
+  included, to `other`) and asks `headless::allow_hint` (section 3.3), so a refused command gets
+  `` `git log` in the profile's `allow_execute` `` rather than an agy rule. `fetch` and `other` get
+  no hint, and neither do denials taken from the result's `denied_actions` or the stderr notice.
+- **Subagents stop with the turn.** 1.5.30 🖥 starts subagents with a `subagent` step
+  (`invoke_subagent`, roles under `subagent_info.subagents`) that is done at once; they work while
+  the turn goes on and stop when it ends. A turn that started subagents and ends with an answer
+  shorter than 600 characters (seen: "正在等待其返回结果") is reported `unfinished: delegated` with the
+  roles. The runner continues it with a prompt that asks the agent to do their part itself, from
+  the same budget of three; after the last one the run keeps its answer with a warning. Not with an
+  output schema, where a note fails the schema check.
+- A denied or failed tool step ends with state `ERROR`; files are named `Path` (1.5.25) or
+  `AbsolutePath`/`TargetFile` (earlier versions).
 - **No default timeout.** Hufu's own timers apply.
 - Unknown model ids exit non-zero; they do not fall back.
 - Resume: `--conversation <id>` using `conversation_id` from the result.
@@ -545,13 +680,24 @@ pi --mode json [--tools read --no-mcp] [--provider <name>] [--model <id>] [--thi
 Evidence: ✅ vendor documentation and `claude --help` (2.1.328).
 
 ```text
-claude -p --output-format stream-json --verbose \
+claude -p --output-format stream-json --verbose [--input-format stream-json] [--add-dir <dir>]... \
+  [--allowedTools Bash(<command>) Bash(<command> *) ...] \
   (--permission-mode <plan|acceptEdits> --permission-prompts none | --dangerously-skip-permissions) \
-  [--model <alias or id>] [--effort <level>] [--json-schema <schema>] [--resume <id>] [--mcp-config <json>]
+  [--model <alias or id>] [--effort <level>] [--resume <id>] [--json-schema <schema>] [--mcp-config <json>]
 ```
 
 - `--permission-prompts none` needs Claude Code 2.1.259 or later; it makes a call that would need
   approval a denial instead of a prompt, whatever mode a print-mode run would otherwise start in.
+- **Allowed commands.** The adapter declares `command_rules` and `extra_dirs` (section 3.3). Below
+  `full-access` each of the run's allowed commands becomes two `--allowedTools` rules:
+  `Bash(<command>)` for the bare command and `Bash(<command> *)` with arguments, where the space
+  keeps `lsof` out of `ls`. Claude Code checks each part of a compound command on its own.
+  `add_dirs` become `--add-dir <dir>`. Both options take several values, so the tier's option
+  comes right after them and ends the list. `--allowedTools`, `--allowed-tools`, `--add-dir` and
+  `--settings` are refused in `args`.
+- A refused call does not end the turn: Claude Code goes on without it. Each entry of the result's
+  `permission_denials` gets its `allow` hint from the call's `command`, `file_path`,
+  `notebook_path` or `path`.
 - Models: an alias (`best`, `fable`, `opus`, `sonnet`, `haiku`, `opus[1m]`, `sonnet[1m]`,
   `opusplan`) or a full id. `fable` is Fable 5.2 (`claude-fable-5-2`, default effort `medium`) and
   `best` is now the same as `opus`. Claude Code cannot list models, so `hufu models` shows Hufu's
@@ -605,6 +751,9 @@ Flow:
 6. `session/prompt`. Translate `session/update` notifications into normalized events; chunks of the
    answer are joined into the final message.
 7. Answer every `session/request_permission` from the tier policy in [section 3.1](#31-mapping).
+   An `execute` request is matched against the run's allowed commands with
+   `headless::command_allowed` ([section 3.3](#33-headless-runs-below-full-access)), at both lower
+   tiers. A rejection is recorded as a denied action with its `allow` hint.
 8. Map `stopReason`: `end_turn` is completed; `cancelled` is cancelled; `refusal`, `max_tokens` and
    `max_turn_requests` are failed with the reason recorded. Usage is the sum of the `usage` each
    `session/prompt` result carries (end-turn usage: `totalTokens`, `inputTokens`, `outputTokens`,
