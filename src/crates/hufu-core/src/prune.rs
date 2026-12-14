@@ -70,6 +70,9 @@ pub struct PruneLimits {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LastRun {
     pub at: String,
+    /// How long it took, in milliseconds. Absent in records of older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took_ms: Option<u64>,
     pub removed_jobs: usize,
     pub removed_missions: usize,
     pub removed_worktrees: usize,
@@ -484,11 +487,13 @@ pub fn auto_due(home: &Home) -> bool {
 pub fn auto(home: &Home, config: &Config) -> Result<PruneReport> {
     let _ = std::fs::create_dir_all(home.run());
     let _ = store::write_json(&marker(home), &LastRun { at: now_rfc3339(), ..LastRun::default() });
+    let began = std::time::Instant::now();
     let report = prune(home, config, &PruneOptions::default())?;
     let _ = store::write_json(
         &marker(home),
         &LastRun {
             at: now_rfc3339(),
+            took_ms: Some(began.elapsed().as_millis() as u64),
             removed_jobs: report.removed_jobs.len(),
             removed_missions: report.removed_missions.len(),
             removed_worktrees: report.removed_worktrees.len(),

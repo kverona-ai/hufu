@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented |
-| **Last updated** | 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
+| **Last updated** | 2026-12-14 (change lists read the repositories inside a plain directory; shared-workspace warning; daemon log lines; `hufu logs -f` reads only what was added); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
 | **Related** | [Architecture](../architecture/architecture.md), [Adapter contract](adapter-contract.md), [Requirements](../requirements/requirements.md), [User guide](../guide/user-guide.md) |
 
 This document turns the [architecture](../architecture/architecture.md) into concrete formats and
@@ -332,9 +332,23 @@ A failed job also has `reason` (one of the reason codes in the
 computer-use steps lists them under `children`; a mission's job carries `mission`.
 
 `changes.files` comes from comparing the workspace before and after the job: the git state when
-the workspace is a repository; otherwise sizes and modification times of up to 20,000 files; and
-beyond that only the paths the agent reported in `edit`, `delete` and `move` events. Paths are
-relative to the workspace.
+the workspace is a repository (`git status --porcelain=v1 -z --untracked-files=all`, plus
+`git diff --name-only` between the two commits when HEAD moved). Otherwise
+(`workspace::snapshot_plain`) the directory is walked: a sub-directory holding `.git` is a
+repository and is read through git like a work tree, up to eight at once on scoped threads, its
+commit kept in `Snapshot::nested` so that new commits there are listed too; `SKIPPED_DIRS`
+(`.git`, `.hg`, `.svn`, `node_modules`, `__pycache__`, `.venv`, `.gradle`, `.next`, `.nuxt`,
+`.cache`, `.pytest_cache`, `.mypy_cache`, `.tox`) and directories with a `CACHEDIR.TAG` are left
+out; a directory that cannot be read is skipped; every other file is fingerprinted by size and
+modification time. Past 20,000 such files or 15 seconds, or when the workspace itself cannot be
+read, there is no snapshot, and the list is the paths the agent reported in `edit`, `delete` and
+`move` events. Paths are relative to the workspace.
+
+When the list is not empty and the job ran without a worktree, the runner looks for other jobs at
+`workspace-write` or above whose workspace lies inside this one or around it and that ran while it
+did (`overlapping_writers`). A read-only job then gets a warning instead of `tier_violated`, since
+the changes cannot be pinned on it; a writing job gets a warning naming them, since their changes
+can be in its list.
 
 ## 8. Runner mechanics
 
@@ -791,7 +805,11 @@ more.
   moment like any other.
 - **Leftovers.** Temporary directories of `hufu doctor --self-test` and `hufu update` older than a
   day, and `run/rr-<pool>` files of pools no longer configured, are removed.
-- **Logs.** The daemon moves `run/daemon.log` to `daemon.log.1` when it starts and the log is over
+- **Logs.** The daemon writes one dated line to its standard error, which is `run/daemon.log`, for
+  each thing it does: start and stop, each queued job it starts with its time in the queue and how
+  many were running, a job it could not start, each lost job it queues again, and each cleanup
+  with its duration and what it removed. `run/prune.json` records `took_ms` too. The daemon moves
+  `run/daemon.log` to `daemon.log.1` when it starts and the log is over
   5 MiB. A runner keeps at most 64 MiB of each raw stream of the agent (`HUFU_RAW_LOG_LIMIT`), then
   writes one note; `events.ndjson` is never cut.
 - **Records.** Finished jobs older than `retention.max_age` or beyond `retention.max_jobs`, and

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hufu_contract::proc::{self, Captured};
 
@@ -37,10 +37,38 @@ pub struct Snapshot {
     pub root: PathBuf,
     pub head: Option<String>,
     pub dirty: BTreeMap<String, String>,
+    /// In a directory outside git, the repositories inside it, by their path relative to it, with
+    /// their commit: their files are fingerprinted through git, like a work tree's.
+    pub nested: BTreeMap<String, String>,
 }
 
-/// The most files a directory outside git may hold for Hufu to fingerprint it.
+/// The most files a directory outside git may hold for Hufu to fingerprint it, besides those of
+/// the repositories inside it.
 const PLAIN_LIMIT: usize = 20_000;
+
+/// The longest Hufu spends fingerprinting a directory outside git.
+const PLAIN_BUDGET: Duration = Duration::from_secs(15);
+
+/// Directories that hold what tools download or generate, left out of a directory outside git as
+/// `.gitignore` usually leaves them out of a repository. So is any directory with a `CACHEDIR.TAG`.
+const SKIPPED_DIRS: &[&str] = &[
+    ".git",
+    ".hg",
+    ".svn",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    ".gradle",
+    ".next",
+    ".nuxt",
+    ".cache",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".tox",
+];
+
+/// How many repositories inside a directory are looked at side by side.
+const NESTED_AT_ONCE: usize = 8;
 
 fn stamp_of(path: &Path) -> String {
     match std::fs::metadata(path) {
@@ -74,33 +102,98 @@ pub fn relative_to(root: &Path, path: &str) -> String {
     }
 }
 
-/// Fingerprints every file of a directory that is not under git. `None` when it is too large.
+/// Fingerprints the files of a directory that is not under git: the repositories inside it through
+/// git, side by side, and the other files one by one, leaving out what tools generate. `None` when
+/// it holds too many such files, takes longer than [`PLAIN_BUDGET`] or cannot be read.
 fn snapshot_plain(cwd: &Path) -> Option<Snapshot> {
+    let deadline = Instant::now() + PLAIN_BUDGET;
     let mut dirty = BTreeMap::new();
-    let mut pending = vec![cwd.to_path_buf()];
+    let mut repos = Vec::new();
+    walk_plain(cwd, cwd, &mut dirty, &mut repos, deadline)?;
+    let looked: Vec<(PathBuf, Option<Snapshot>)> = std::thread::scope(|scope| {
+        repos
+            .chunks(NESTED_AT_ONCE)
+            .flat_map(|chunk| {
+                let running: Vec<_> =
+                    chunk.iter().map(|repo| scope.spawn(move || snapshot_git(repo.clone()))).collect();
+                chunk.iter().cloned().zip(running.into_iter().map(|r| r.join().ok().flatten())).collect::<Vec<_>>()
+            })
+            .collect()
+    });
+    let mut nested = BTreeMap::new();
+    for (repo, found) in looked {
+        let rel = slashes(&repo.strip_prefix(cwd).unwrap_or(&repo).to_string_lossy());
+        match found {
+            Some(found) => {
+                dirty.extend(found.dirty.into_iter().map(|(path, mark)| (format!("{rel}/{path}"), mark)));
+                if let Some(head) = found.head {
+                    nested.insert(rel, head);
+                }
+            }
+            // git could not read it: its files one by one, then.
+            None => walk_plain(cwd, &repo, &mut dirty, &mut Vec::new(), deadline)?,
+        }
+    }
+    Some(Snapshot { root: cwd.to_path_buf(), head: None, dirty, nested })
+}
+
+/// Fingerprints the files under `start`, by their path relative to `root`, and collects the
+/// repositories it finds there instead of going into them.
+fn walk_plain(
+    root: &Path,
+    start: &Path,
+    dirty: &mut BTreeMap<String, String>,
+    repos: &mut Vec<PathBuf>,
+    deadline: Instant,
+) -> Option<()> {
+    let mut pending = vec![start.to_path_buf()];
+    let mut walked = 0usize;
     while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+        if Instant::now() > deadline {
+            return None;
+        }
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) if dir == start => return None,
+            // A directory nobody may read is one the agent could not change either.
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
             let path = entry.path();
-            let kind = entry.file_type().ok()?;
+            let Ok(kind) = entry.file_type() else { continue };
             if kind.is_dir() {
-                pending.push(path);
+                let name = entry.file_name();
+                if SKIPPED_DIRS.iter().any(|skip| name == *skip) || path.join("CACHEDIR.TAG").is_file() {
+                    continue;
+                }
+                if path.join(".git").exists() {
+                    repos.push(path);
+                } else {
+                    pending.push(path);
+                }
             } else {
-                if dirty.len() >= PLAIN_LIMIT {
+                walked += 1;
+                if walked > PLAIN_LIMIT {
                     return None;
                 }
-                dirty.insert(slashes(&path.strip_prefix(cwd).unwrap_or(&path).to_string_lossy()), stamp_of(&path));
+                dirty.insert(slashes(&path.strip_prefix(root).unwrap_or(&path).to_string_lossy()), stamp_of(&path));
             }
         }
     }
-    Some(Snapshot { root: cwd.to_path_buf(), head: None, dirty })
+    Some(())
 }
 
 /// Takes a snapshot: through git inside a work tree, by fingerprinting the files elsewhere.
 /// `None` when neither is possible (a very large directory outside git).
 pub fn snapshot(cwd: &Path) -> Option<Snapshot> {
-    let Some(root) = repo_root(cwd) else {
-        return snapshot_plain(cwd);
-    };
+    match repo_root(cwd) {
+        Some(root) => snapshot_git(root),
+        None => snapshot_plain(cwd),
+    }
+}
+
+/// A work tree's snapshot, through `git status`.
+fn snapshot_git(root: PathBuf) -> Option<Snapshot> {
     let status = git(&root, &["status", "--porcelain=v1", "-z", "--untracked-files=all"]).filter(Captured::ok)?;
     let mut dirty = BTreeMap::new();
     let mut entries = status.stdout.split('\0');
@@ -115,7 +208,7 @@ pub fn snapshot(cwd: &Path) -> Option<Snapshot> {
         let stamp = stamp_of(&root.join(path));
         dirty.insert(path.to_string(), format!("{}|{stamp}", code.trim()));
     }
-    Some(Snapshot { head: head(&root), root, dirty })
+    Some(Snapshot { head: head(&root), root, dirty, nested: BTreeMap::new() })
 }
 
 /// The files that differ between two snapshots of the same work tree, relative to its root.
@@ -136,6 +229,15 @@ pub fn changed(before: &Snapshot, after: &Snapshot) -> Vec<String> {
         && let Some(names) = git_ok(&after.root, &["diff", "--name-only", a, b])
     {
         out.extend(names.lines().filter(|l| !l.is_empty()).map(str::to_string));
+    }
+    // A repository inside a plain directory that got new commits: the files they changed.
+    for (rel, b) in &after.nested {
+        if let Some(a) = before.nested.get(rel)
+            && a != b
+            && let Some(names) = git_ok(&after.root.join(rel), &["diff", "--name-only", a, b])
+        {
+            out.extend(names.lines().filter(|l| !l.is_empty()).map(|l| format!("{rel}/{l}")));
+        }
     }
     out.sort();
     out.dedup();
@@ -318,6 +420,33 @@ mod tests {
         assert!(changed(&after, &after).is_empty());
         assert!(snapshot(&std::env::temp_dir().join("hufu-definitely-not-a-repo")).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_plain_directory_looks_into_its_repositories_and_skips_generated_files() {
+        let Some(inner) = repo() else { return };
+        let outer = std::env::temp_dir().join(format!("hufu-plain-{}", hufu_contract::time::new_id("t")));
+        std::fs::create_dir_all(outer.join("notes")).unwrap();
+        std::fs::create_dir_all(outer.join("node_modules/pkg")).unwrap();
+        std::fs::create_dir_all(outer.join("out")).unwrap();
+        std::fs::write(outer.join("out/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55").unwrap();
+        std::fs::write(outer.join("notes/a.md"), "a").unwrap();
+        std::fs::rename(&inner, outer.join("svc")).unwrap();
+        let before = snapshot(&outer).unwrap();
+        assert!(before.nested.contains_key("svc") && before.dirty.contains_key("svc/dirty.txt"), "{before:?}");
+        assert!(before.dirty.contains_key("notes/a.md") && !before.dirty.contains_key("svc/src/a.txt"));
+
+        std::fs::write(outer.join("notes/a.md"), "changed").unwrap();
+        std::fs::write(outer.join("node_modules/pkg/index.js"), "x").unwrap();
+        std::fs::write(outer.join("out/build.o"), "x").unwrap();
+        std::fs::write(outer.join("svc/src/a.txt"), "two\n").unwrap();
+        std::fs::write(outer.join("svc/src/b.txt"), "new\n").unwrap();
+        let svc = outer.join("svc");
+        git(&svc, &["add", "src/b.txt"]).unwrap();
+        git(&svc, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "b"]).unwrap();
+        let after = snapshot(&outer).unwrap();
+        assert_eq!(changed(&before, &after), ["notes/a.md", "svc/src/a.txt", "svc/src/b.txt"]);
+        let _ = std::fs::remove_dir_all(&outer);
     }
 
     #[test]
