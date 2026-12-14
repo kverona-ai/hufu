@@ -86,6 +86,22 @@ fn a_workspace_write_job_reports_what_it_changed() {
 }
 
 #[test]
+fn a_write_job_is_told_when_another_one_wrote_to_its_workspace_at_the_same_time() {
+    let env = Env::new("shared-workspace");
+    env.git_init();
+    let busy = env.start(&["-a", "codex", "-p", "workspace-write", "[[fake:work=10x300]]"]);
+    env.until(&busy, "running", |s| s["state"] == "running");
+    let (code, r) = env.run(&["-a", "codex", "-p", "workspace-write", "[[fake:write=mine.txt]]"]);
+    assert_eq!(code, 0, "{r}");
+    let warnings = strings(&r["warnings"]);
+    assert!(warnings.iter().any(|w| w.contains(&busy) && w.contains("isolation: worktree")), "{warnings:?}");
+    // Alone in a workspace, a job is not told so.
+    env.until(&busy, "ended", |s| s["state"] == "succeeded");
+    let (_, alone) = env.run(&["-a", "codex", "-p", "workspace-write", "[[fake:write=again.txt]]"]);
+    assert!(!strings(&alone["warnings"]).iter().any(|w| w.contains("isolation: worktree")), "{alone}");
+}
+
+#[test]
 fn worktree_isolation_keeps_the_checkout_untouched() {
     let env = Env::new("worktree");
     env.git_init();
@@ -644,6 +660,22 @@ fn logs_show_normalized_events_and_the_agents_own_output() {
     assert!(raw.contains("thread.started") || raw.contains("session"), "the agent's own output was not kept: {raw}");
     // Jobs can be named by a unique prefix of their id.
     env.hufu(&["status", &job[..job.len() - 2]]).expect(0);
+}
+
+#[test]
+fn following_a_job_shows_each_event_once_as_it_comes_and_ends_with_the_job() {
+    let env = Env::new("logs-follow");
+    let job = env.start(&["-a", "codex", "[[fake:work=4x300]]"]);
+    let followed = env.hufu(&["--json", "logs", &job, "-f"]).expect(0).stdout;
+    let seqs: Vec<u64> = followed
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).expect("one JSON document per line")["seq"].as_u64().unwrap())
+        .collect();
+    let all = env.hufu(&["--json", "logs", &job]).expect(0).stdout;
+    assert_eq!(followed, all, "following shows every event once, in order: {seqs:?}");
+    assert!(seqs.len() > 6, "{seqs:?}");
+    let raw = env.hufu(&["logs", &job, "--raw", "-f"]).expect(0).stdout;
+    assert_eq!(raw, env.hufu(&["logs", &job, "--raw"]).expect(0).stdout);
 }
 
 #[test]
