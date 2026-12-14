@@ -89,6 +89,9 @@ fn task_after() -> Duration {
         .unwrap_or(TASK_AFTER)
 }
 
+/// Answers a slow call with a task, given the tool and its arguments; gives the task's id.
+type Defer<'a> = &'a dyn Fn(&str, &Value) -> Option<String>;
+
 /// A limit on how many calls run at once.
 struct Gate {
     free: Mutex<usize>,
@@ -349,7 +352,7 @@ impl Server<'_> {
         gate: &Gate,
         config: &Mutex<()>,
         tasks: &tasks::Tasks,
-        defer: Option<&dyn Fn(&str, &Value) -> Option<String>>,
+        defer: Option<Defer<'_>>,
     ) -> Option<Value> {
         let stopped = || stop.load(Ordering::Relaxed);
         let _slot = gate.enter(&stopped)?;
@@ -464,8 +467,7 @@ impl Server<'_> {
                                         let _ = send(out, &json!({"jsonrpc": "2.0", "id": msg["id"], "result": view}));
                                         Some(task)
                                     };
-                                    let defer: Option<&dyn Fn(&str, &Value) -> Option<String>> =
-                                        if takes_tasks { Some(&defer) } else { None };
+                                    let defer: Option<Defer<'_>> = if takes_tasks { Some(&defer) } else { None };
                                     let answer = self.run_call(&msg, &flag, gate, config, tasks, defer);
                                     lock(running).remove(&request);
                                     if let Some(answer) = answer {
