@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented. The examples in it are checked by the test suite where they are files under `doc/examples/` |
-| **Last updated** | 2026-12-14 (runs below `full-access`, the same for every agent: agents that take per-run rules may use a few read-only shell commands, an agent that stops at approvals is told what it may do and its unfinished turns are continued up to three times, a refused action says what would allow it in Hufu's terms; `--add-dir` and `add_dirs` for more directories beside the workspace; exact change lists in a directory of repositories, a warning for jobs sharing a workspace, the daemon logs what it does); 2026-12-09 (1.3.0: `hufu_wait` returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits as background tasks for Claude Code, `hufu logs -f` under Claude Code's Monitor tool, `hufu setup` after an update; 2026-12-08, 1.2.1: one-shot agents are stopped for a message the way Ctrl-C stops them; 1.2.0: talking to a running job with `hufu send` and `hufu_send`, the `codex-app` profile, `live_input`, a set lifetime for every job and file; 1.1.3: the caller as advisor, `hufu mission answer`, `hufu_mission_wait`, `hufu_mission_answer`; 1.1.2: automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
+| **Last updated** | 2026-12-14 (`hufu doctor` lists grants in an agent's own settings that can change things; runs below `full-access`, the same for every agent: agents that take per-run rules may use a few read-only shell commands, an agent that stops at approvals is told what it may do and its unfinished turns are continued up to three times, a refused action says what would allow it in Hufu's terms; `--add-dir` and `add_dirs` for more directories beside the workspace; exact change lists in a directory of repositories, a warning for jobs sharing a workspace, the daemon logs what it does); 2026-12-09 (1.3.0: `hufu_wait` returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits as background tasks for Claude Code, `hufu logs -f` under Claude Code's Monitor tool, `hufu setup` after an update; 2026-12-08, 1.2.1: one-shot agents are stopped for a message the way Ctrl-C stops them; 1.2.0: talking to a running job with `hufu send` and `hufu_send`, the `codex-app` profile, `live_input`, a set lifetime for every job and file; 1.1.3: the caller as advisor, `hufu mission answer`, `hufu_mission_wait`, `hufu_mission_answer`; 1.1.2: automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
 | **Related** | [Agent install guide](agent-install.md), [Deployment](../deployment/deployment.md), [Technical design](../technical/technical-design.md), [Adapter contract](../technical/adapter-contract.md) |
 
 Everything you can do with Hufu, from the first command to missions and computer use.
@@ -541,7 +541,11 @@ Antigravity's `--settings` file is your own `~/.gemini/antigravity-cli/settings.
 rules added to `permissions.allow`. Your own rules, `deny` and `ask` included, stay as they are.
 Grants in `~/.gemini/config/config.json`, which the Antigravity app shares with the CLI, apply to
 every run at every tier, MCP tools included. Hufu cannot narrow them, so keep a tool that changes
-data (a database write, for example) out of that list.
+data (a database write, for example) out of that list. `hufu doctor` lists the grants in an agent's
+own settings that can change things: shell commands beyond the read-only ones, file writes, and MCP
+tools whose names say they write, run or delete. It reads Antigravity's shared grants and
+`~/.gemini/antigravity-cli/settings.json`, and the `permissions.allow` rules of Claude Code's
+`settings.json` (in the profile's `home` when it has one).
 
 ACP agents ask Hufu before each action, and Hufu answers by tier. Because that only protects you if
 the agent really asks, an ACP profile supports `full-access` only until you mark it as checked:

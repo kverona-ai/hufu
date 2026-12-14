@@ -9,7 +9,7 @@ use hufu_contract::proc::{self, Step, Streamed};
 use hufu_contract::{
     Adapter, AdapterError, CancelToken, Capabilities, Delivery, Effort, EventBody, EventSink, LaunchPlan, Mailbox,
     ModelInfo, ModelList, Note, ProbeResult, Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Usage,
-    mailbox, time,
+    headless, mailbox, time,
 };
 use serde_json::{Value, json};
 
@@ -84,6 +84,20 @@ impl Adapter for ClaudeCli {
                     }
                     _ => {}
                 }
+            }
+            let dir = match &profile.home {
+                Some(home) => Some(common::expand_tilde(home)),
+                None => common::home_dir().map(|h| h.join(".claude")),
+            };
+            let text = dir.and_then(|d| std::fs::read_to_string(d.join("settings.json")).ok());
+            let shown = match &profile.home {
+                Some(home) => format!("{}/settings.json", home.trim_end_matches('/')),
+                None => "~/.claude/settings.json".to_string(),
+            };
+            if let Some(w) = text.map(|t| widening_rules(&t)).and_then(|wide| {
+                common::grants_warning(&wide, &shown, "Claude Code's headless runs as well as interactive ones")
+            }) {
+                probe.warnings.push(w);
             }
         }
         probe
@@ -575,11 +589,71 @@ pub(crate) fn parse_line(c: &mut Collected, sink: &dyn EventSink, line: &str) {
     }
 }
 
+/// The `permissions.allow` rules in a Claude Code settings file (`text`) that can change
+/// something: Bash beyond Hufu's read-only commands, file edits, and MCP tools whose name says
+/// they change data, or a whole server's tools. Only that key is read.
+fn widening_rules(text: &str) -> Vec<String> {
+    let Ok(v) = serde_json::from_str::<Value>(text) else {
+        return Vec::new();
+    };
+    let read_only: Vec<String> = headless::READ_ONLY_COMMANDS.iter().map(|c| c.to_string()).collect();
+    v.pointer("/permissions/allow")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|rule| {
+            let (tool, spec) = match rule.split_once('(') {
+                Some((tool, rest)) => (tool, Some(rest.strip_suffix(')').unwrap_or(rest))),
+                None => (*rule, None),
+            };
+            match tool {
+                "Bash" => match spec.map(|s| s.trim_end_matches(":*").trim_end_matches(" *").trim()) {
+                    None | Some("") | Some("*") => true,
+                    Some(command) => !headless::command_allowed(command, &read_only),
+                },
+                "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => true,
+                _ => match tool.strip_prefix("mcp__") {
+                    Some(rest) => match rest.split_once("__") {
+                        Some((_, name)) => name == "*" || common::changes_data(name),
+                        None => true,
+                    },
+                    None => false,
+                },
+            }
+        })
+        .map(str::to_string)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::common::testing::*;
     use hufu_contract::McpServerSpec;
+
+    #[test]
+    fn rules_that_can_change_things_are_picked_out() {
+        let settings = json!({"env": {"X": "y"}, "permissions": {"allow": [
+            "Bash(ls:*)", "Bash(git status)", "Bash(git push:*)", "Bash(npm run build *)", "Bash",
+            "Read", "Grep", "Edit", "Write(/tmp/**)", "WebFetch(domain:example.com)",
+            "mcp__db__execute_sql", "mcp__db__list_tables", "mcp__surge", "mcp__git__*"
+        ], "deny": ["Bash(rm:*)"]}});
+        assert_eq!(
+            widening_rules(&settings.to_string()),
+            [
+                "Bash(git push:*)",
+                "Bash(npm run build *)",
+                "Bash",
+                "Edit",
+                "Write(/tmp/**)",
+                "mcp__db__execute_sql",
+                "mcp__surge",
+                "mcp__git__*"
+            ]
+        );
+        assert!(widening_rules("{}").is_empty() && widening_rules("not json").is_empty());
+    }
 
     #[test]
     fn tiers_effort_and_mcp_config() {

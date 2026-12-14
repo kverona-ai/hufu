@@ -270,6 +270,85 @@ pub fn in_git_repo(dir: &Path) -> bool {
     dir.ancestors().any(|d| d.join(".git").exists())
 }
 
+/// A doctor warning about grants in an agent's own settings that Hufu cannot narrow: `wide`, the
+/// grants that can change things, found in `file`, which apply to `scope`. `None` when there are none.
+pub fn grants_warning(wide: &[String], file: &str, scope: &str) -> Option<String> {
+    const SHOWN: usize = 8;
+    const LONGEST: usize = 100;
+    if wide.is_empty() {
+        return None;
+    }
+    let shorten = |g: &String| match g.char_indices().nth(LONGEST) {
+        Some((cut, _)) => format!("{}…", &g[..cut]),
+        None => g.clone(),
+    };
+    let mut list = wide.iter().take(SHOWN).map(shorten).collect::<Vec<_>>().join(", ");
+    if wide.len() > SHOWN {
+        list.push_str(&format!(" and {} more", wide.len() - SHOWN));
+    }
+    Some(format!(
+        "{} grant(s) in {file} can change things and apply to {scope}; Hufu cannot narrow them: {list}",
+        wide.len()
+    ))
+}
+
+/// Whether an MCP tool's name says it changes something: one of its words (split at `_`, `-`,
+/// `.` and lower-to-upper case changes) is a verb that writes, deletes or runs.
+pub fn changes_data(tool: &str) -> bool {
+    const VERBS: &[&str] = &[
+        "execute",
+        "exec",
+        "run",
+        "write",
+        "delete",
+        "del",
+        "remove",
+        "rm",
+        "drop",
+        "truncate",
+        "update",
+        "insert",
+        "upsert",
+        "create",
+        "set",
+        "put",
+        "post",
+        "push",
+        "apply",
+        "modify",
+        "edit",
+        "kill",
+        "restart",
+        "send",
+        "save",
+        "move",
+        "rename",
+        "install",
+        "uninstall",
+        "reload",
+        "patch",
+        "merge",
+        "deploy",
+    ];
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut last_lower = false;
+    for ch in tool.chars() {
+        if !ch.is_alphanumeric() {
+            words.push(std::mem::take(&mut word));
+            last_lower = false;
+            continue;
+        }
+        if ch.is_uppercase() && last_lower {
+            words.push(std::mem::take(&mut word));
+        }
+        last_lower = ch.is_lowercase();
+        word.extend(ch.to_lowercase());
+    }
+    words.push(word);
+    words.iter().any(|w| VERBS.contains(&w.as_str()))
+}
+
 #[cfg(test)]
 mod listing_tests {
     #[test]

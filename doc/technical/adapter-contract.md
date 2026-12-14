@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented. Per-agent details follow each vendor's documentation as read on 2026-12-07 (the CLI checks date from 2026-11-20), checked against the installed Codex, Claude Code and Antigravity CLIs on one machine (help and model lists only). On 2026-12-07 the maintainer verified every adapter against the real, logged-in agents on their own Mac |
-| **Last updated** | 2026-12-14 (headless runs below `full-access` as one layer for every agent, section 3.3: `Capabilities::command_rules` and `stops_at_approval`, `RunRequest::allowed_commands`, `RunOutcome::unfinished` continued by the runner, `DeniedAction::allow` in Hufu's terms; Antigravity `command(...)` rules in a per-run `--settings`, Claude Code `--allowedTools` rules, ACP answers by the run's allowed commands at both lower tiers, adapter programs get `add_dirs` and `allowed_commands`; `RunRequest::add_dirs` and `Capabilities::extra_dirs` for `--add-dir`); 2026-12-09 (status for 1.3, which changes no adapter; 2026-12-08: messages to a running job: `live_input`, `resume_after_stop`, the mailbox and the `redirect` cancel reason; Claude Code with streamed input, pi in RPC mode, the new `codex-app` adapter for Codex's app server; 2026-12-07: Grok Build adapter `grok-cli` and preset `grok-acp`; Cursor's move to Grok Build detected; Codex lower tiers pin `approval_policy="never"`; Claude Code Fable 5.2; ACP `speed` option and auth methods tried in order) |
+| **Last updated** | 2026-12-14 (`ProbeResult::warnings` for what an agent's own settings allow that Hufu cannot narrow, shown by `hufu doctor`; headless runs below `full-access` as one layer for every agent, section 3.3: `Capabilities::command_rules` and `stops_at_approval`, `RunRequest::allowed_commands`, `RunOutcome::unfinished` continued by the runner, `DeniedAction::allow` in Hufu's terms; Antigravity `command(...)` rules in a per-run `--settings`, Claude Code `--allowedTools` rules, ACP answers by the run's allowed commands at both lower tiers, adapter programs get `add_dirs` and `allowed_commands`; `RunRequest::add_dirs` and `Capabilities::extra_dirs` for `--add-dir`); 2026-12-09 (status for 1.3, which changes no adapter; 2026-12-08: messages to a running job: `live_input`, `resume_after_stop`, the mailbox and the `redirect` cancel reason; Claude Code with streamed input, pi in RPC mode, the new `codex-app` adapter for Codex's app server; 2026-12-07: Grok Build adapter `grok-cli` and preset `grok-acp`; Cursor's move to Grok Build detected; Codex lower tiers pin `approval_policy="never"`; Claude Code Fable 5.2; ACP `speed` option and auth methods tried in order) |
 | **Related** | [Agent landscape](../research/agent-landscape.md), [Technical design](technical-design.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md), [ADR-0005](../adr/0005-explicit-permission-and-effort-mapping.md), [ADR-0009](../adr/0009-synchronous-core-and-own-protocol-clients.md) |
 
 An adapter is the only code that knows how one kind of agent is driven. This document defines what
@@ -33,7 +33,8 @@ pub trait Adapter: Send + Sync {
     fn home_var(&self) -> Option<&'static str> { None }
 
     /// Is the agent installed? Which version? Is it logged in, if that can be told without
-    /// starting a model? Must not prompt.
+    /// starting a model? Anything in the agent's own settings that Hufu's tiers cannot narrow
+    /// goes in `warnings`, which `hufu doctor` shows. Must not prompt.
     fn probe(&self, profile: &Profile) -> ProbeResult;
 
     /// What this profile can do. Static: must not start the agent.
@@ -506,6 +507,10 @@ agy acp                                                      # preset `agy-acp`
   and `ask` rules stay. agy 1.5.30 🖥: the rules hold in plan mode too, the shared grants of
   `~/.gemini/config/config.json` still apply on top, a rule matches the start of the command line,
   and a line with any part that is not allowed is refused (`ls > f`, `ls; touch f`).
+- **Probe warnings.** `probe` lists, in `warnings`, the grants of the shared
+  `~/.gemini/config/config.json` and of the user's `permissions.allow` that can change things: a
+  `command(...)` beyond the read-only commands, any `write_file(...)`, and an `mcp(...)` whose tool
+  name has a word that writes, runs or deletes (`execute`, `delete`, `set`, `push` and the like).
 - **A note before the prompt.** Because the adapter declares `stops_at_approval`, the prompt it
   gets below `full-access` already starts with Hufu's note (section 3.3), and goes to agy with `-p`.
 - **`add_dirs`** become `--add-dir <dir>`, which adds the directory to agy's workspace: read at
@@ -698,6 +703,11 @@ claude -p --output-format stream-json --verbose [--input-format stream-json] [--
 - A refused call does not end the turn: Claude Code goes on without it. Each entry of the result's
   `permission_denials` gets its `allow` hint from the call's `command`, `file_path`,
   `notebook_path` or `path`.
+- **Probe warnings.** `probe` reads only `permissions.allow` of `settings.json` in the profile's
+  `home` (otherwise `~/.claude`) and lists in `warnings` the rules that can change things: `Bash`
+  without a command or with one beyond the read-only commands, `Edit`, `Write`, `MultiEdit`,
+  `NotebookEdit`, a whole MCP server (`mcp__<server>`, `mcp__<server>__*`), and an MCP tool whose
+  name has a word that writes, runs or deletes.
 - Models: an alias (`best`, `fable`, `opus`, `sonnet`, `haiku`, `opus[1m]`, `sonnet[1m]`,
   `opusplan`) or a full id. `fable` is Fable 5.2 (`claude-fable-5-2`, default effort `medium`) and
   `best` is now the same as `opus`. Claude Code cannot list models, so `hufu models` shows Hufu's

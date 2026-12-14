@@ -541,10 +541,19 @@ fn hufu_registers_itself_with_other_agents() {
 
 #[test]
 fn doctor_reports_the_state_of_the_installation() {
-    let env = Env::new("doctor");
+    let mut env = Env::new("doctor");
+    // Grants the Antigravity app shares with the CLI apply to every run at every tier.
+    let user_home = env.root.join("user-home");
+    let shared = user_home.join(".gemini").join("config");
+    std::fs::create_dir_all(&shared).unwrap();
+    let grants = r#"{"userSettings":{"globalPermissionGrants":{"allow":["command(ls)","mcp(db_dbhub/execute_sql_prod)","mcp(db_dbhub/search_objects)"]}}}"#;
+    std::fs::write(shared.join("config.json"), grants).unwrap();
+    env.set("HOME", &user_home.to_string_lossy());
+    env.set("USERPROFILE", &user_home.to_string_lossy());
     env.config(json!({"profiles": {
         "logged-out": {"adapter": "codex-cli", "command": [HUFU, "__fake-agent", "codex"], "env_from": {"OPENAI_API_KEY": "HUFU_TEST_KEY_THAT_IS_NOT_SET"}},
         "missing": {"adapter": "agy-cli", "command": ["hufu-no-such-agent-binary"]},
+        "agy-mine": {"adapter": "agy-cli", "command": [HUFU, "__fake-agent", "agy"]},
     }}));
     let (code, doc) = env.json(&["doctor"]);
     assert_eq!(code, 0, "{doc}");
@@ -562,6 +571,11 @@ fn doctor_reports_the_state_of_the_installation() {
     assert_eq!(strings(&profile("logged-out")["missing_env"]), vec!["HUFU_TEST_KEY_THAT_IS_NOT_SET"]);
     assert_eq!(doc["advisor"], "claude");
     assert!(strings(&doc["hints"]).iter().any(|h| h.contains("HUFU_TEST_KEY_THAT_IS_NOT_SET")), "{doc}");
+    // Of those grants, doctor names the ones that can change things.
+    let warnings = strings(&profile("agy-mine")["warnings"]);
+    assert_eq!(warnings.len(), 1, "{doc}");
+    assert!(warnings[0].contains("1 grant(s)") && warnings[0].ends_with(": mcp(db_dbhub/execute_sql_prod)"), "{doc}");
+    assert!(strings(&doc["hints"]).iter().any(|h| h.contains("`agy-mine`") && h.contains("execute_sql_prod")), "{doc}");
     let text = env.hufu(&["doctor"]).expect(0).stdout;
     assert!(text.contains("PROFILE") && text.contains("not installed") && text.contains("next steps"), "{text}");
 
