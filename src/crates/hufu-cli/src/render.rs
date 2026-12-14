@@ -478,8 +478,9 @@ pub fn prune(r: &PruneReport) {
         );
     }
     if let Some(last) = &r.last_automatic {
+        let took = last.took_ms.map(|ms| format!(", took {:.1}s", ms as f64 / 1000.0)).unwrap_or_default();
         println!(
-            "automatic cleanup last ran at {} ({} worktree(s), {} job(s), {} mission(s), {})",
+            "automatic cleanup last ran at {} ({} worktree(s), {} job(s), {} mission(s), {}{took})",
             last.at,
             last.removed_worktrees,
             last.removed_jobs,
