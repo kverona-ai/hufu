@@ -468,9 +468,9 @@ $ hufu logs j_3n8c5w1zte -f | grep --line-buffered -E 'state|answer|error'
   cancels gets no answer. Changes to the configuration take turns, so two made at once both land.
   In Claude Code, a doctor run, model listing or cleanup that takes more than a few seconds goes to
   the background like a wait, and background tasks are checked every second.
-- **One message, not several.** For Codex (`codex-cli`), Antigravity, Grok Build and Cursor, each
-  `hufu_send` stops the agent and starts it again in its session, which costs a few seconds; put
-  everything into one message.
+- **One message, not several.** An agent that cannot take input while it works (`live_input:
+  false` in `hufu agents`) is started again in its session for each `hufu_send`, which costs a few
+  seconds; put everything into one message.
 
 **Pools: interchangeable executors.** A pool is for profiles that can stand in for each other,
 typically several accounts of one agent.

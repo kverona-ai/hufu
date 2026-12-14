@@ -436,8 +436,8 @@ $ hufu logs j_3n8c5w1zte -f | grep --line-buffered -E 'state|answer|error'
 - **调用并行处理。** 每个工具调用各自运行，一次慢的 `hufu_doctor` 或 `hufu_models` 不会卡住其他调用，
   哪个先做完就先回复；你的 Agent 取消的调用不会再收到回复。修改配置的调用会排队执行，同时改两处也都能
   生效。在 Claude Code 里，超过几秒的体检、模型列表或清理会像等待一样转到后台，后台任务每秒查看一次。
-- **一条消息说完，别连发几条。** 对 Codex（`codex-cli`）、Antigravity、Grok Build 和 Cursor，每次
-  `hufu_send` 都会让 Agent 停下再在原会话里重新启动，要花几秒钟；把要说的放在一条消息里。
+- **一条消息说完，别连发几条。** 工作中不能接收输入的 Agent（`hufu agents` 里 `live_input: false`），
+  每次 `hufu_send` 都会让它在原会话里重新启动一次（先停下，或等它这一轮结束），要花几秒钟；把要说的放在一条消息里。
 
 **账号池：可以互相替代的执行者。** 账号池用来放可以互相顶替的 profile，典型情况是同一个 Agent
 的多个账号。

@@ -233,8 +233,13 @@ How the message reaches the agent depends on what the agent can do:
 | pi (`pi`) | pi runs in RPC mode: a prompt that steers for a steer message (pi reads it after its current tool calls), `abort` and then a new prompt for an interrupt, a new prompt for a queued one. One process |
 | Codex through its app server (`codex-app`) | `turn/steer` adds the message to the running turn, `turn/interrupt` stops it, `turn/start` begins the next. One process, one thread |
 | ACP agents (`acp`) | ACP v1 cannot add input to a running prompt, so Hufu cancels the prompt (`session/cancel`), at once for an interrupt and after the current tool calls for a steer message, and prompts the session again with the message. One process |
-| Codex (`codex-cli`), Antigravity, Grok Build, Cursor | These run one prompt per process. Hufu stops the agent after its current tool call (at once for an interrupt) the way Ctrl-C does, and continues its session with the message. Each message therefore costs a fresh start of the agent (Antigravity: a few seconds to sign in and load its settings, then the conversation is read again), so send one message with everything rather than several in a row |
+| Codex (`codex-cli`), Antigravity, Grok Build, Cursor | These run one prompt per process. Hufu stops the agent after its current tool call (at once for an interrupt) the way Ctrl-C does, and continues its session with the message |
 | Kimi Code (`kimi-cli`) | Kimi's print mode cannot continue a session it was stopped in. A steer or queued message waits for the turn to end; an interrupt starts the agent again with the task and every message so far. The files it changed stay |
+
+Whatever the agent, one that cannot take input while it works (`live_input: false` under its
+capabilities in `hufu agents`) is started again in its session for each message, stopped first or
+after its turn as the table says: the start costs a few seconds and the conversation is read again. Send one message with everything
+rather than several in a row.
 
 To run an agent that can take input while it works one prompt at a time instead, set
 `live_input: false` on its profile (`hufu config set profiles.claude.live_input false`); messages
