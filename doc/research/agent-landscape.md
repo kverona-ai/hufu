@@ -565,7 +565,7 @@ The 2026-12-07 refresh corrected these points:
 | `codex exec` never asks, whatever the configuration | Since 0.174 it honours the configured approval policy and reviewer, and a reviewer can approve escalations | The lower tiers pin `approval_policy="never"`; profiles may not set approval or sandbox keys with `-c` |
 | An ACP agent's thought level and model are the options that matter | The `speed` category is stable (2026-11-26) | `hufu models` names a speed option when an agent offers one |
 | An ACP agent that needs a login has one non-interactive method | Grok offers `xai.api_key` and `cached_token` | Hufu tries the non-interactive methods in order |
-| `agy -p` carries on after a soft-denial (headless page) | Antigravity 1.5.25 ends the turn at the first denied action with an empty `SUCCESS` result that lists `denied_actions` 🖥 | The adapter records the denial and resumes the conversation, at most three times per job; it used to report `empty_output` |
+| `agy -p` carries on after a soft-denial (headless page) | Antigravity 1.5.25 ends the turn at the first denied action with an empty `SUCCESS` result that lists `denied_actions` 🖥 | The adapter reports the turn unfinished and Hufu's runner continues the conversation, at most three times per job; it used to report `empty_output` |
 
 ## 5. Implications for Hufu
 

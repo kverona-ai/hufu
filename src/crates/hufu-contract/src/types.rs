@@ -257,7 +257,8 @@ pub struct Profile {
     pub args: Vec<String>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub permission_requests: PermissionRequests,
-    /// ACP only: command prefixes an agent may run at `workspace-write`.
+    /// Command prefixes an agent may run at `workspace-write` without approval, for adapters with
+    /// `Capabilities::command_rules` (ACP agents also take `fetch`, for web fetches).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow_execute: Vec<String>,
     /// ACP only: the `authenticate` method to call when the agent offers a non-interactive one.
@@ -328,6 +329,18 @@ pub struct Capabilities {
     /// boundary by stopping the agent there and continuing its session.
     #[serde(default)]
     pub resume_after_stop: bool,
+    /// The agent can be given more directories beside its workspace (`RunRequest::add_dirs`).
+    #[serde(default)]
+    pub extra_dirs: bool,
+    /// The adapter can let single shell commands run without approval for one run: it turns
+    /// `RunRequest::allowed_commands` into its agent's own rules. See [`crate::headless`].
+    #[serde(default)]
+    pub command_rules: bool,
+    /// The agent ends its turn, without an answer, at an action that needs approval, instead of
+    /// going on without it. Below `full-access` the runner then starts the prompt with a note on what
+    /// the run may do, and continues a turn the adapter reports `RunOutcome::unfinished`.
+    #[serde(default)]
+    pub stops_at_approval: bool,
 }
 
 impl Capabilities {
@@ -382,6 +395,13 @@ pub struct RunRequest {
     /// The complete environment of the agent process. Nothing else is inherited.
     pub env: BTreeMap<String, String>,
     pub mcp_servers: Vec<McpServerSpec>,
+    /// More directories the agent may use under its tier, beside `cwd`. Only for adapters with
+    /// `Capabilities::extra_dirs`.
+    pub add_dirs: Vec<PathBuf>,
+    /// Shell commands (prefixes) the agent may run without approval in this run, from
+    /// [`crate::headless::allowed_commands`]. Only for adapters with `Capabilities::command_rules`,
+    /// and empty at `full-access`.
+    pub allowed_commands: Vec<String>,
     /// A directory the adapter may write helper files into (the job directory).
     pub scratch_dir: PathBuf,
     /// Messages from the requester while the job runs. Only for adapters with
@@ -431,6 +451,20 @@ pub struct DeniedAction {
     pub kind: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
+    /// What would let it through next time, in Hufu's terms ([`crate::headless::allow_hint`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow: Option<String>,
+}
+
+/// Why a turn ended without the agent's final answer, though the agent could still give it in
+/// another turn of the same session. The runner continues such a turn, a few times per job.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
+pub enum Unfinished {
+    /// The agent ended its turn at actions it was refused (`RunOutcome::denied_actions`).
+    Refused,
+    /// The agent ended its turn with a progress note while subagents it started still worked.
+    Delegated { roles: Vec<String> },
 }
 
 /// Token and cost figures, as far as the agent reports them.
@@ -516,6 +550,9 @@ pub struct RunOutcome {
     /// Paths the agent reported editing, for workspaces that are not git repositories.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub touched_paths: Vec<String>,
+    /// The turn ended without the agent's answer, for a reason another turn can get past.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<Unfinished>,
 }
 
 impl RunOutcome {
@@ -532,6 +569,7 @@ impl RunOutcome {
             exit_code: None,
             retryable: false,
             touched_paths: Vec::new(),
+            unfinished: None,
         }
     }
 }

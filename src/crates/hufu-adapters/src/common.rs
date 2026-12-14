@@ -7,8 +7,8 @@ use std::time::Duration;
 use hufu_contract::proc::{self, StreamResult};
 pub use hufu_contract::proc::{expand_tilde, home_dir};
 use hufu_contract::{
-    AdapterError, DeniedAction, EventBody, EventSink, LaunchPlan, ProbeResult, Profile, RunOutcome, RunRequest,
-    RunStatus, SessionRef, Usage, json::extract_json, reason,
+    AdapterError, Capabilities, DeniedAction, EventBody, EventSink, LaunchPlan, ProbeResult, Profile, RunOutcome,
+    RunRequest, RunStatus, SessionRef, Tier, Usage, headless, json::extract_json, reason,
 };
 use serde_json::Value;
 
@@ -442,9 +442,24 @@ pub struct Collected {
     pub touched: Vec<String>,
     pub retryable: bool,
     pub auth_required: bool,
+    /// The run's tier and the adapter's capabilities, so that a refused action can say what would
+    /// let it through ([`Collected::hint`]).
+    pub hints: Option<(Tier, Capabilities)>,
 }
 
 impl Collected {
+    /// A collector for one run, which can say what would allow the actions it records as refused.
+    pub fn for_run(req: &RunRequest, caps: Capabilities) -> Collected {
+        Collected { hints: Some((req.permission, caps)), ..Collected::default() }
+    }
+
+    /// What would let a refused action of `kind` on `target` (a command line or a path) through
+    /// next time, in Hufu's terms.
+    pub fn hint(&self, kind: &str, target: &str) -> Option<String> {
+        let (tier, caps) = self.hints.as_ref()?;
+        headless::allow_hint(kind, target, *tier, caps)
+    }
+
     /// Records a complete agent message. The newest one is held back until it is known whether
     /// it is the final answer.
     pub fn message(&mut self, sink: &dyn EventSink, text: &str) {
@@ -483,12 +498,19 @@ impl Collected {
     }
 
     pub fn deny(&mut self, sink: &dyn EventSink, tool: &str, kind: &str, detail: &str) {
+        self.deny_with(sink, tool, kind, detail, None);
+    }
+
+    /// Records a refused action with what would let it through next time
+    /// (`hufu_contract::headless::allow_hint`).
+    pub fn deny_with(&mut self, sink: &dyn EventSink, tool: &str, kind: &str, detail: &str, allow: Option<String>) {
         self.flush(sink);
-        let action = DeniedAction { tool: tool.to_string(), kind: kind.to_string(), detail: detail.to_string() };
+        let action = DeniedAction { tool: tool.to_string(), kind: kind.to_string(), detail: detail.to_string(), allow };
         sink.emit(EventBody::PermissionDenied {
             tool: action.tool.clone(),
             kind: action.kind.clone(),
             detail: action.detail.clone(),
+            allow: action.allow.clone(),
         });
         if !self.denied.contains(&action) {
             self.denied.push(action);
@@ -539,6 +561,7 @@ impl Collected {
             exit_code: ended.exit_code,
             retryable: self.retryable,
             touched_paths: std::mem::take(&mut self.touched),
+            unfinished: None,
         };
         let fail = |out: &mut RunOutcome, why: &str, detail: String| {
             out.status = RunStatus::Failed;
@@ -689,6 +712,8 @@ pub mod testing {
             resume_session: None,
             env: BTreeMap::new(),
             mcp_servers: Vec::new(),
+            add_dirs: Vec::new(),
+            allowed_commands: Vec::new(),
             scratch_dir: std::env::temp_dir(),
             mailbox: None,
         }

@@ -100,6 +100,9 @@ pub struct RunArgs {
     /// The workspace. Default: the current directory.
     #[arg(short = 'C', long)]
     pub cwd: Option<String>,
+    /// Another directory the agent may use under its tier, beside the workspace. Repeatable.
+    #[arg(long = "add-dir")]
+    pub add_dir: Vec<String>,
     /// Time limit, for example 30m or 2h.
     #[arg(short, long)]
     pub timeout: Option<String>,

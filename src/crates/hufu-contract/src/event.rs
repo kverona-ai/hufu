@@ -53,6 +53,9 @@ pub enum EventBody {
         kind: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         detail: String,
+        /// What would let it through next time.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allow: Option<String>,
     },
     /// The agent published or updated a plan.
     #[serde(rename = "plan")]
@@ -138,9 +141,12 @@ impl EventBody {
             EventBody::PermissionRequest { tool, kind, decision, .. } => {
                 format!("permission {kind} {} -> {decision}", clip(tool, 100))
             }
-            EventBody::PermissionDenied { tool, kind, detail } => {
-                format!("denied {kind} {} {}", clip(tool, 80), clip(detail, 80))
-            }
+            EventBody::PermissionDenied { tool, kind, detail, allow } => match allow {
+                Some(allow) => {
+                    format!("denied {kind} {} {} (to allow: {})", clip(tool, 80), clip(detail, 80), clip(allow, 100))
+                }
+                None => format!("denied {kind} {} {}", clip(tool, 80), clip(detail, 80)),
+            },
             EventBody::Plan { entries } => {
                 format!("plan ({} entries)", entries.as_array().map(|a| a.len()).unwrap_or(0))
             }

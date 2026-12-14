@@ -12,7 +12,7 @@ use hufu_contract::proc::{self, Step, Streamed};
 use hufu_contract::{
     Adapter, AdapterError, CancelToken, Capabilities, Delivery, Effort, EffortFallback, EventBody, EventSink,
     LaunchPlan, ModelInfo, ModelList, PermissionRequests, ProbeResult, Profile, RawStream, RunOutcome, RunRequest,
-    StructuredOutput, Tier, Usage, json::instruct_json, mailbox, reason,
+    StructuredOutput, Tier, Usage, headless, json::instruct_json, mailbox, reason,
 };
 use serde_json::{Value, json};
 
@@ -92,6 +92,9 @@ impl Adapter for Acp {
             accepts_mcp_servers: true,
             live_input: profile.wants_live_input(),
             resume_after_stop: false,
+            extra_dirs: false,
+            command_rules: true,
+            stops_at_approval: false,
             provides: Vec::new(),
             notes,
         }
@@ -173,6 +176,8 @@ impl Adapter for Acp {
             resume_session: None,
             env: env.clone(),
             mcp_servers: Vec::new(),
+            add_dirs: Vec::new(),
+            allowed_commands: Vec::new(),
             scratch_dir: cwd.to_path_buf(),
             mailbox: None,
         };
@@ -492,7 +497,8 @@ impl Client<'_> {
         if self.cancel.is_cancelled() {
             return json!({"outcome": {"outcome": "cancelled"}});
         }
-        let (mut allow, mut why) = decide(self.req.permission, self.profile, &self.req.cwd, &kind, &call);
+        let tier = self.req.permission;
+        let (mut allow, mut why) = decide(tier, self.profile, &self.req.allowed_commands, &self.req.cwd, &kind, &call);
         let mut chosen = None;
         if allow {
             chosen = pick("allow_once");
@@ -515,7 +521,18 @@ impl Client<'_> {
         });
         if !allow {
             self.rejected.push(id);
-            self.c.deny(self.sink, &title, &kind, &why);
+            // What would let it through next time, in the same words as for every agent.
+            let hint = match kind.as_str() {
+                "fetch" if tier == Tier::WorkspaceWrite => Some("`fetch` in the profile's `allow_execute`".to_string()),
+                "fetch" if tier == Tier::ReadOnly => {
+                    Some("permission `workspace-write` with `fetch` in the profile's `allow_execute`".to_string())
+                }
+                _ => {
+                    let target = command_text(&call).or_else(|| paths_of(&call).into_iter().next()).unwrap_or_default();
+                    headless::allow_hint(&kind, &target, tier, &Acp.capabilities(self.profile))
+                }
+            };
+            self.c.deny_with(self.sink, &title, &kind, &why, hint);
         }
         match chosen {
             Some(option) => json!({"outcome": {"outcome": "selected", "optionId": option}}),
@@ -1108,13 +1125,43 @@ fn command_text(call: &Value) -> Option<String> {
     }
 }
 
-/// The tier policy: should this tool call be allowed, and why.
-pub(crate) fn decide(tier: Tier, profile: &Profile, workspace: &Path, kind: &str, call: &Value) -> (bool, String) {
+/// The tier policy: should this tool call be allowed, and why. `commands` are the run's allowed
+/// commands (`RunRequest::allowed_commands`): Hufu's read-only ones, and at workspace-write also the
+/// profile's `allow_execute` prefixes.
+pub(crate) fn decide(
+    tier: Tier,
+    profile: &Profile,
+    commands: &[String],
+    workspace: &Path,
+    kind: &str,
+    call: &Value,
+) -> (bool, String) {
     if tier == Tier::FullAccess {
         return (true, "full-access allows every request".into());
     }
     if matches!(kind, "read" | "search" | "think") {
         return (true, format!("`{kind}` is allowed at {tier}"));
+    }
+    if kind == "execute" {
+        let Some(command) = command_text(call) else {
+            return (
+                false,
+                "the command text was not given, so it cannot be matched against the allowed commands".into(),
+            );
+        };
+        let trimmed = command.trim();
+        if headless::command_allowed(trimmed, commands) {
+            return (true, "every part of the command is among the run's allowed commands".into());
+        }
+        let chained = ["&&", "||", ";", "|", "`", "$(", ">", "<", "\n"].iter().any(|op| trimmed.contains(op));
+        return (
+            false,
+            if chained {
+                "the command chains, redirects or pipes into a command that is not allowed".into()
+            } else {
+                "the command is not among the run's allowed commands (Hufu's read-only commands, and at workspace-write the profile's `allow_execute`)".into()
+            },
+        );
     }
     if tier == Tier::ReadOnly {
         return (false, format!("`{kind}` is not allowed at read-only"));
@@ -1128,28 +1175,6 @@ pub(crate) fn decide(tier: Tier, profile: &Profile, workspace: &Path, kind: &str
             match paths.iter().find(|p| !inside(p, workspace)) {
                 Some(outside) => (false, format!("`{outside}` is outside the workspace")),
                 None => (true, "all paths are inside the workspace".into()),
-            }
-        }
-        "execute" => {
-            let Some(command) = command_text(call) else {
-                return (
-                    false,
-                    "the command text was not given, so it cannot be matched against `allow_execute`".into(),
-                );
-            };
-            let trimmed = command.trim();
-            // A prefix only vouches for one command, so anything that chains or redirects is refused.
-            let chained = ["&&", "||", ";", "|", "`", "$(", ">", "<", "\n"].iter().any(|op| trimmed.contains(op));
-            let hit = profile.allow_execute.iter().filter(|p| p.as_str() != "fetch").find(|p| {
-                trimmed == p.as_str()
-                    || trimmed.strip_prefix(p.as_str()).map(|rest| rest.starts_with(' ')).unwrap_or(false)
-            });
-            match (hit, chained) {
-                (Some(prefix), false) => (true, format!("matches `allow_execute` entry `{prefix}`")),
-                (Some(_), true) => {
-                    (false, "the command chains or redirects, which `allow_execute` prefixes do not cover".into())
-                }
-                (None, _) => (false, "the command is not in the profile's `allow_execute` list".into()),
             }
         }
         "fetch" => {
@@ -1187,11 +1212,19 @@ mod tests {
         let ws = std::env::temp_dir().join("hufu-acp-ws");
         let mut p = profile("acp");
         let none = Value::Null;
+        let decide = |tier: Tier, p: &Profile, ws: &Path, kind: &str, call: &Value| {
+            decide(tier, p, &headless::allowed_commands(p, tier), ws, kind, call)
+        };
         assert!(decide(Tier::FullAccess, &p, &ws, "execute", &none).0);
         assert!(decide(Tier::ReadOnly, &p, &ws, "read", &none).0);
         assert!(decide(Tier::ReadOnly, &p, &ws, "search", &none).0);
         assert!(!decide(Tier::ReadOnly, &p, &ws, "edit", &none).0);
         assert!(!decide(Tier::ReadOnly, &p, &ws, "fetch", &none).0);
+        // Hufu's read-only commands run at every tier, alone or piped into each other.
+        let look = json!({"rawInput": {"command": "ls -la src | grep rs"}});
+        assert!(decide(Tier::ReadOnly, &p, &ws, "execute", &look).0);
+        let write = json!({"rawInput": {"command": "ls > files.txt"}});
+        assert!(!decide(Tier::ReadOnly, &p, &ws, "execute", &write).0);
 
         let inside_edit = json!({"locations": [{"path": ws.join("src/a.rs")}]});
         let outside_edit = json!({"locations": [{"path": ws.join("../elsewhere/a.rs")}]});

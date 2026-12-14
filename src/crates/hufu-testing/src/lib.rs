@@ -10,8 +10,10 @@
 //! `ok` (default), `write[=file]`, `deny`, `json[=text]`, `reply=text`, `env=VAR`, `args`,
 //! `slow[=ms]`, `work[=<calls>x<ms>]` (tool calls spaced in time), `hang`, `silent`, `crash`,
 //! `empty`, `malformed`, `auth`, `rate-limit`,
-//! `permission` and `refuse` (ACP only), and `deny-stop` (agy only: the turn ends at a denied
-//! command without an answer, as `agy` 1.5.25 does).
+//! `permission` and `refuse` (ACP only), `deny-stop` (agy only: the turn ends at a denied
+//! command without an answer, as `agy` 1.5.25 does) and `subagent-stop` (agy only: the turn starts
+//! a subagent and ends with a progress note, as `agy` 1.5.30 does). The agy fake leaves out the
+//! note Hufu puts before the prompt below full-access; `args` shows it.
 
 pub mod conformance;
 
@@ -382,6 +384,23 @@ fn agy_deny_stop(script: &Script) -> i32 {
     0
 }
 
+/// `agy` 1.5.30 handing work to a subagent: the `invoke_subagent` step is done at once, and the
+/// turn ends with a short progress note while the subagent would still be working.
+fn agy_subagent_stop(script: &Script) -> i32 {
+    let session = script.resumed.clone().unwrap_or_else(|| "fake-session-1".to_string());
+    let mut voice = Agy { session: String::new(), step: 0 };
+    voice.start(&session);
+    voice.tool("t1", "read", "README.md", false);
+    emit(
+        json!({"event": "step_update", "step_update": {"conversation_id": session, "step_index": 2, "state": "DONE", "step_type": "subagent", "tool_name": "invoke_subagent",
+        "subagent_info": {"subagents": [{"type_name": "research", "role": "Fake Researcher", "initial_prompt": "Look around."}]}}}),
+    );
+    let note = "已委派给研究子代理，正在等待其返回结果。";
+    voice.say(note);
+    voice.finish(Some(note));
+    0
+}
+
 struct Cursor {
     session: String,
 }
@@ -632,18 +651,25 @@ fn external(args: &[String]) -> i32 {
         Some("capabilities") => {
             emit(
                 json!({"permission_tiers": ["read-only", "workspace-write", "full-access"], "efforts": ["low", "high"], "native_effort": false, "checked_at_runtime": false,
-                "models": [], "resume": true, "structured_output": "instructed", "reports_usage": true, "reports_denials": true, "accepts_mcp_servers": false, "provides": [], "notes": []}),
+                "models": [], "resume": true, "structured_output": "instructed", "reports_usage": true, "reports_denials": true, "accepts_mcp_servers": false, "extra_dirs": true, "command_rules": true, "provides": [], "notes": []}),
             );
             0
         }
         Some("run") => {
             let req = &input["request"];
+            // What the request carried beside the prompt, as arguments, for the `args` scenario.
+            let mut argv = args.to_vec();
+            for (key, flag) in [("add_dirs", "--add-dir"), ("allowed_commands", "--allow")] {
+                for value in req[key].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    argv.extend([flag.to_string(), value.to_string()]);
+                }
+            }
             let script = Script::new(
                 "external",
                 req["prompt"].as_str().unwrap_or("").to_string(),
                 req["cwd"].as_str().map(str::to_string),
                 req["resume_session"].as_str().map(str::to_string),
-                args,
+                &argv,
             );
             perform(&script, &mut External { session: String::new(), denied: Vec::new(), touched: Vec::new() })
         }
@@ -1602,9 +1628,17 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
             let Some(prompt) = flag(rest, &["-p"]) else {
                 return 0;
             };
+            // Hufu's note on what the run may do comes first, as `[Hufu: ...]` and a blank line.
+            let prompt = match prompt.strip_prefix("[Hufu:").and_then(|r| r.split_once("]\n\n")) {
+                Some((_, task)) => task.to_string(),
+                None => prompt,
+            };
             let script = Script::new("agy", prompt, None, flag(rest, &["--conversation"]), rest);
             if script.scenario == "deny-stop" {
                 return agy_deny_stop(&script);
+            }
+            if script.scenario == "subagent-stop" {
+                return agy_subagent_stop(&script);
             }
             agy_on_interrupt(script.resumed.clone().unwrap_or_else(|| "fake-session-1".to_string()));
             perform(&script, &mut Agy { session: String::new(), step: 0 })

@@ -8,7 +8,7 @@ use std::time::Duration;
 use hufu_contract::time::{new_id, now_rfc3339, parse_duration};
 use hufu_contract::{
     AdapterRegistry, Effort, EffortFallback, FORMAT_VERSION, LaunchPlan, McpServerSpec, Profile, RunRequest, Tier,
-    effort_list, proc, tier_list,
+    effort_list, headless, proc, tier_list,
 };
 use serde::{Deserialize, Serialize};
 
@@ -102,6 +102,12 @@ fn fit(ctx: &Context, profile: &Profile, task: &TaskSpec, opts: &Options) -> Res
     {
         return Err(HufuError::usage(format!(
             "permission `{permission}` exceeds the mission's limit `{max}` (`missions.max_tier`)"
+        )));
+    }
+    if !task.add_dirs.is_empty() && !caps.extra_dirs {
+        return Err(HufuError::usage(format!(
+            "profile `{name}` (adapter `{}`) cannot be given more directories beside its workspace; the agy-cli, claude-cli and codex-cli adapters can, and adapter programs that declare `extra_dirs`",
+            profile.adapter
         )));
     }
     if !caps.supports_tier(permission) {
@@ -208,15 +214,34 @@ fn order_members(home: &Home, name: &str, strategy: Strategy, mut members: Vec<P
 }
 
 fn resolve_cwd(task: &TaskSpec, base: &Path) -> Result<PathBuf> {
-    let raw = task.cwd.as_deref().unwrap_or(".");
+    resolve_dir("cwd", task.cwd.as_deref().unwrap_or("."), base)
+}
+
+/// An existing directory, absolute and without symbolic links. Relative to `base`.
+fn resolve_dir(field: &str, raw: &str, base: &Path) -> Result<PathBuf> {
     let expanded = proc::expand_tilde(raw);
     let joined = if expanded.is_absolute() { expanded } else { base.join(expanded) };
     let real =
-        std::fs::canonicalize(&joined).map_err(|e| HufuError::usage(format!("cwd {}: {e}", joined.display())))?;
+        std::fs::canonicalize(&joined).map_err(|e| HufuError::usage(format!("{field} {}: {e}", joined.display())))?;
     if !real.is_dir() {
-        return Err(HufuError::usage(format!("cwd {} is not a directory", real.display())));
+        return Err(HufuError::usage(format!("{field} {} is not a directory", real.display())));
     }
     Ok(strip_verbatim(real))
+}
+
+/// The task's extra directories, resolved like `cwd`; the workspace itself and repeats are left out.
+fn resolve_add_dirs(task: &TaskSpec, base: &Path, cwd: &Path) -> Result<Vec<PathBuf>> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for (i, raw) in task.add_dirs.iter().enumerate() {
+        if raw.trim().is_empty() {
+            return Err(HufuError::usage(format!("add_dirs[{i}]: is empty")));
+        }
+        let dir = resolve_dir(&format!("add_dirs[{i}]"), raw, base)?;
+        if dir != cwd && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    Ok(dirs)
 }
 
 /// `canonicalize` on Windows returns `\\?\C:\...`, which many tools reject.
@@ -259,6 +284,7 @@ pub fn prepare(ctx: &Context, task: &TaskSpec, opts: &Options) -> Result<JobSpec
         return Err(HufuError::usage("the task names no agent; pass `--agent <profile-or-pool>` (see `hufu agents`)"));
     }
     let cwd = resolve_cwd(task, &opts.base_dir)?;
+    let add_dirs = resolve_add_dirs(task, &opts.base_dir, &cwd)?;
 
     // Profile or pool.
     let mut warnings = Vec::new();
@@ -427,6 +453,7 @@ pub fn prepare(ctx: &Context, task: &TaskSpec, opts: &Options) -> Result<JobSpec
         profile,
         alternates,
         cwd,
+        add_dirs,
         permission: chosen.permission,
         effort: chosen.effort,
         model: chosen.model,
@@ -671,6 +698,15 @@ pub fn run_request(
         (profile.effort.clone().unwrap_or_default(), profile.model.clone())
     };
     let mut prompt = spec.prompt.clone();
+    // What the run may do without approval, as far as the adapter can say so to its agent.
+    let caps = adapters.get(&profile.adapter).map(|a| a.capabilities(profile));
+    let allowed_commands = match &caps {
+        Some(c) if c.command_rules => headless::allowed_commands(profile, spec.permission),
+        _ => Vec::new(),
+    };
+    if caps.as_ref().is_some_and(|c| c.stops_at_approval) && spec.permission != Tier::FullAccess {
+        prompt = format!("{}{prompt}", headless::note(spec.permission, &spec.add_dirs, &allowed_commands));
+    }
     let mut mcp_servers = Vec::new();
     if let Some(plan) = &spec.computer_use {
         prompt = format!("{}{}", capability::preamble(plan), prompt);
@@ -689,6 +725,8 @@ pub fn run_request(
         resume_session: spec.resume_session.clone(),
         env: env_for(adapters, profile),
         mcp_servers,
+        add_dirs: spec.add_dirs.clone(),
+        allowed_commands,
         scratch_dir: home.job(&spec.id),
         mailbox: None,
     })

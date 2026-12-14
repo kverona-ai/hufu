@@ -55,6 +55,8 @@ impl Adapter for CodexApp {
     fn capabilities(&self, profile: &Profile) -> Capabilities {
         let mut caps = CodexCli.capabilities(profile);
         caps.live_input = profile.wants_live_input();
+        // The app server takes its workspace from the thread; Hufu does not pass more directories.
+        caps.extra_dirs = false;
         caps.notes.retain(|n| !n.contains("codex exec"));
         caps.notes.insert(
             0,
