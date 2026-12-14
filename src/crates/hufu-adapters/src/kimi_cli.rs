@@ -121,6 +121,8 @@ impl Adapter for KimiCli {
             live_input: false,
             resume_after_stop: false,
             extra_dirs: false,
+            command_rules: false,
+            stops_at_approval: false,
             provides: Vec::new(),
             notes,
         }

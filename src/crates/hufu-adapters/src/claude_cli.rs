@@ -104,10 +104,13 @@ impl Adapter for ClaudeCli {
             live_input: profile.wants_live_input(),
             resume_after_stop: true,
             extra_dirs: true,
+            command_rules: true,
+            stops_at_approval: false,
             provides: Vec::new(),
             notes: vec![
                 "messages sent with `hufu send` go to the running Claude Code process as streamed input (`--input-format stream-json`): a steer message reaches Claude when its current tool calls finish, an interrupt stops the turn the way Esc does, and the session goes on in the same process".into(),
                 "read-only is plan mode; workspace-write is acceptEdits (file edits allowed, other tools need Claude Code's own allow rules); both pass `--permission-prompts none`, which needs Claude Code 2.1.259 or later".into(),
+                "below full-access the run's allowed commands (Hufu's read-only commands, and at workspace-write the profile's `allow_execute`) become `--allowedTools` rules: `Bash(ls)` and `Bash(ls *)` for `ls`; a refused call does not end the turn".into(),
                 "models: an alias (best, fable, opus, sonnet, haiku, opus[1m], sonnet[1m], opusplan) or a full id such as claude-opus-5-5 or claude-fable-5-2".into(),
                 "a model without a level falls back to the highest level it has below it (Opus 4.6 and Sonnet 4.6 have no xhigh); `native:ultracode` is xhigh with ultracode on".into(),
             ],
@@ -127,6 +130,15 @@ impl Adapter for ClaudeCli {
         // `--add-dir` takes several values; the tier's option right after it ends the list.
         for dir in &req.add_dirs {
             a.extend(["--add-dir".into(), dir.display().to_string()]);
+        }
+        // The run's allowed commands as Bash rules: `Bash(ls)` is the bare command, `Bash(ls *)` the
+        // command with arguments (the space keeps `lsof` out). Claude Code checks each part of a
+        // compound command on its own. Like `--add-dir`, the list ends at the tier's option.
+        if !req.allowed_commands.is_empty() {
+            a.push("--allowedTools".into());
+            for command in &req.allowed_commands {
+                a.extend([format!("Bash({command})"), format!("Bash({command} *)")]);
+            }
         }
         // `--permission-prompts none` (Claude Code 2.1.259 and later): nobody answers a prompt in
         // print mode, so anything that would ask is denied at once, and the mode decides the rest.
@@ -211,7 +223,7 @@ impl Adapter for ClaudeCli {
             Ok(p) => p,
             Err(e) => return RunOutcome::failed(hufu_contract::reason::UNSUPPORTED, e.0),
         };
-        let mut c = Collected::default();
+        let mut c = Collected::for_run(req, self.capabilities(profile));
         let ended = match &req.mailbox {
             Some(mailbox) => run_live(profile, req, &plan, sink, cancel, mailbox, &mut c),
             None => common::run_plan(profile, DEFAULT, req, &plan, sink, cancel, &mut |stream, line| {
@@ -540,7 +552,14 @@ pub(crate) fn parse_line(c: &mut Collected, sink: &dyn EventSink, line: &str) {
             for denial in v.get("permission_denials").and_then(Value::as_array).into_iter().flatten() {
                 let name = denial.get("tool_name").and_then(Value::as_str).unwrap_or("tool");
                 let input = denial.get("tool_input").map(common::title_of).unwrap_or_default();
-                c.deny(sink, name, common::tool_kind(name), &input);
+                let kind = common::tool_kind(name);
+                // The command, or the file or directory, the call named.
+                let target = ["command", "file_path", "notebook_path", "path"]
+                    .iter()
+                    .find_map(|k| denial.pointer(&format!("/tool_input/{k}")).and_then(Value::as_str))
+                    .unwrap_or_default();
+                let allow = c.hint(kind, target);
+                c.deny_with(sink, name, kind, &input, allow);
             }
             let text = v.get("result").and_then(Value::as_str).unwrap_or("");
             let subtype = v.get("subtype").and_then(Value::as_str).unwrap_or("success");
@@ -570,6 +589,17 @@ mod tests {
         let ww = ClaudeCli.plan(&p, &request(Tier::WorkspaceWrite)).unwrap();
         assert!(ww.args.windows(2).any(|w| w == ["--permission-mode", "acceptEdits"]));
         assert!(ww.args.windows(2).any(|w| w == ["--permission-prompts", "none"]));
+        // The run's allowed commands become Bash rules, and the tier's option ends the list.
+        let mut req = request(Tier::WorkspaceWrite);
+        req.allowed_commands = vec!["ls".into(), "npm test".into()];
+        let ruled = ClaudeCli.plan(&p, &req).unwrap();
+        let at = ruled.args.iter().position(|a| a == "--allowedTools").unwrap();
+        assert_eq!(
+            ruled.args[at + 1..at + 6],
+            ["Bash(ls)", "Bash(ls *)", "Bash(npm test)", "Bash(npm test *)", "--permission-mode"]
+        );
+        assert!(!ww.args.contains(&"--allowedTools".to_string()), "no commands, no rules");
+        assert!(ClaudeCli.capabilities(&p).command_rules);
         let mut req = request(Tier::FullAccess);
         req.effort = Effort::Max;
         req.mcp_servers = vec![McpServerSpec {
@@ -608,7 +638,7 @@ mod tests {
     #[test]
     fn parses_stream_json_and_permission_denials() {
         let sink = Memory::default();
-        let mut c = Collected::default();
+        let mut c = Collected::for_run(&request(Tier::WorkspaceWrite), ClaudeCli.capabilities(&profile("claude-cli")));
         for line in [
             r#"{"type":"system","subtype":"init","session_id":"sess-1","model":"m","tools":["Read"]}"#,
             r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Let me look."},{"type":"tool_use","id":"tu_1","name":"Edit","input":{"file_path":"src/a.rs"}}]},"parent_tool_use_id":null,"session_id":"sess-1"}"#,
@@ -623,6 +653,7 @@ mod tests {
         }
         assert_eq!(c.touched, ["src/a.rs"]);
         assert_eq!(c.denied.len(), 1);
+        assert_eq!(c.denied[0].allow.as_deref(), Some("`rm` in the profile's `allow_execute`"));
         let out = c.outcome(&sink, ended(0), &request(Tier::WorkspaceWrite), true, "");
         assert_eq!(out.final_message.as_deref(), Some("Edited."));
         assert_eq!(out.usage.unwrap().cost_usd, Some(0.02));

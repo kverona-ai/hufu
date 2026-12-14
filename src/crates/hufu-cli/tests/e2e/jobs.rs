@@ -155,8 +155,9 @@ fn skipped_actions_are_reported_and_strict_mode_fails_on_them() {
 #[test]
 fn an_agy_turn_that_ends_at_a_denied_command_is_resumed() {
     let env = Env::new("agy-stop");
-    // agy 1.5.25 ends the turn at the first command that needs approval, with an empty answer.
-    // Hufu resumes the conversation once and the job ends with the agent's answer.
+    // agy 1.5.25 ends the turn at the first command that needs approval, with an empty answer. The
+    // adapter reports the turn unfinished; Hufu continues the session once and the job ends with
+    // the agent's answer.
     let (code, r) = env.run(&["-a", "agy", "-p", "workspace-write", "Fix it [[fake:deny-stop]]"]);
     assert_eq!(code, 0, "{r}");
     assert_eq!(r["state"], "succeeded", "{r}");
@@ -166,13 +167,12 @@ fn an_agy_turn_that_ends_at_a_denied_command_is_resumed() {
     let denied = r["denied_actions"].as_array().unwrap();
     assert_eq!(denied.len(), 1, "{r}");
     assert_eq!(denied[0]["kind"], "execute");
-    // The denial says what would let it through next time.
-    let why = denied[0]["detail"].as_str().unwrap_or_default();
-    assert!(why.contains("to allow it: `command(find)`"), "{why}");
+    // The denial says what would let it through next time, in Hufu's terms.
+    assert_eq!(denied[0]["allow"], "`find` in the profile's `allow_execute`", "{r}");
     assert_eq!(r["session"]["id"], "fake-session-1");
     let job = r["job"].as_str().unwrap();
     let ndjson = env.hufu(&["--json", "logs", job]).expect(0).stdout;
-    assert!(ndjson.contains("Hufu resumes conversation fake-session-1"), "{ndjson}");
+    assert!(ndjson.contains("Hufu continues its session and tells it to finish (1/3)"), "{ndjson}");
 
     // An agent that stops at every turn is not resumed forever: the job fails as a denial.
     env.config(json!({"profiles": {"agy-stuck": {"adapter": "agy-cli", "command": fake("agy"), "vars": {"HUFU_FAKE_SCENARIO": "deny-stop"}}}}));
@@ -180,8 +180,8 @@ fn an_agy_turn_that_ends_at_a_denied_command_is_resumed() {
     assert_eq!(code, 3, "{r}");
     assert_eq!(r["reason"], "permission_denied", "{r}");
     let detail = r["detail"].as_str().unwrap_or_default();
-    assert!(detail.contains("permissions.allow") && detail.contains("after 3 resumption"), "{detail}");
-    assert!(detail.contains("What would allow it: `command(find)`"), "{detail}");
+    assert!(detail.contains("needed approval") && detail.contains("also after 3 continuation(s)"), "{detail}");
+    assert!(detail.contains("What would allow it: `find` in the profile's `allow_execute`"), "{detail}");
 }
 
 /// The arguments the fake agent was started with, from its `args` answer.
@@ -269,8 +269,9 @@ fn a_job_can_use_more_directories_than_its_workspace() {
     let other = env.root.join("other");
     std::fs::create_dir_all(&other).unwrap();
     let other_text = other.to_string_lossy().to_string();
-    // agy, Claude Code and Codex get each directory as `--add-dir`.
-    for agent in ["agy", "claude", "codex"] {
+    // agy, Claude Code and Codex get each directory as `--add-dir`; an adapter program gets it in
+    // its request (the fake one shows it as `--add-dir`).
+    for agent in ["agy", "claude", "codex", "ext"] {
         let (code, r) = env.run(&["-a", agent, "--add-dir", &other_text, "--add-dir", &other_text, "[[fake:args]]"]);
         assert_eq!(code, 0, "{agent}: {r}");
         assert_eq!(after(&argv(&r), "--add-dir"), [other_text.as_str()], "{agent}: {r}");
@@ -279,6 +280,12 @@ fn a_job_can_use_more_directories_than_its_workspace() {
     let (code, r) = env.run(&["-a", "agy", "--add-dir", "../other", "--add-dir", ".", "[[fake:args]]"]);
     assert_eq!(code, 0, "{r}");
     assert_eq!(after(&argv(&r), "--add-dir"), [other_text.as_str()], "{r}");
+    // An adapter program that applies command rules is sent the run's allowed commands too.
+    let (code, r) = env.run(&["-a", "ext", "[[fake:args]]"]);
+    assert_eq!(code, 0, "{r}");
+    let args = argv(&r);
+    let allowed = after(&args, "--allow");
+    assert!(allowed.contains(&"ls") && allowed.contains(&"git status"), "{r}");
     // An agent that cannot take more directories, or a directory that is not there, is refused.
     let refused = env.hufu(&["run", "-a", "cursor", "--add-dir", &other_text, "x"]).expect(2);
     assert!(refused.stderr.contains("cannot be given more directories"), "{}", refused.stderr);

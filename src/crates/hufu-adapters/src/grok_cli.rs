@@ -110,6 +110,8 @@ impl Adapter for GrokCli {
             live_input: false,
             resume_after_stop: true,
             extra_dirs: false,
+            command_rules: false,
+            stops_at_approval: false,
             provides: Vec::new(),
             notes,
         }

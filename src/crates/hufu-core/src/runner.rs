@@ -13,7 +13,8 @@ use hufu_contract::mailbox::note_status;
 use hufu_contract::time::{now_rfc3339, parse_duration, parse_rfc3339};
 use hufu_contract::{
     Adapter, AdapterRegistry, CancelReason, CancelToken, Delivery, Event, EventBody, EventSink, FORMAT_VERSION,
-    Mailbox, Note, Profile, RawStream, RunOutcome, RunStatus, SessionRef, Tier, Usage, proc, reason,
+    Mailbox, Note, Profile, RawStream, RunOutcome, RunStatus, SessionRef, Tier, Unfinished, Usage, headless, proc,
+    reason,
 };
 
 use crate::config::{self, Config, Home, Isolation, Route};
@@ -25,6 +26,10 @@ use crate::{schema, slots, submit, talk, workspace};
 
 /// The label that marks a job as a computer-use step carried out for another job.
 pub const OPERATOR_LABEL: &str = "hufu.operator_for";
+
+/// How many times one job continues a turn the agent ended without its answer
+/// (`RunOutcome::unfinished`): at a refused action, or while subagents it started still worked.
+pub const MAX_CONTINUES: u32 = 3;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -931,12 +936,21 @@ fn converse(
     };
     let caps = adapter.capabilities(profile);
     let mut turn = end.turns.max(1);
+    let mut continues = 0u32;
     loop {
         let redirected = token.reason() == Some(CancelReason::Redirect);
         if shared.cancelled() || (token.is_cancelled() && !redirected) {
             break;
         }
-        if outcome.status == RunStatus::Failed && !redirected {
+        // A turn the agent ended without its answer goes on in its session, a few times per job.
+        // A short note with structured output asked for fails its schema check instead.
+        let resumable = outcome.session.as_ref().or(seen.session.as_ref()).is_some_and(|s| s.resumable) && caps.resume;
+        let unfinished = outcome.unfinished.clone().filter(|u| {
+            resumable
+                && continues < MAX_CONTINUES
+                && !(matches!(u, Unfinished::Delegated { .. }) && spec.output_schema.is_some())
+        });
+        if outcome.status == RunStatus::Failed && !redirected && unfinished.is_none() {
             break;
         }
         if shared.over_time() {
@@ -945,7 +959,7 @@ fn converse(
         }
         let mut notes = std::mem::take(&mut lock(&shared.talk).held);
         notes.extend(claim(shared, sink));
-        if notes.is_empty() && !redirected {
+        if notes.is_empty() && !redirected && unfinished.is_none() {
             // Done, and nothing waits. Close the inbox, then look once more: a message sent at
             // this very moment is either taken here or handed back to its sender, who continues
             // the session in a new job.
@@ -969,7 +983,29 @@ fn converse(
         let session = seen.session.clone().filter(|s| s.resumable && caps.resume);
         let resumed = session.is_some();
         let mut next = spec.clone();
+        // Nothing from the requester, only a turn to finish: tell the agent how to go on.
+        let finishing = unfinished.filter(|_| notes.is_empty() && !redirected);
         let carried: Vec<Note> = match session {
+            Some(s) if finishing.is_some() => {
+                let u = finishing.as_ref().expect("checked");
+                continues += 1;
+                let refused: Vec<String> = outcome.denied_actions.iter().map(|d| d.tool.clone()).collect();
+                let why = match u {
+                    Unfinished::Refused => format!("at an action it was refused ({})", refused.join("; ")),
+                    Unfinished::Delegated { roles } => {
+                        format!("with a progress note while its subagents ({}) were still working", roles.join(", "))
+                    }
+                };
+                let note = format!(
+                    "the agent ended its turn without its answer, {why}; Hufu continues its session and tells it to finish ({continues}/{MAX_CONTINUES})"
+                );
+                sink.emit(EventBody::warning(note.clone()));
+                end.warnings.push(note);
+                next.resume_session = Some(s.id);
+                // The request adds the note on what the run may do, as it does for every turn.
+                next.prompt = headless::continue_prompt(u, &refused);
+                Vec::new()
+            }
             Some(s) => {
                 next.resume_session = Some(s.id);
                 next.prompt = talk::turn_prompt(&notes, redirected, interrupted);
@@ -999,7 +1035,9 @@ fn converse(
         if let Some(u) = &outcome.usage {
             end.usage.add(u);
         }
-        if resumed && outcome.status == RunStatus::Failed && !token.is_cancelled() {
+        // A turn that ended unfinished did continue the session; only a session that could not be
+        // continued starts again.
+        if resumed && outcome.status == RunStatus::Failed && outcome.unfinished.is_none() && !token.is_cancelled() {
             // The session could not be continued: start again with the task and every message,
             // in the same workspace, where the work so far still is.
             let why = outcome.reason.clone().unwrap_or_default();
@@ -1021,6 +1059,37 @@ fn converse(
     seen.absorb(&outcome);
     outcome.denied_actions = seen.denied;
     outcome.touched_paths = seen.touched;
+    // A turn still unfinished when the job ends: say why, and what would have let it through.
+    match outcome.unfinished.clone() {
+        Some(Unfinished::Refused) => {
+            let mut hints: Vec<&str> = Vec::new();
+            for hint in outcome.denied_actions.iter().filter_map(|d| d.allow.as_deref()) {
+                if !hints.contains(&hint) {
+                    hints.push(hint);
+                }
+            }
+            let mut detail = outcome
+                .detail
+                .clone()
+                .unwrap_or_else(|| "the agent ended its turn at an action it was refused".to_string());
+            if continues > 0 {
+                detail.push_str(&format!(", also after {continues} continuation(s)"));
+            }
+            if !hints.is_empty() {
+                detail.push_str(&format!(". What would allow it: {}", hints.join("; ")));
+            }
+            outcome.detail = Some(detail);
+        }
+        Some(Unfinished::Delegated { roles }) if outcome.status == RunStatus::Succeeded => {
+            let note = format!(
+                "the answer may be incomplete: the agent ended its turn with a short note while its subagents ({}) were still working",
+                roles.join(", ")
+            );
+            sink.emit(EventBody::warning(note.clone()));
+            end.warnings.push(note);
+        }
+        _ => {}
+    }
     if outcome.final_message.is_none() {
         outcome.final_message = seen.message;
     }
@@ -1421,7 +1490,9 @@ mod tests {
         fn probe(&self, _: &Profile) -> ProbeResult {
             ProbeResult { installed: true, version: Some("scripted 1.0".into()), ..ProbeResult::default() }
         }
-        fn capabilities(&self, _: &Profile) -> Capabilities {
+        fn capabilities(&self, profile: &Profile) -> Capabilities {
+            // `refuse` stands for an agent that ends its turn at an action nobody approved.
+            let stops = profile.model.as_deref().is_some_and(|m| m.starts_with("refuse"));
             Capabilities {
                 permission_tiers: Tier::ALL.to_vec(),
                 efforts: vec![hufu_contract::Effort::Low, hufu_contract::Effort::High],
@@ -1436,6 +1507,8 @@ mod tests {
                 live_input: false,
                 resume_after_stop: false,
                 extra_dirs: false,
+                command_rules: stops,
+                stops_at_approval: stops,
                 provides: Vec::new(),
                 notes: Vec::new(),
             }
@@ -1464,13 +1537,42 @@ mod tests {
                 }
                 "deny" => {
                     out.final_message = Some("could not run the tests".into());
-                    out.denied_actions =
-                        vec![DeniedAction { tool: "npm test".into(), kind: "execute".into(), detail: String::new() }];
+                    out.denied_actions = vec![DeniedAction {
+                        tool: "npm test".into(),
+                        kind: "execute".into(),
+                        detail: String::new(),
+                        allow: None,
+                    }];
                 }
                 "json" => {
                     out.final_message = Some("{\"ok\": true}".into());
                     out.structured_output = Some(json!({"ok": true}));
                 }
+                // Ends its first turn at a refused command (`refuse-always`: every turn).
+                "refuse" | "refuse-always"
+                    if req.resume_session.is_none() || profile.model.as_deref() == Some("refuse-always") =>
+                {
+                    out.status = RunStatus::Failed;
+                    out.reason = Some(reason::PERMISSION_DENIED.into());
+                    out.detail = Some("the agent ended its turn at a refused action".into());
+                    out.final_message = None;
+                    out.denied_actions = vec![DeniedAction {
+                        tool: "git log -5".into(),
+                        kind: "execute".into(),
+                        detail: String::new(),
+                        allow: Some(format!(
+                            "`git log` in the profile's `allow_execute` ({})",
+                            req.allowed_commands.len()
+                        )),
+                    }];
+                    out.unfinished = Some(Unfinished::Refused);
+                }
+                // Ends its first turn with a note while its subagents work.
+                "delegate" if req.resume_session.is_none() => {
+                    out.final_message = Some("waiting for the researcher".into());
+                    out.unfinished = Some(Unfinished::Delegated { roles: vec!["Researcher".into()] });
+                }
+                "refuse" | "delegate" => out.final_message = Some(format!("finished: {}", req.prompt)),
                 _ => out.final_message = Some(format!("done: {}", req.prompt)),
             }
             out
@@ -1498,7 +1600,7 @@ mod tests {
         std::fs::create_dir_all(&work).unwrap();
         let home = Home::at(dir.join("home"));
         home.ensure().unwrap();
-        let yaml = "profiles:\n  ok: {adapter: scripted}\n  auth: {adapter: scripted, model: auth, account: a}\n  hang: {adapter: scripted, model: hang}\n  write: {adapter: scripted, model: write}\n  deny: {adapter: scripted, model: deny}\n  json: {adapter: scripted, model: json}\npools:\n  team: {members: [auth, ok]}\n";
+        let yaml = "profiles:\n  ok: {adapter: scripted}\n  auth: {adapter: scripted, model: auth, account: a}\n  hang: {adapter: scripted, model: hang}\n  write: {adapter: scripted, model: write}\n  deny: {adapter: scripted, model: deny}\n  json: {adapter: scripted, model: json}\n  refuse: {adapter: scripted, model: refuse}\n  refuse-always: {adapter: scripted, model: refuse-always}\n  delegate: {adapter: scripted, model: delegate}\npools:\n  team: {members: [auth, ok]}\n";
         std::fs::write(home.config_file(), yaml).unwrap();
         let mut config: Config = serde_json::from_value(parse_yaml(yaml).unwrap()).unwrap();
         for (name, p) in config.profiles.iter_mut() {
@@ -1535,6 +1637,48 @@ mod tests {
         );
         assert!(events.windows(2).all(|w| w[0].seq + 1 == w[1].seq));
         assert!(slots::live(&b.home).is_empty(), "the slot is released");
+    }
+
+    #[test]
+    fn a_turn_the_agent_ended_unfinished_goes_on_in_its_session() {
+        let b = bench();
+        // Refused, then continued: the follow-up starts with what the run may do, as every turn of
+        // an agent that stops at approvals does.
+        let (state, result) = run(&b, "prompt: look\nagent: refuse\npermission: workspace-write\n");
+        assert_eq!(state.state, State::Succeeded, "{:?}", state.detail);
+        let answer = result.final_message.unwrap();
+        assert!(answer.starts_with("finished: [Hufu: nobody can approve"), "{answer}");
+        assert!(answer.contains("git log -5") && answer.contains("Do not retry"), "{answer}");
+        assert!(result.warnings.iter().any(|w| w.contains("continues its session") && w.contains("(1/3)")));
+        assert_eq!(result.denied_actions.len(), 1);
+        let n = headless::READ_ONLY_COMMANDS.len();
+        assert_eq!(
+            result.denied_actions[0].allow.as_deref(),
+            Some(format!("`git log` in the profile's `allow_execute` ({n})").as_str())
+        );
+        let turns = store::read_events(&b.home, &state.id, 0)
+            .iter()
+            .filter(|e| matches!(e.body, EventBody::Turn { resumed: true, .. }))
+            .count();
+        assert_eq!(turns, 1);
+
+        // Refused every time: the job fails once the continuations are used up, and says what
+        // would have let the action through.
+        let (state, _) = run(&b, "prompt: look\nagent: refuse-always\n");
+        assert_eq!((state.state, state.reason.as_deref()), (State::Failed, Some("permission_denied")));
+        let detail = state.detail.unwrap();
+        assert!(detail.contains(&format!("also after {MAX_CONTINUES} continuation(s)")), "{detail}");
+        assert!(detail.contains("What would allow it: `git log` in the profile's `allow_execute`"), "{detail}");
+
+        // A note while subagents work: the agent is told to do their part itself.
+        let (state, result) = run(&b, "prompt: look\nagent: delegate\n");
+        assert_eq!(state.state, State::Succeeded);
+        let answer = result.final_message.unwrap();
+        assert!(
+            answer.starts_with("finished: Your last turn ended while the subagents you started (Researcher)"),
+            "{answer}"
+        );
+        assert!(!answer.contains("[Hufu:"), "only agents that stop at approvals get the note: {answer}");
     }
 
     #[test]

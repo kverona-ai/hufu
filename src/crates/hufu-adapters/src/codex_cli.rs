@@ -124,6 +124,8 @@ impl Adapter for CodexCli {
             live_input: false,
             resume_after_stop: true,
             extra_dirs: true,
+            command_rules: false,
+            stops_at_approval: false,
             provides: Vec::new(),
             notes: vec![
                 "which effort levels a model accepts depends on the model (GPT-6 Luna stops at max); Codex's `ultra` hands the work to subagents and is reachable as native:ultra".into(),
@@ -238,7 +240,7 @@ impl Adapter for CodexCli {
         }
         // A file left by an earlier attempt must not be taken for this attempt's answer.
         let _ = std::fs::remove_file(req.scratch_dir.join("last-message.txt"));
-        let mut c = Collected::default();
+        let mut c = Collected::for_run(req, self.capabilities(profile));
         let ended = common::run_plan(profile, DEFAULT, req, &plan, sink, cancel, &mut |stream, line| {
             if stream == RawStream::Stdout {
                 parse_line(&mut c, sink, line);
@@ -360,7 +362,8 @@ pub(crate) fn parse_item(c: &mut Collected, sink: &dyn EventSink, item: &Value, 
                 } else {
                     hufu_contract::proc::tail(output, 300)
                 };
-                c.deny(sink, command, "execute", &detail);
+                let allow = c.hint("execute", command);
+                c.deny_with(sink, command, "execute", &detail, allow);
             }
         }
         "file_change" => {
@@ -375,7 +378,8 @@ pub(crate) fn parse_item(c: &mut Collected, sink: &dyn EventSink, item: &Value, 
             }
             c.tool(sink, id, "edit", &paths.join(", "), status);
             if status == "failed" {
-                c.deny(sink, &paths.join(", "), "edit", "the file change was not applied");
+                let allow = paths.first().and_then(|p| c.hint("edit", p));
+                c.deny_with(sink, &paths.join(", "), "edit", "the file change was not applied", allow);
             }
         }
         "mcp_tool_call" => {

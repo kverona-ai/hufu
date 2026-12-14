@@ -145,6 +145,8 @@ impl Adapter for CursorCli {
             live_input: false,
             resume_after_stop: true,
             extra_dirs: false,
+            command_rules: false,
+            stops_at_approval: false,
             provides: Vec::new(),
             notes,
         }
@@ -232,7 +234,7 @@ impl Adapter for CursorCli {
             Ok(p) => p,
             Err(e) => return RunOutcome::failed(hufu_contract::reason::UNSUPPORTED, e.0),
         };
-        let mut c = Collected::default();
+        let mut c = Collected::for_run(req, self.capabilities(profile));
         let ended = common::run_plan(profile, default_cmd(), req, &plan, sink, cancel, &mut |stream, line| {
             if stream == RawStream::Stdout {
                 parse_line(&mut c, sink, line);
@@ -295,7 +297,12 @@ pub(crate) fn parse_line(c: &mut Collected, sink: &dyn EventSink, line: &str) {
                 let text = result.to_string();
                 let key = result.as_object().and_then(|o| o.keys().next().cloned()).unwrap_or_default();
                 if key.to_ascii_lowercase().contains("reject") || common::looks_like_denial(&text) {
-                    c.deny(sink, &title, kind, &hufu_contract::proc::tail(&text, 300));
+                    let target = ["path", "command"]
+                        .iter()
+                        .find_map(|k| args.get(*k).and_then(Value::as_str))
+                        .unwrap_or_default();
+                    let allow = c.hint(kind, target);
+                    c.deny_with(sink, &title, kind, &hufu_contract::proc::tail(&text, 300), allow);
                 }
             }
         }

@@ -115,7 +115,8 @@ mod tests {
         let tmp = std::env::temp_dir();
         let changed = vec!["src/auth/refresh.ts".to_string(), "package.json".to_string()];
         let output = json!({"ok": true});
-        let denied = vec![DeniedAction { tool: "rm".into(), kind: "execute".into(), detail: String::new() }];
+        let denied =
+            vec![DeniedAction { tool: "rm".into(), kind: "execute".into(), detail: String::new(), allow: None }];
         let ev = Evidence {
             workspace: &tmp,
             changed_files: &changed,

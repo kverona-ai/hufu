@@ -114,6 +114,8 @@ impl Adapter for External {
             live_input: false,
             resume_after_stop: false,
             extra_dirs: false,
+            command_rules: false,
+            stops_at_approval: false,
             provides: Vec::new(),
             notes: vec![format!("the adapter program could not be asked for its capabilities: {e}")],
         })
@@ -161,6 +163,7 @@ impl Adapter for External {
                     "job_id": req.job_id, "prompt": req.prompt, "cwd": req.cwd, "permission": req.permission,
                     "effort": req.effort, "model": req.model, "output_schema": req.output_schema,
                     "resume_session": req.resume_session, "mcp_servers": req.mcp_servers, "scratch_dir": req.scratch_dir,
+                    "add_dirs": req.add_dirs, "allowed_commands": req.allowed_commands,
                 }
             })
             .to_string(),

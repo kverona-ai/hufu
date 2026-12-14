@@ -651,18 +651,25 @@ fn external(args: &[String]) -> i32 {
         Some("capabilities") => {
             emit(
                 json!({"permission_tiers": ["read-only", "workspace-write", "full-access"], "efforts": ["low", "high"], "native_effort": false, "checked_at_runtime": false,
-                "models": [], "resume": true, "structured_output": "instructed", "reports_usage": true, "reports_denials": true, "accepts_mcp_servers": false, "provides": [], "notes": []}),
+                "models": [], "resume": true, "structured_output": "instructed", "reports_usage": true, "reports_denials": true, "accepts_mcp_servers": false, "extra_dirs": true, "command_rules": true, "provides": [], "notes": []}),
             );
             0
         }
         Some("run") => {
             let req = &input["request"];
+            // What the request carried beside the prompt, as arguments, for the `args` scenario.
+            let mut argv = args.to_vec();
+            for (key, flag) in [("add_dirs", "--add-dir"), ("allowed_commands", "--allow")] {
+                for value in req[key].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    argv.extend([flag.to_string(), value.to_string()]);
+                }
+            }
             let script = Script::new(
                 "external",
                 req["prompt"].as_str().unwrap_or("").to_string(),
                 req["cwd"].as_str().map(str::to_string),
                 req["resume_session"].as_str().map(str::to_string),
-                args,
+                &argv,
             );
             perform(&script, &mut External { session: String::new(), denied: Vec::new(), touched: Vec::new() })
         }

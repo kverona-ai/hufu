@@ -8,7 +8,7 @@ use std::time::Duration;
 use hufu_contract::time::{new_id, now_rfc3339, parse_duration};
 use hufu_contract::{
     AdapterRegistry, Effort, EffortFallback, FORMAT_VERSION, LaunchPlan, McpServerSpec, Profile, RunRequest, Tier,
-    effort_list, proc, tier_list,
+    effort_list, headless, proc, tier_list,
 };
 use serde::{Deserialize, Serialize};
 
@@ -698,6 +698,15 @@ pub fn run_request(
         (profile.effort.clone().unwrap_or_default(), profile.model.clone())
     };
     let mut prompt = spec.prompt.clone();
+    // What the run may do without approval, as far as the adapter can say so to its agent.
+    let caps = adapters.get(&profile.adapter).map(|a| a.capabilities(profile));
+    let allowed_commands = match &caps {
+        Some(c) if c.command_rules => headless::allowed_commands(profile, spec.permission),
+        _ => Vec::new(),
+    };
+    if caps.as_ref().is_some_and(|c| c.stops_at_approval) && spec.permission != Tier::FullAccess {
+        prompt = format!("{}{prompt}", headless::note(spec.permission, &spec.add_dirs, &allowed_commands));
+    }
     let mut mcp_servers = Vec::new();
     if let Some(plan) = &spec.computer_use {
         prompt = format!("{}{}", capability::preamble(plan), prompt);
@@ -717,6 +726,7 @@ pub fn run_request(
         env: env_for(adapters, profile),
         mcp_servers,
         add_dirs: spec.add_dirs.clone(),
+        allowed_commands,
         scratch_dir: home.job(&spec.id),
         mailbox: None,
     })

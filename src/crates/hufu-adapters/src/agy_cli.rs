@@ -4,13 +4,14 @@
 //! mode and the process exits 0, so denial detection is mandatory. A soft-denial also ends the
 //! turn (seen with 1.5.25 on the maintainer's Mac, and reported for 1.4.12): the result says
 //! `SUCCESS` with an empty `response` and lists the action under `denied_actions`, and stderr says
-//! "no output produced". The adapter then resumes the conversation with the same flags and tells
-//! the agent to go on without that action, as a person would by hand. Every tier names its
-//! execution mode, because the mode a run gets without `--mode` depends on the user's settings and
-//! on the CLI version (`agentMode` defaults to `auto` where that is available since v1.5.7).
-//! Below full-access every run gets `--settings` with a few read-only shell commands allowed, and
-//! the prompt says what the run may do, so that agy does not stop at an approval nobody can give.
-//! `agy acp` is driven by the generic ACP adapter instead.
+//! "no output produced". The adapter reports such a turn as unfinished (`Capabilities::
+//! stops_at_approval`), and the runner continues the conversation and tells the agent to go on
+//! without that action, as a person would by hand; the same for a turn that ended with a progress
+//! note while subagents it started still worked. Every tier names its execution mode, because the
+//! mode a run gets without `--mode` depends on the user's settings and on the CLI version
+//! (`agentMode` defaults to `auto` where that is available since v1.5.7). Below full-access every
+//! run gets `--settings` with the run's allowed commands (`RunRequest::allowed_commands`) as
+//! `command(...)` rules. `agy acp` is driven by the generic ACP adapter instead.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ use std::time::Duration;
 
 use hufu_contract::{
     Adapter, AdapterError, CancelToken, Capabilities, Effort, EventBody, EventSink, LaunchPlan, ModelList, ProbeResult,
-    Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Usage,
+    Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Unfinished, Usage,
 };
 use serde_json::{Value, json};
 
@@ -29,31 +30,6 @@ const INSTALL: &str = "install Antigravity CLI: `curl -fsSL https://antigravity.
 // `--settings` takes per-run settings, including `permissions.allow` and `agentMode`.
 const FORBIDDEN: &[&str] = &["--dangerously-skip-permissions", "--sandbox", "--mode", "--add-dir", "--settings"];
 
-/// How many times one job resumes a turn that agy ended without an answer: at a denied action, or
-/// while its subagents were still working.
-const MAX_CONTINUES: u32 = 3;
-
-/// Shell commands that only read, which every run below full-access may use without approval.
-/// agy matches a `command(...)` rule against the start of the command line and refuses a line with
-/// any part that is not allowed: `ls > f`, and `ls; touch f`, are refused (checked with agy 1.5.30).
-/// Commands with an option that writes a file or runs another program (`git diff --output`,
-/// `sort -o`, `find -delete`, `rg --pre`) are left out.
-const READ_ONLY_COMMANDS: &[&str] = &[
-    "ls",
-    "pwd",
-    "cat",
-    "head",
-    "tail",
-    "wc",
-    "which",
-    "grep",
-    "cd",
-    "git status",
-    "git rev-parse",
-    "git ls-files",
-    "git branch --show-current",
-];
-
 /// An answer shorter than this, from a turn that started subagents, is a progress note: agy ended
 /// its turn while they were still working (seen with 1.5.30: "正在等待其返回结果").
 const SUBAGENT_NOTE_CHARS: usize = 600;
@@ -63,16 +39,14 @@ const SETTINGS_FILE: &str = "agy-settings.json";
 
 pub struct AgyCli;
 
-/// What the adapter gathers across all turns of one job.
+const LOGIN_HINT: &str = "run `agy` once interactively to sign in";
+
+/// What the adapter gathers in one run.
 #[derive(Default)]
 struct State {
     c: Collected,
     usage: Usage,
     turn: Turn,
-    /// The job's tier, for the hints below.
-    tier: Option<Tier>,
-    /// What would let the refused actions through next time, each hint once.
-    hints: Vec<String>,
 }
 
 /// What one `agy` invocation reported.
@@ -147,41 +121,16 @@ impl State {
     }
 }
 
-/// The follow-up prompt for a turn that agy ended with a progress note while its subagents worked.
-fn subagent_prompt(roles: &[String]) -> String {
-    format!(
-        "Your last turn ended while the subagents you started ({}) were still working, so your answer was \
-         only a progress note. This headless run ends with your turn: their results will not reach you. \
-         Do their part of the work yourself with your own tools, without starting subagents, and finish \
-         with your complete final answer in the language of the original task.",
-        roles.join(", ")
-    )
-}
-
-/// The commands a run may use without approval: the read-only ones, and at `workspace-write` the
-/// profile's `allow_execute` prefixes (`fetch` is an ACP entry and means nothing to agy).
-fn allowed_commands(profile: &Profile, tier: Tier) -> Vec<String> {
-    let mut commands: Vec<String> = READ_ONLY_COMMANDS.iter().map(|c| c.to_string()).collect();
-    if tier == Tier::WorkspaceWrite {
-        for prefix in profile.allow_execute.iter().map(|p| p.trim()).filter(|p| !p.is_empty() && *p != "fetch") {
-            if !commands.iter().any(|c| c == prefix) {
-                commands.push(prefix.to_string());
-            }
-        }
-    }
-    commands
-}
-
 /// The settings one run gets with `--settings`: the user's own CLI settings (`user`, the text of
-/// `~/.gemini/antigravity-cli/settings.json`), with a `command(...)` rule for each allowed command
-/// added to `permissions.allow`. Whether agy lays the file over the user's settings or puts it in
-/// their place, nothing of theirs is lost; their `deny` and `ask` rules stay as they are. Grants in
-/// `~/.gemini/config/config.json`, shared with the Antigravity app, apply on top as always.
-fn run_settings(profile: &Profile, tier: Tier, user: Option<&str>) -> Value {
+/// `~/.gemini/antigravity-cli/settings.json`), with a `command(...)` rule for each of the run's
+/// allowed commands added to `permissions.allow`. Whether agy lays the file over the user's
+/// settings or puts it in their place, nothing of theirs is lost; their `deny` and `ask` rules stay
+/// as they are. Grants in `~/.gemini/config/config.json`, shared with the Antigravity app, apply on
+/// top as always.
+fn run_settings(commands: &[String], user: Option<&str>) -> Value {
     let mut settings =
         user.and_then(|t| serde_json::from_str::<Value>(t).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
-    let rules: Vec<Value> =
-        allowed_commands(profile, tier).iter().map(|c| Value::String(format!("command({c})"))).collect();
+    let rules: Vec<Value> = commands.iter().map(|c| Value::String(format!("command({c})"))).collect();
     if let Some(map) = settings.as_object_mut() {
         let permissions = map.entry("permissions").or_insert_with(|| json!({}));
         if !permissions.is_object() {
@@ -209,88 +158,22 @@ fn user_settings_path() -> Option<PathBuf> {
     common::home_dir().map(|h| h.join(".gemini").join("antigravity-cli").join("settings.json"))
 }
 
-/// What a run below full-access is told first: an action that needs approval is refused and ends
-/// the turn, and these are what it may do without one. agy then picks those instead of stopping.
-fn headless_note(profile: &Profile, req: &RunRequest) -> String {
-    let files = if req.permission == Tier::ReadOnly { "read files" } else { "read and edit files" };
-    let place = if req.add_dirs.is_empty() {
-        "in the workspace".to_string()
-    } else {
-        let dirs: Vec<String> = req.add_dirs.iter().map(|d| d.display().to_string()).collect();
-        format!("in the workspace and in {}", dirs.join(", "))
-    };
-    format!(
-        "[Hufu: nobody can approve anything in this headless run, so an action that needs approval is \
-         refused and ends your turn. Without approval you can {files} {place}, and run these shell \
-         commands alone or piped into each other, without redirection: {}. Do the task with those; for \
-         anything else, say in your answer what you could not do.]\n\n",
-        allowed_commands(profile, req.permission).join(", ")
-    )
-}
-
-/// What would let a refused action through next time, from the first line of agy's denial message
-/// (`permission check failed for command "git log -5": ...`).
-fn allow_hint(detail: &str, tier: Tier) -> Option<String> {
+/// What agy's denial message names (`permission check failed for command "git log -5": ...`), as
+/// the kind of a `tool.call` event and its target, so that Hufu can say what would allow it.
+fn refused(detail: &str) -> Option<(&'static str, String)> {
     let rest = detail.split("permission check failed for ").nth(1)?;
     let (kind, rest) = rest.split_once(' ')?;
     let target = rest.trim_start().trim_start_matches('\\').strip_prefix('"')?;
-    let target = target.split('"').next()?.trim_end_matches('\\');
-    match kind {
-        "command" => {
-            let prefix = command_prefix(target)?;
-            let profile_rule = if tier == Tier::WorkspaceWrite {
-                format!(", or `{prefix}` in the profile's `allow_execute`")
-            } else {
-                String::new()
-            };
-            Some(format!("`command({prefix})` in agy's `permissions.allow`{profile_rule}"))
-        }
-        "read_file" | "view_file" | "list_dir" => {
-            let dir = Path::new(target).parent().filter(|d| !d.as_os_str().is_empty())?;
-            Some(format!("`--add-dir {}` on the job", dir.display()))
-        }
-        "write_file" if tier == Tier::WorkspaceWrite => {
-            let dir = Path::new(target).parent().filter(|d| !d.as_os_str().is_empty())?;
-            Some(format!("`--add-dir {}` on the job", dir.display()))
-        }
-        "mcp" if !target.is_empty() => Some(format!("`mcp({target})` in agy's `permissions.allow`")),
-        "execute_url" => {
-            let host = target.split("://").nth(1).unwrap_or(target);
-            let host = host.split(['/', ':', '?', '#']).next().unwrap_or("");
-            (!host.is_empty() && !target.starts_with("file:"))
-                .then(|| format!("`execute_url({host})` in agy's `permissions.allow`"))
-        }
-        _ => None,
-    }
-}
-
-/// The start of a command line that a `command(...)` rule would name: the program, and for tools
-/// that take a subcommand, the subcommand. `None` for a line that chains, pipes or redirects, which
-/// one rule cannot allow.
-fn command_prefix(line: &str) -> Option<String> {
-    if line.contains(['|', '>', '<', ';', '&', '`', '\n']) || line.contains("$(") {
-        return None;
-    }
-    let mut words = line.split_whitespace();
-    let program = words.next()?;
-    const WITH_SUBCOMMAND: &[&str] =
-        &["git", "npm", "pnpm", "yarn", "cargo", "go", "mvn", "gradle", "docker", "kubectl", "uv", "pip", "make"];
-    let name = program.rsplit('/').next().unwrap_or(program);
-    match words.next() {
-        Some(sub) if WITH_SUBCOMMAND.contains(&name) && !sub.starts_with('-') => Some(format!("{program} {sub}")),
-        _ => Some(program.to_string()),
-    }
-}
-
-/// The follow-up prompt for a turn that agy ended at a denied action.
-fn continue_prompt(denied: &[String]) -> String {
-    let what = if denied.is_empty() { "an action".to_string() } else { denied.join("; ") };
-    format!(
-        "Your last turn ended because an action needed approval, and in this headless run nobody can give it, \
-         so it was denied: {what}. Do not retry it or work around the denial. Continue the original task \
-         with the tools you are allowed to use, say in your answer what you could not do, and finish with \
-         your final answer in the language of the original task."
-    )
+    let target = target.split('"').next()?.trim_end_matches('\\').to_string();
+    let kind = match kind {
+        "command" => "execute",
+        "read_file" | "view_file" => "read",
+        "list_dir" => return Some(("read", format!("{}/", target.trim_end_matches('/')))),
+        "write_file" => "edit",
+        "execute_url" => "fetch",
+        _ => "other",
+    };
+    Some((kind, target))
 }
 
 impl Adapter for AgyCli {
@@ -329,14 +212,16 @@ impl Adapter for AgyCli {
             live_input: false,
             resume_after_stop: true,
             extra_dirs: true,
+            command_rules: true,
+            stops_at_approval: true,
             provides: Vec::new(),
             notes: vec![
                 "read-only uses `--mode plan --sandbox`; Hufu also checks afterwards that the workspace did not change".into(),
                 "workspace-write uses `--mode accept-edits --sandbox`: workspace edits are applied, and a command needs an allow rule or is soft-denied".into(),
-                format!("below full-access each run gets `--settings`: your own `~/.gemini/antigravity-cli/settings.json` with these read-only commands added to `permissions.allow`: {}; at workspace-write also the profile's `allow_execute` prefixes. The prompt starts with a note on what the run may do without approval", READ_ONLY_COMMANDS.join(", ")),
+                "below full-access each run gets `--settings`: your own `~/.gemini/antigravity-cli/settings.json` with the run's allowed commands (Hufu's read-only commands, and at workspace-write the profile's `allow_execute`) added to `permissions.allow` as `command(...)` rules".into(),
                 "grants in `~/.gemini/config/config.json`, which the Antigravity app shares, apply to every run at every tier, MCP tools included; Hufu cannot narrow them".into(),
                 "`add_dirs` become `--add-dir`: agy may read there, and at workspace-write edit there too; Hufu's change list covers the workspace only".into(),
-                format!("agy ends its turn at a soft-denied action without an answer, or with a short progress note while subagents it started still work; Hufu then resumes the conversation and tells it to go on (at most {MAX_CONTINUES} times per job)"),
+                "agy ends its turn at a soft-denied action without an answer, or with a short progress note while subagents it started still work; the run reports the turn as unfinished and Hufu continues the conversation".into(),
                 "model slugs come from `agy models` (Gemini 4 Neon is the default); an unknown slug fails the run".into(),
                 "effort selects a variant of the model: xhigh and max exist only for models that publish them (Gemini 4 Neon and Hydrogen have xhigh), and Orchestrator models take no effort; do not combine `--effort` with a slug that already names a level (`gemini-4-neon-high`)".into(),
             ],
@@ -347,11 +232,7 @@ impl Adapter for AgyCli {
         common::check_extra_args(profile, FORBIDDEN)?;
         let mut plan = common::plan_start(profile, DEFAULT);
         let a = &mut plan.args;
-        let prompt = match req.permission {
-            Tier::FullAccess => req.prompt.clone(),
-            _ => format!("{}{}", headless_note(profile, req), req.prompt),
-        };
-        a.extend(["-p".into(), prompt, "--output-format".into(), "stream-json".into()]);
+        a.extend(["-p".into(), req.prompt.clone(), "--output-format".into(), "stream-json".into()]);
         match req.permission {
             Tier::ReadOnly => a.extend(["--mode".into(), "plan".into(), "--sandbox".into()]),
             Tier::WorkspaceWrite => a.extend(["--mode".into(), "accept-edits".into(), "--sandbox".into()]),
@@ -434,7 +315,7 @@ impl Adapter for AgyCli {
                     "~/.gemini/antigravity-cli/settings.json is not a JSON object Hufu can read; this run's `--settings` holds only Hufu's rules",
                 ));
             }
-            let settings = run_settings(profile, req.permission, user.as_deref());
+            let settings = run_settings(&req.allowed_commands, user.as_deref());
             if let Err(e) = std::fs::write(&path, serde_json::to_vec_pretty(&settings).unwrap_or_default()) {
                 return RunOutcome::failed(
                     hufu_contract::reason::INTERNAL,
@@ -442,93 +323,46 @@ impl Adapter for AgyCli {
                 );
             }
         }
-        let mut s = State { tier: Some(req.permission), ..State::default() };
-        let skip_denials = req.permission == Tier::FullAccess;
-        let mut turn_req = req.clone();
-        let mut continues = 0;
-        loop {
-            let plan = match self.plan(profile, &turn_req) {
-                Ok(p) => p,
-                Err(e) => return RunOutcome::failed(hufu_contract::reason::UNSUPPORTED, e.0),
-            };
-            let ended = common::run_plan(profile, DEFAULT, &turn_req, &plan, sink, cancel, &mut |stream, line| {
-                match stream {
-                    RawStream::Stdout => parse_line(&mut s, sink, line),
-                    RawStream::Stderr => {
-                        // The soft-denial notice names the permission and how to allow it; its
-                        // wording is not documented, so any line that reads like a denial counts.
-                        if common::looks_like_denial(line) {
-                            s.turn.notices.push(line.trim().to_string());
-                        }
-                    }
-                }
-            });
-            let saw_result = s.turn.saw_result;
-            let end = s.end_turn(sink, skip_denials);
-            let clean_exit = ended.exit_code == Some(0) && !ended.cancelled && ended.spawn_error.is_none();
-            // A schema answer may be short; one that is only a note fails its schema check instead.
-            if let Some(roles) =
-                end.subagents.filter(|_| clean_exit && end.denied.is_none() && req.output_schema.is_none())
-            {
-                match s.c.session.clone() {
-                    Some(id) if continues < MAX_CONTINUES && !cancel.is_cancelled() => {
-                        continues += 1;
-                        sink.emit(EventBody::warning(format!(
-                            "agy ended its turn with a progress note while its subagents ({}) were still working; Hufu resumes conversation {id} and tells it to finish the work itself ({continues}/{MAX_CONTINUES})",
-                            roles.join(", ")
-                        )));
-                        turn_req.prompt = subagent_prompt(&roles);
-                        turn_req.resume_session = Some(id);
-                        continue;
-                    }
-                    _ => sink.emit(EventBody::warning(format!(
-                        "the answer may be incomplete: agy ended its turn with a short note while its subagents ({}) were still working",
-                        roles.join(", ")
-                    ))),
+        let mut s = State { c: Collected::for_run(req, self.capabilities(profile)), ..State::default() };
+        let plan = match self.plan(profile, req) {
+            Ok(p) => p,
+            Err(e) => return RunOutcome::failed(hufu_contract::reason::UNSUPPORTED, e.0),
+        };
+        let ended = common::run_plan(profile, DEFAULT, req, &plan, sink, cancel, &mut |stream, line| match stream {
+            RawStream::Stdout => parse_line(&mut s, sink, line),
+            RawStream::Stderr => {
+                // The soft-denial notice names the permission and how to allow it; its wording is
+                // not documented, so any line that reads like a denial counts.
+                if common::looks_like_denial(line) {
+                    s.turn.notices.push(line.trim().to_string());
                 }
             }
-            if let Some(denied) = end.denied.filter(|_| clean_exit) {
-                let session = s.c.session.clone();
-                match session {
-                    Some(id) if continues < MAX_CONTINUES && !cancel.is_cancelled() => {
-                        continues += 1;
-                        sink.emit(EventBody::warning(format!(
-                            "agy ended its turn without an answer at a denied action ({}); Hufu resumes conversation {id} and tells it to go on without it ({continues}/{MAX_CONTINUES})",
-                            denied.join("; ")
-                        )));
-                        turn_req.prompt = continue_prompt(&denied);
-                        turn_req.resume_session = Some(id);
-                        continue;
-                    }
-                    _ => {
-                        let mut out = s.c.outcome(sink, ended, req, true, "run `agy` once interactively to sign in");
-                        out.status = hufu_contract::RunStatus::Failed;
-                        out.reason = Some(hufu_contract::reason::PERMISSION_DENIED.to_string());
-                        out.detail = Some(format!(
-                            "agy ended its turn without an answer because an action needed approval ({}){}. {}Allow it in agy's settings (`permissions.allow` in ~/.gemini/antigravity-cli/settings.json, which Hufu adds to each run), run the task at full-access, or resume the conversation",
-                            denied.join("; "),
-                            if continues > 0 {
-                                format!(", also after {continues} resumption(s)")
-                            } else {
-                                String::new()
-                            },
-                            if s.hints.is_empty() {
-                                String::new()
-                            } else {
-                                format!("What would allow it: {}. ", s.hints.join("; "))
-                            }
-                        ));
-                        return out;
-                    }
-                }
-            }
-            if !saw_result && ended.exit_code == Some(0) && s.c.final_message.is_none() && s.c.error.is_none() {
-                sink.emit(EventBody::warning(
-                    "agy printed no result. Some versions print nothing without a terminal (antigravity-cli issue #76)",
-                ));
-            }
-            return s.c.outcome(sink, ended, req, true, "run `agy` once interactively to sign in");
+        });
+        let saw_result = s.turn.saw_result;
+        let end = s.end_turn(sink, req.permission == Tier::FullAccess);
+        let clean_exit = ended.exit_code == Some(0) && !ended.cancelled && ended.spawn_error.is_none();
+        if !saw_result && ended.exit_code == Some(0) && s.c.final_message.is_none() && s.c.error.is_none() {
+            sink.emit(EventBody::warning(
+                "agy printed no result. Some versions print nothing without a terminal (antigravity-cli issue #76)",
+            ));
         }
+        let mut out = s.c.outcome(sink, ended, req, true, LOGIN_HINT);
+        if !clean_exit {
+            return out;
+        }
+        if let Some(denied) = end.denied {
+            // A turn that ended at a refusal has no answer; another turn may still give one.
+            out.status = hufu_contract::RunStatus::Failed;
+            out.reason = Some(hufu_contract::reason::PERMISSION_DENIED.to_string());
+            out.detail = Some(format!(
+                "agy ended its turn without an answer because an action needed approval ({})",
+                denied.join("; ")
+            ));
+            out.unfinished = Some(Unfinished::Refused);
+        } else if let Some(roles) = end.subagents {
+            out.unfinished = Some(Unfinished::Delegated { roles });
+        }
+        out
     }
 }
 
@@ -592,16 +426,8 @@ fn parse_line(s: &mut State, sink: &dyn EventSink, line: &str) {
                             // first line says what was refused.
                             let detail = message.lines().next().unwrap_or("").trim();
                             let detail = if detail.is_empty() { text.trim() } else { detail };
-                            let tier = s.tier.unwrap_or(Tier::ReadOnly);
-                            match allow_hint(detail, tier) {
-                                Some(hint) => {
-                                    s.c.deny(sink, &title, kind, &format!("{detail} (to allow it: {hint})"));
-                                    if !s.hints.contains(&hint) {
-                                        s.hints.push(hint);
-                                    }
-                                }
-                                None => s.c.deny(sink, &title, kind, detail),
-                            }
+                            let allow = refused(detail).and_then(|(kind, target)| s.c.hint(kind, &target));
+                            s.c.deny_with(sink, &title, kind, detail, allow);
                             if !s.turn.step_denials.contains(&title) {
                                 s.turn.step_denials.push(title.clone());
                             }
@@ -797,8 +623,6 @@ mod tests {
         assert!(titles.contains(&"read_file: /w/src/Publisher.java".to_string()), "{titles:?}");
         assert_eq!(s.c.session.as_deref(), Some("47d6"));
         assert_eq!(s.c.usage.total_tokens, Some(13360));
-        let prompt = continue_prompt(&stopped);
-        assert!(prompt.contains("find src/test") && prompt.contains("Do not retry"), "{prompt}");
     }
 
     #[test]
@@ -850,7 +674,7 @@ mod tests {
     }
 
     #[test]
-    fn runs_below_full_access_get_settings_a_note_and_extra_dirs() {
+    fn runs_below_full_access_get_settings_and_extra_dirs() {
         let p = profile("agy-cli");
         for tier in [Tier::ReadOnly, Tier::WorkspaceWrite] {
             let mut req = request(tier);
@@ -859,25 +683,20 @@ mod tests {
             let settings = req.scratch_dir.join(SETTINGS_FILE).display().to_string();
             assert_eq!(arg_after(&plan.args, "--settings"), [settings.as_str()]);
             assert_eq!(arg_after(&plan.args, "--add-dir"), ["/data/other", "/data/more"]);
-            let prompt = arg_after(&plan.args, "-p")[0];
-            assert!(prompt.starts_with("[Hufu: nobody can approve"), "{prompt}");
-            assert!(prompt.ends_with(&format!("]\n\n{}", req.prompt)), "{prompt}");
-            assert!(prompt.contains("in the workspace and in /data/other, /data/more"), "{prompt}");
-            assert!(prompt.contains("ls, pwd, cat"), "{prompt}");
-            let edits = prompt.contains("read and edit files");
-            assert_eq!(edits, tier == Tier::WorkspaceWrite, "{prompt}");
+            // The prompt is the request's: the note before it is the runner's.
+            assert_eq!(arg_after(&plan.args, "-p"), [req.prompt.as_str()]);
         }
         let full = AgyCli.plan(&p, &request(Tier::FullAccess)).unwrap();
         assert!(arg_after(&full.args, "--settings").is_empty());
-        assert_eq!(arg_after(&full.args, "-p"), [request(Tier::FullAccess).prompt.as_str()]);
+        let caps = AgyCli.capabilities(&p);
+        assert!(caps.command_rules && caps.stops_at_approval && caps.extra_dirs);
     }
 
     #[test]
     fn run_settings_keep_the_users_own_and_add_the_allowed_commands() {
-        let mut p = profile("agy-cli");
-        p.allow_execute = vec!["npm test".into(), "fetch".into(), "ls".into()];
+        let commands: Vec<String> = ["ls", "git status", "npm test"].iter().map(|c| c.to_string()).collect();
         let user = r#"{"model":"Gemini 4 Neon (XHigh)","trustedWorkspaces":["/w"],"permissions":{"allow":["command(make)","command(ls)"],"deny":["command(rm)"]}}"#;
-        let ww = run_settings(&p, Tier::WorkspaceWrite, Some(user));
+        let ww = run_settings(&commands, Some(user));
         assert_eq!(ww["model"], "Gemini 4 Neon (XHigh)");
         assert_eq!(ww["trustedWorkspaces"], json!(["/w"]));
         assert_eq!(ww["permissions"]["deny"], json!(["command(rm)"]));
@@ -886,67 +705,38 @@ mod tests {
         assert_eq!(&allow[..2], ["command(make)", "command(ls)"], "the user's rules come first, as they were");
         assert_eq!(allow.iter().filter(|r| **r == "command(ls)").count(), 1, "{allow:?}");
         assert!(allow.contains(&"command(git status)") && allow.contains(&"command(npm test)"), "{allow:?}");
-        assert!(!allow.iter().any(|r| r.contains("fetch")), "{allow:?}");
-        // The profile's own prefixes are for workspace-write only.
-        let ro = run_settings(&p, Tier::ReadOnly, Some(user));
-        assert!(!ro["permissions"]["allow"].as_array().unwrap().contains(&json!("command(npm test)")));
         // No file, or one that is not an object: only Hufu's rules.
         for user in [None, Some("not json"), Some("[1]")] {
-            let s = run_settings(&p, Tier::ReadOnly, user);
+            let s = run_settings(&commands, user);
             assert_eq!(s.as_object().unwrap().len(), 1, "{s}");
-            assert_eq!(s["permissions"]["allow"].as_array().unwrap().len(), READ_ONLY_COMMANDS.len(), "{s}");
+            assert_eq!(s["permissions"]["allow"].as_array().unwrap().len(), commands.len(), "{s}");
         }
     }
 
     #[test]
-    fn denials_come_with_what_would_allow_them() {
+    fn denials_say_what_they_refused_in_hufus_terms() {
         let msg = |kind: &str, target: &str| {
             format!("permission check failed for {kind} \"{target}\": user denied permission")
         };
-        let ww = Tier::WorkspaceWrite;
-        let ro = Tier::ReadOnly;
-        let hint = allow_hint(&msg("command", "git log -5 --oneline"), ww).unwrap();
-        assert!(hint.contains("`command(git log)`") && hint.contains("`allow_execute`"), "{hint}");
-        assert!(!allow_hint(&msg("command", "git log -5"), ro).unwrap().contains("allow_execute"));
-        assert!(
-            allow_hint(&msg("command", "/usr/bin/npm run build"), ww).unwrap().contains("`command(/usr/bin/npm run)`")
-        );
-        assert!(
-            allow_hint(&msg("command", "grep -rn x . | head"), ww).is_none(),
-            "a pipeline needs every part allowed"
-        );
-        assert!(allow_hint(&msg("command", "cat a > b"), ww).is_none());
-        assert_eq!(
-            allow_hint(&msg("read_file", "/data/other/a.md"), ro).unwrap(),
-            "`--add-dir /data/other` on the job"
-        );
-        assert!(allow_hint(&msg("write_file", "/data/other/a.md"), ro).is_none());
-        assert!(allow_hint(&msg("write_file", "/data/other/a.md"), ww).is_some());
-        assert_eq!(
-            allow_hint(&msg("mcp", "ccip-dbhub_dbhub/execute_sql_uat"), ro).unwrap(),
-            "`mcp(ccip-dbhub_dbhub/execute_sql_uat)` in agy's `permissions.allow`"
-        );
-        assert!(
-            allow_hint(&msg("execute_url", "https://ds-uat.example.com:8443/a?b"), ro)
-                .unwrap()
-                .contains("`execute_url(ds-uat.example.com)`")
-        );
-        assert!(
-            allow_hint(&msg("execute_url", "ds-uat.example.com"), ro)
-                .unwrap()
-                .contains("`execute_url(ds-uat.example.com)`")
-        );
-        assert!(allow_hint(&msg("execute_url", "file:///tmp/x.html"), ro).is_none());
-        assert!(allow_hint(&msg("unsandboxed", "make"), ro).is_none());
-        assert!(allow_hint("something else entirely", ro).is_none());
-        // The hint rides on the recorded denial, and once per kind on the state.
+        assert_eq!(refused(&msg("command", "git log -5")), Some(("execute", "git log -5".to_string())));
+        assert_eq!(refused(&msg("read_file", "/data/other/a.md")), Some(("read", "/data/other/a.md".to_string())));
+        assert_eq!(refused(&msg("list_dir", "/data/other")), Some(("read", "/data/other/".to_string())));
+        assert_eq!(refused(&msg("write_file", "/w/a.md")).unwrap().0, "edit");
+        assert_eq!(refused(&msg("execute_url", "https://x.example")).unwrap().0, "fetch");
+        assert_eq!(refused(&msg("mcp", "server/tool")).unwrap().0, "other");
+        assert!(refused("something else entirely").is_none());
+        // The hint rides on the recorded denial, in the same words for every agent.
         let sink = Memory::default();
-        let mut s = State { tier: Some(ww), ..State::default() };
+        let p = profile("agy-cli");
+        let mut s = State {
+            c: Collected::for_run(&request(Tier::WorkspaceWrite), AgyCli.capabilities(&p)),
+            ..State::default()
+        };
         for line in STOPPED_TURN {
             parse_line(&mut s, &sink, line);
         }
-        assert!(s.c.denied[0].detail.ends_with("(to allow it: `command(find)` in agy's `permissions.allow`, or `find` in the profile's `allow_execute`)"), "{}", s.c.denied[0].detail);
-        assert_eq!(s.hints.len(), 1);
+        assert_eq!(s.c.denied[0].allow.as_deref(), Some("`find` in the profile's `allow_execute`"));
+        assert!(s.c.denied[0].detail.starts_with("permission check failed"), "{}", s.c.denied[0].detail);
     }
 
     /// Lines `agy` 1.5.30 printed on a real Mac for a read-only job that handed its work to a
@@ -969,8 +759,6 @@ mod tests {
         assert!(end.denied.is_none());
         assert_eq!(end.subagents.unwrap(), ["Local ETL Driver Researcher"]);
         assert_eq!(tool_statuses(&sink, "step4"), ["completed"]);
-        let prompt = subagent_prompt(&["Local ETL Driver Researcher".into()]);
-        assert!(prompt.contains("Local ETL Driver Researcher") && prompt.contains("yourself"), "{prompt}");
         // A full answer after a subagent is not a note, and a short answer without one is fine.
         let long = "x".repeat(SUBAGENT_NOTE_CHARS);
         for (lines, answer) in [(&SUBAGENT_TURN[..3], long.as_str()), (&SUBAGENT_TURN[2..3], "short")] {
