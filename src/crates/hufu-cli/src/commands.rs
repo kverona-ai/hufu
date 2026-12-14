@@ -474,16 +474,22 @@ fn cmd_logs(app: &App, a: LogsArgs) -> Result<i32> {
     let id = store::resolve_job(&app.home, &a.job)?;
     if a.raw {
         let path = app.home.job(&id).join("raw").join(if a.stderr { "stderr.log" } else { "stdout.log" });
-        let mut offset = 0usize;
+        let mut offset = 0u64;
         loop {
-            let bytes = std::fs::read(&path).unwrap_or_default();
-            if bytes.len() > offset {
-                use std::io::Write;
-                let _ = std::io::stdout().write_all(&bytes[offset..]);
-                let _ = std::io::stdout().flush();
-                offset = bytes.len();
+            // Whether the job had ended is read first, so that what it wrote before is still shown.
+            let ended = !a.follow || store::load_state(&app.home, &id)?.state.is_terminal();
+            let (mut bytes, next) = store::read_lines_from(&path, offset);
+            offset = next;
+            if ended {
+                // The last line of a log need not end with a line break.
+                bytes.extend(std::fs::read(&path).unwrap_or_default().get(offset as usize..).unwrap_or_default());
             }
-            if !a.follow || store::load_state(&app.home, &id)?.state.is_terminal() {
+            if !bytes.is_empty() {
+                use std::io::Write;
+                let _ = std::io::stdout().write_all(&bytes);
+                let _ = std::io::stdout().flush();
+            }
+            if ended {
                 break;
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -493,9 +499,13 @@ fn cmd_logs(app: &App, a: LogsArgs) -> Result<i32> {
     if a.follow {
         // Events go to stdout here: following is the whole point of the command.
         let mut after = a.since;
+        let mut offset = 0u64;
         loop {
             let state = store::load_state(&app.home, &id)?;
-            for event in store::read_events(&app.home, &id, after) {
+            let (events, next) = store::read_events_from(&app.home, &id, offset);
+            offset = next;
+            let since = after;
+            for event in events.into_iter().filter(|e| e.seq > since) {
                 after = event.seq;
                 if app.json {
                     println!("{}", serde_json::to_string(&event).unwrap_or_default());

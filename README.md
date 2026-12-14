@@ -172,7 +172,7 @@ flowchart LR
 | 💬 **Talk to a running job** | Correct or add to a job while it works, the way you type into Claude Code while it works: the message joins the current turn, or interrupts it like Esc. No second job, nothing to explain again. [How](#talk-to-a-job-while-it-works) |
 | 💾 **Jobs outlive sessions** | State, logs and results live on disk. Lose the session, keep the work |
 | 🧹 **Cleans up after itself** | Worktrees nobody has used for 30 days are removed on their own, branches with work on them kept, and work nobody can finish is ended. Every file Hufu writes has a set lifetime. Clean up any time by hand or from your agent. [Keep the disk tidy](#keep-the-disk-tidy) |
-| 🔒 **Explicit permissions** | Three tiers, `read-only`, `workspace-write`, `full-access`, translated per agent. A tier an agent cannot honour is refused, never widened, and a read-only job that changed files is failed |
+| 🔒 **Explicit permissions** | Three tiers, `read-only`, `workspace-write`, `full-access`, translated per agent. A tier an agent cannot honour is refused, never widened, and a read-only job that changed files is failed. Every job lists the files it changed, also in a folder that holds several repositories, and jobs writing to one folder at the same time are told so |
 | 🎚️ **Model and effort per task** | Choose the model and the reasoning effort per task, per profile or as a default. One effort scale, `low` to `xhigh` and `max`, is mapped to each agent's own control; an unmappable level is an error, not a silent skip. Hufu asks each agent which models it offers. [How to set them](#choose-the-model-and-the-effort) |
 | ✅ **Tally check** | Exit code `0` is not success. Acceptance checks decide whether work is accepted |
 | 🔌 **MCP in, ACP out** | Any agent that speaks MCP can drive Hufu and even configure it. Any agent that speaks ACP can be driven with a few lines of configuration |
@@ -657,7 +657,8 @@ $ hufu prune --worktrees-older-than 7d
   with no commit of its own goes with its worktree.
 - Hufu's own logs are capped: the daemon's log is rotated at 5 MiB, and a job keeps at most
   64 MiB of an agent's raw output (the job's events are always kept whole). Leftovers of
-  self-tests and updates go too.
+  self-tests and updates go too. The daemon's log has a dated line for each job it starts (with
+  how long it waited in the queue) and each cleanup (with how long it took).
 - The cleanup runs once an hour, in the daemon or, without one, after a job ends.
   `retention.worktree_max_age` sets the 30 days, and `off` keeps worktrees until you remove them.
 

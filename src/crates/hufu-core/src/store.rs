@@ -429,6 +429,30 @@ pub fn read_events(home: &Home, id: &str, after: u64) -> Vec<Event> {
     text.lines().filter_map(|l| serde_json::from_str::<Event>(l).ok()).filter(|e| e.seq > after).collect()
 }
 
+/// The bytes a file gained since `offset`, up to its last line break, and the offset after them:
+/// a line still being written is left for the next read. For following a file that only grows.
+pub fn read_lines_from(path: &Path, offset: u64) -> (Vec<u8>, u64) {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(path)
+        .and_then(|mut f| f.seek(SeekFrom::Start(offset)).and_then(|_| f.read_to_end(&mut bytes)));
+    if read.is_err() {
+        return (Vec::new(), offset);
+    }
+    let whole = bytes.iter().rposition(|&b| b == b'\n').map(|i| i + 1).unwrap_or(0);
+    bytes.truncate(whole);
+    (bytes, offset + whole as u64)
+}
+
+/// The events a job wrote since byte `offset` of its event file, and where the next read starts,
+/// so that following a job reads each event once instead of the whole file again.
+pub fn read_events_from(home: &Home, id: &str, offset: u64) -> (Vec<Event>, u64) {
+    let (bytes, next) = read_lines_from(&home.job(id).join("events.ndjson"), offset);
+    let events =
+        String::from_utf8_lossy(&bytes).lines().filter_map(|l| serde_json::from_str::<Event>(l).ok()).collect();
+    (events, next)
+}
+
 pub fn write_result(home: &Home, result: &JobResult) -> Result<()> {
     write_json(&home.job(&result.job).join("result.json"), result)
 }
@@ -596,6 +620,22 @@ pub fn remove_job(home: &Home, id: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_growing_file_is_read_a_whole_line_at_a_time() {
+        let dir = std::env::temp_dir().join(hufu_contract::time::new_id("hufu-follow"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("log");
+        assert_eq!(read_lines_from(&path, 0), (Vec::new(), 0), "a file not there yet is read later");
+        std::fs::write(&path, "one\ntw").unwrap();
+        let (bytes, at) = read_lines_from(&path, 0);
+        assert_eq!((bytes.as_slice(), at), (&b"one\n"[..], 4), "half a line waits");
+        std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        let (bytes, at) = read_lines_from(&path, at);
+        assert_eq!((bytes.as_slice(), at), (&b"two\nthree\n"[..], 14));
+        assert_eq!(read_lines_from(&path, at), (Vec::new(), 14));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn atomic_writes_replace_and_leave_no_temp_files() {

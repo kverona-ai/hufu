@@ -705,11 +705,15 @@ fn drive(shared: &Shared, sink: &JobSink, spec: &JobSpec, config: &Config, adapt
             ));
         }
     }
-    let other_writers = if spec.permission == Tier::ReadOnly && !files.is_empty() && worktree.is_none() {
-        overlapping_writers(shared, spec)
-    } else {
-        Vec::new()
-    };
+    let other_writers =
+        if !files.is_empty() && worktree.is_none() { overlapping_writers(shared, spec) } else { Vec::new() };
+    if spec.permission >= Tier::WorkspaceWrite && !other_writers.is_empty() {
+        // Their changes and this job's land in one directory, and so in one change list.
+        end.warnings.push(format!(
+            "{} wrote to the same workspace while this job ran, so the change list can hold its changes too; `isolation: worktree` gives each job a copy of its own",
+            other_writers.join(", ")
+        ));
+    }
     if spec.permission == Tier::ReadOnly && !files.is_empty() && !other_writers.is_empty() {
         // Another job was writing here at the same time, so the changes cannot be pinned on this one.
         end.warnings.push(format!("{} file(s) changed during this read-only job, while {} was writing to the same workspace; the read-only check could not be applied", files.len(), other_writers.join(", ")));

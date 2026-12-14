@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented. The examples in it are checked by the test suite where they are files under `doc/examples/` |
-| **Last updated** | 2026-12-14 (runs below `full-access`, the same for every agent: agents that take per-run rules may use a few read-only shell commands, an agent that stops at approvals is told what it may do and its unfinished turns are continued up to three times, a refused action says what would allow it in Hufu's terms; `--add-dir` and `add_dirs` for more directories beside the workspace); 2026-12-09 (1.3.0: `hufu_wait` returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits as background tasks for Claude Code, `hufu logs -f` under Claude Code's Monitor tool, `hufu setup` after an update; 2026-12-08, 1.2.1: one-shot agents are stopped for a message the way Ctrl-C stops them; 1.2.0: talking to a running job with `hufu send` and `hufu_send`, the `codex-app` profile, `live_input`, a set lifetime for every job and file; 1.1.3: the caller as advisor, `hufu mission answer`, `hufu_mission_wait`, `hufu_mission_answer`; 1.1.2: automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
+| **Last updated** | 2026-12-14 (runs below `full-access`, the same for every agent: agents that take per-run rules may use a few read-only shell commands, an agent that stops at approvals is told what it may do and its unfinished turns are continued up to three times, a refused action says what would allow it in Hufu's terms; `--add-dir` and `add_dirs` for more directories beside the workspace; exact change lists in a directory of repositories, a warning for jobs sharing a workspace, the daemon logs what it does); 2026-12-09 (1.3.0: `hufu_wait` returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits as background tasks for Claude Code, `hufu logs -f` under Claude Code's Monitor tool, `hufu setup` after an update; 2026-12-08, 1.2.1: one-shot agents are stopped for a message the way Ctrl-C stops them; 1.2.0: talking to a running job with `hufu send` and `hufu_send`, the `codex-app` profile, `live_input`, a set lifetime for every job and file; 1.1.3: the caller as advisor, `hufu mission answer`, `hufu_mission_wait`, `hufu_mission_answer`; 1.1.2: automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
 | **Related** | [Agent install guide](agent-install.md), [Deployment](../deployment/deployment.md), [Technical design](../technical/technical-design.md), [Adapter contract](../technical/adapter-contract.md) |
 
 Everything you can do with Hufu, from the first command to missions and computer use.
@@ -288,7 +288,7 @@ week."
 
 The answer lists the worktrees, jobs and missions removed (or that would be), `freed_bytes`, and
 `disk`: what Hufu uses now, split into worktrees, jobs, missions and the rest. `last_automatic`
-says when the automatic cleanup last ran and what it removed. `"worktrees_older_than": "0s"`
+says when the automatic cleanup last ran, how long it took and what it removed. `"worktrees_older_than": "0s"`
 takes every worktree of finished work.
 
 **From the command line.**
@@ -324,7 +324,10 @@ runner is gone, and a mission that is paused or whose driver has stopped, untouc
 `retention.max_age`, end as `abandoned`. Their records then stay one more `retention.max_age`
 before they go like any other.
 
-Hufu's own files are capped too: `run/daemon.log` is moved to `run/daemon.log.1` when the daemon
+The daemon writes a dated line to `run/daemon.log` for each thing it does: when it starts and stops,
+each queued job it starts and how long that job waited, each lost job it queues again, and each
+cleanup with how long it took and what it removed. That is where to look when a queued job seems to
+start late. Hufu's own files are capped too: `run/daemon.log` is moved to `run/daemon.log.1` when the daemon
 starts and the log is over 5 MiB, and a job keeps at most 64 MiB of an agent's raw output in
 `raw/` (set `HUFU_RAW_LOG_LIMIT` in bytes to change it); `events.ndjson` keeps every event.
 Leftovers of `hufu doctor --self-test` and of `hufu update` older than a day, and round-robin state
@@ -471,6 +474,16 @@ Rules that hold for every agent:
   only together with `allow_full_access: true`, and never the global default.
 - After a `read-only` job Hufu compares the workspace with how it was before. If files changed, the
   job fails with `tier_violated`, whatever the agent said.
+- The same comparison gives every job its list of changed files. In a repository it is git's view.
+  In a directory that is not one, the repositories inside it are read through git, side by side,
+  and the other files are compared by size and time, leaving out what tools generate
+  (`node_modules`, `__pycache__`, `.venv`, `.gradle`, `.next`, `.cache` and the like, and any
+  directory with a `CACHEDIR.TAG`). Past 20,000 such files or 15 seconds, the list is what the agent
+  reported instead. A directory that holds several repositories, such as a checkout of a whole
+  system, therefore gets an exact list too.
+- Jobs that write to the same directory at the same time, without `isolation: worktree`, share one
+  workspace and so one change list: each is warned with the other's id. A read-only job in that
+  situation is not failed for changes it may not have made.
 - Actions the agent skipped for lack of permission are listed in the result as denied actions.
   `--strict` turns any of them into a failure.
 - With `--add-dir <dir>` (`add_dirs` in a task file or on `hufu_submit`) the agent may also use

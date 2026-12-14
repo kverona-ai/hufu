@@ -3,7 +3,8 @@
 //! records and worktrees are cleaned up once an hour.
 //!
 //! The daemon keeps no state of its own: everything it knows is in the job store, so it can be
-//! stopped and started at any time.
+//! stopped and started at any time. What it does goes to its standard error, one dated line each,
+//! which `hufu daemon start` sends to `run/daemon.log`.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -16,6 +17,11 @@ use hufu_core::prune;
 use hufu_core::slots;
 use hufu_core::store::{self, State};
 use hufu_core::submit::{self, DaemonInfo};
+
+/// One line of the daemon's log: what it did, with when.
+fn log(line: impl std::fmt::Display) {
+    eprintln!("{} {line}", now_rfc3339());
+}
 
 fn stop_marker(home: &Home) -> std::path::PathBuf {
     home.run().join("daemon.stop")
@@ -49,10 +55,17 @@ pub fn start_queued(home: &Home, config: &Config, launched: &mut BTreeMap<String
         if busy >= config.limits.max_concurrent_jobs.max(1) {
             break;
         }
-        if submit::launch(home, &job.id).is_ok() {
-            launched.insert(job.id.clone(), Instant::now());
-            busy += 1;
-            started += 1;
+        match submit::launch(home, &job.id) {
+            Ok(_) => {
+                let queued = parse_rfc3339(&job.created_at)
+                    .map(|at| hufu_contract::time::now_ms().saturating_sub(at) / 1000)
+                    .unwrap_or(0);
+                log(format_args!("started {} after {queued}s in the queue ({busy} running before it)", job.id));
+                launched.insert(job.id.clone(), Instant::now());
+                busy += 1;
+                started += 1;
+            }
+            Err(e) => log(format_args!("could not start {}: {}", job.id, e.message)),
         }
     }
     started
@@ -85,6 +98,10 @@ pub fn requeue_lost(home: &Home, since_ms: u64) -> usize {
         if store::save_state(home, &job).is_ok() {
             // The job takes messages again: its restart carries every one it got.
             store::reopen_inbox(home, &job.id);
+            log(format_args!(
+                "queued {} again: its runner died (attempt {} of {})",
+                job.id, job.attempt, spec.retry.max_attempts
+            ));
             count += 1;
         }
     }
@@ -107,12 +124,16 @@ pub fn run(home: &Home, version: &str) -> Result<()> {
         heartbeat_at: Some(now_rfc3339()),
     };
     store::write_json(&submit::daemon_file(home), &info)?;
+    log(format_args!("daemon {version} started, pid {}", info.pid));
     let mut beat = Instant::now();
     let started_ms = hufu_contract::time::now_ms();
     let mut launched = BTreeMap::new();
     let first = config::load(home, &home.root).map(|l| l.config);
     // Nothing is cleaned up on the strength of a configuration that could not be read: the
     // defaults might remove what the user's own file keeps.
+    if let Err(e) = &first {
+        log(format_args!("the configuration could not be read, so nothing is cleaned up until it can: {}", e.message));
+    }
     let mut config_ok = first.is_ok();
     let mut config = first.unwrap_or_default();
     let mut config_read = Instant::now();
@@ -123,6 +144,7 @@ pub fn run(home: &Home, version: &str) -> Result<()> {
         }
         // Someone else took over the pid file: step aside.
         if store::read_json::<DaemonInfo>(&submit::daemon_file(home)).map(|d| d.pid != info.pid).unwrap_or(false) {
+            log("another daemon took over; this one stops");
             return Ok(());
         }
         if beat.elapsed() > Duration::from_secs(3) {
@@ -140,13 +162,28 @@ pub fn run(home: &Home, version: &str) -> Result<()> {
         requeue_lost(home, started_ms);
         start_queued(home, &config, &mut launched);
         if config_ok && pruned.map(|t| t.elapsed() > prune::AUTO_EVERY).unwrap_or(true) {
-            let _ = prune::auto(home, &config);
+            let began = Instant::now();
+            match prune::auto(home, &config) {
+                Ok(r) => log(format_args!(
+                    "cleaned up in {:.1}s: {} worktree(s), {} job(s), {} mission(s), {} byte(s) freed{}",
+                    began.elapsed().as_secs_f64(),
+                    r.removed_worktrees.len(),
+                    r.removed_jobs.len(),
+                    r.removed_missions.len(),
+                    r.freed_bytes,
+                    if r.errors.is_empty() { String::new() } else { format!("; not removed: {}", r.errors.join("; ")) }
+                )),
+                Err(e) => {
+                    log(format_args!("the cleanup failed after {:.1}s: {}", began.elapsed().as_secs_f64(), e.message))
+                }
+            }
             pruned = Some(Instant::now());
         }
         std::thread::sleep(Duration::from_millis(400));
     }
     let _ = std::fs::remove_file(submit::daemon_file(home));
     let _ = std::fs::remove_file(stop_marker(home));
+    log("daemon stopped");
     Ok(())
 }
 
