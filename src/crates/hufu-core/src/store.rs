@@ -513,9 +513,20 @@ pub fn post_note(home: &Home, id: &str, note: &hufu_contract::Note) -> Result<Pa
 }
 
 /// Takes a message back out of the inbox. `false` when the runner took it first: then it counts
-/// as sent. Exactly one of the two wins, because both move the same file.
+/// as sent. Exactly one of the two wins: both move the same file, under the inbox's lock.
 pub fn withdraw_note(path: &Path) -> bool {
+    let _turn = path.parent().and_then(lock_inbox);
     retry(|| std::fs::remove_file(path)).is_ok()
+}
+
+/// Holds the inbox while a message is withdrawn or taken, across processes. A rename out of the
+/// inbox and a removal of the same file can both report success on macOS (APFS) when they meet,
+/// so the two take turns. The system lets go of the lock when the file is closed or the process
+/// ends. `None` when the inbox does not exist or cannot be locked; the move alone then decides.
+fn lock_inbox(dir: &Path) -> Option<std::fs::File> {
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".lock")).ok()?;
+    file.lock().ok()?;
+    Some(file)
 }
 
 /// Messages waiting in the inbox, left where they are.
@@ -526,6 +537,7 @@ pub fn waiting_notes(home: &Home, id: &str) -> Vec<hufu_contract::Note> {
 /// Takes the waiting messages out of the inbox for delivery, oldest first. A message the sender
 /// withdrew at the same moment is not among them.
 pub fn claim_notes(home: &Home, id: &str) -> Vec<hufu_contract::Note> {
+    let _turn = lock_inbox(&inbox(home, id));
     let waiting = notes_in(&inbox(home, id));
     if waiting.is_empty() {
         return Vec::new();

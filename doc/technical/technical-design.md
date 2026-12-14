@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented |
-| **Last updated** | 2026-12-14 (`add_dirs` in the task spec; runs below `full-access` the same for every agent: the run request's allowed commands, a note for agents that stop at approvals, unfinished turns continued by the runner, section 8.1, and `allow` on denied actions; `allow_execute` for every adapter with command rules; change lists read the repositories inside a plain directory; shared-workspace warning; daemon log lines; `hufu logs -f` reads only what was added); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
+| **Last updated** | 2026-12-14 (taking and withdrawing a message take turns under a lock, section 8.1; `add_dirs` in the task spec; runs below `full-access` the same for every agent: the run request's allowed commands, a note for agents that stop at approvals, unfinished turns continued by the runner, section 8.1, and `allow` on denied actions; `allow_execute` for every adapter with command rules; change lists read the repositories inside a plain directory; shared-workspace warning; daemon log lines; `hufu logs -f` reads only what was added); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
 | **Related** | [Architecture](../architecture/architecture.md), [Adapter contract](adapter-contract.md), [Requirements](../requirements/requirements.md), [User guide](../guide/user-guide.md) |
 
 This document turns the [architecture](../architecture/architecture.md) into concrete formats and
@@ -401,7 +401,9 @@ can be in its list.
 
 `hufu send` writes a message to `inbox/` (at most 50 per job, 64 KiB each). The watchdog moves
 waiting messages to `messages/` by renaming them, which is how the runner takes them; a sender
-withdraws a message by deleting it. Exactly one of the two succeeds.
+withdraws a message by deleting it. Both hold a lock on `inbox/.lock` while they do, because on
+macOS a rename and a delete of the same file can both report success when they meet. Exactly one
+of the two succeeds.
 
 - **Delivery.** For an adapter with `live_input`, the watchdog pushes taken messages into the run
   request's mailbox, and the adapter hands them to the agent ([adapter contract, section
