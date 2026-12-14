@@ -1594,6 +1594,11 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
         }
         "agy" => {
             if rest.first().map(String::as_str) == Some("models") {
+                // `HUFU_FAKE_SCENARIO=slow[=ms]` makes the listing take its time.
+                if let Some(slow) = std::env::var("HUFU_FAKE_SCENARIO").ok().filter(|s| s.starts_with("slow")) {
+                    let ms = slow.split_once('=').and_then(|(_, ms)| ms.trim().parse().ok()).unwrap_or(3000);
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
                 eprintln!("Fetching available models...");
                 out("fake-agy-high\tFake Agy (High)");
                 out("fake-agy-low\tFake Agy (Low)");

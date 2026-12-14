@@ -4,9 +4,13 @@
 //! of MCP (`initialize`, then `notifications/initialized`) and also answers hosts that use the
 //! handshake-free revision, where each request carries its protocol version in `_meta`.
 //!
-//! Waits run on a thread of their own, so a long one holds up no other call and a host can cancel
-//! it. A host on the handshake-free revision that takes background tasks (the MCP tasks extension)
-//! gets a wait as a task: answered at once, and followed with `tasks/get` until the wait is over.
+//! Every tool call runs on a thread of its own, so a slow one (a doctor run, a model listing, a
+//! long wait) holds up no other call, answers may come in any order, and a host can cancel any of
+//! them (`notifications/cancelled`). Waits run beside a limited number of other calls; tools that
+//! change the configuration take turns. A host on the handshake-free revision that takes background
+//! tasks (the MCP tasks extension) gets a wait as a task: answered at once, and followed with
+//! `tasks/get` until the wait is over. A doctor run, model listing or cleanup still running after a
+//! few seconds becomes such a task too.
 //!
 //! Started as `hufu mcp --child-of <job>` it serves a single tool, `computer_use`, to the executor
 //! of that job: the hand-over to the agent configured for desktop control.
@@ -18,7 +22,8 @@ use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
+use std::time::Duration;
 
 use hufu_contract::AdapterRegistry;
 use hufu_core::config::Home;
@@ -54,6 +59,76 @@ you write the plan and judge each task yourself: hufu_mission_wait returns when 
 /// long wait holds up no other call, and a host that cancels one stops it.
 const BLOCKING: &[&str] = &["hufu_wait", "hufu_mission_wait"];
 
+/// How many calls of the other tools run at once; more wait for a turn. Waits are not counted:
+/// they mostly sleep.
+const WORKERS: usize = 8;
+
+/// Tools that change Hufu's configuration or an agent host's settings. They take turns, so two
+/// changes made at once cannot undo one another.
+const WRITES: &[&str] = &[
+    "hufu_config_set",
+    "hufu_profile_set",
+    "hufu_profile_remove",
+    "hufu_pool_set",
+    "hufu_pool_remove",
+    "hufu_init",
+    "hufu_setup",
+];
+
+/// Tools that can take long: they start agents or clean up the disk. For a host that takes
+/// background tasks, one still running after [`TASK_AFTER`] is answered with a task.
+const SLOW: &[&str] = &["hufu_doctor", "hufu_models", "hufu_prune"];
+const TASK_AFTER: Duration = Duration::from_secs(8);
+
+/// [`TASK_AFTER`], unless `HUFU_MCP_TASK_AFTER_MS` shortens it (tests do, so they need not wait).
+fn task_after() -> Duration {
+    std::env::var("HUFU_MCP_TASK_AFTER_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(TASK_AFTER)
+}
+
+/// A limit on how many calls run at once.
+struct Gate {
+    free: Mutex<usize>,
+    freed: Condvar,
+}
+
+/// A turn to run, given back when dropped.
+struct Slot<'a>(&'a Gate);
+
+impl Gate {
+    fn new(n: usize) -> Gate {
+        Gate { free: Mutex::new(n), freed: Condvar::new() }
+    }
+
+    /// Waits for a turn; `None` once `stopped` says the call was cancelled meanwhile.
+    fn enter(&self, stopped: &dyn Fn() -> bool) -> Option<Slot<'_>> {
+        let mut free = lock(&self.free);
+        loop {
+            if stopped() {
+                return None;
+            }
+            if *free > 0 {
+                *free -= 1;
+                return Some(Slot(self));
+            }
+            free = match self.freed.wait_timeout(free, Duration::from_millis(200)) {
+                Ok((guard, _)) => guard,
+                Err(e) => e.into_inner().0,
+            };
+        }
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        *lock(&self.0.free) += 1;
+        self.0.freed.notify_one();
+    }
+}
+
 fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message.into()}})
 }
@@ -75,6 +150,23 @@ fn cancelled(msg: &Value) -> Option<String> {
         .flatten()
 }
 
+/// The `CallToolResult` in an answer to `tools/call`, for a task to hold; an error answer becomes
+/// a tool error.
+fn call_result(answer: &Value) -> Value {
+    match answer.get("result").cloned() {
+        Some(mut result) => {
+            if let Some(obj) = result.as_object_mut() {
+                obj.remove("resultType");
+            }
+            result
+        }
+        None => {
+            let message = answer.pointer("/error/message").and_then(Value::as_str).unwrap_or("the call failed");
+            json!({"content": [{"type": "text", "text": message}], "isError": true})
+        }
+    }
+}
+
 /// A request id as a key: `5` and `"5"` stay apart.
 fn key(msg: &Value) -> String {
     msg.get("id").map(Value::to_string).unwrap_or_default()
@@ -94,12 +186,16 @@ impl Server<'_> {
         self.handle_with(msg, &tools::Ctl { stop: &|| false, background: false })
     }
 
+    /// The tool a request calls, when the message is a request of `tools/call`.
+    fn tool_called<'m>(&self, msg: &'m Value) -> Option<&'m str> {
+        (msg.get("id").is_some_and(|id| !id.is_null())
+            && msg.get("method").and_then(Value::as_str) == Some("tools/call"))
+        .then(|| msg.pointer("/params/name").and_then(Value::as_str).unwrap_or(""))
+    }
+
     /// Whether the message is a call of a tool that blocks.
     fn blocks(&self, msg: &Value) -> bool {
-        self.child_of.is_none()
-            && msg.get("id").is_some_and(|id| !id.is_null())
-            && msg.get("method").and_then(Value::as_str) == Some("tools/call")
-            && msg.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| BLOCKING.contains(&n))
+        self.child_of.is_none() && self.tool_called(msg).is_some_and(|n| BLOCKING.contains(&n))
     }
 
     /// Runs a tool and gives its answer as a `CallToolResult`. A failure is a tool error the
@@ -241,15 +337,62 @@ impl Server<'_> {
         }
     }
 
-    /// Serves until stdin closes. Calls of tools that block each run on a thread of their own, as
-    /// a background task when the host takes one.
+    /// Runs a call of a tool that does not block, on the thread of its own it was given: after
+    /// its turn, and after the configuration if it changes that. Gives the answer, or `None` when
+    /// the host cancelled the call or it became a task. A slow tool still running after
+    /// [`TASK_AFTER`] in a host that takes tasks is handed to `defer`, which opens a task and
+    /// answers the call with it; the tool's result then goes to that task.
+    fn run_call(
+        &self,
+        msg: &Value,
+        stop: &AtomicBool,
+        gate: &Gate,
+        config: &Mutex<()>,
+        tasks: &tasks::Tasks,
+        defer: Option<&dyn Fn(&str, &Value) -> Option<String>>,
+    ) -> Option<Value> {
+        let stopped = || stop.load(Ordering::Relaxed);
+        let _slot = gate.enter(&stopped)?;
+        let name = self.tool_called(msg).unwrap_or("");
+        let _writing = WRITES.contains(&name).then(|| lock(config));
+        let Some(defer) = defer.filter(|_| SLOW.contains(&name)) else {
+            return self.handle_with(msg, &tools::Ctl { stop: &stopped, background: false }).filter(|_| !stopped());
+        };
+        std::thread::scope(|scope| {
+            let (tx, rx) = mpsc::channel();
+            scope.spawn(move || {
+                let stopped = || stop.load(Ordering::Relaxed);
+                let _ = tx.send(self.handle_with(msg, &tools::Ctl { stop: &stopped, background: false }));
+            });
+            match rx.recv_timeout(task_after()) {
+                Ok(answer) => answer.filter(|_| !stopped()),
+                Err(_) if stopped() => {
+                    let _ = rx.recv();
+                    None
+                }
+                Err(_) => {
+                    let args = msg.pointer("/params/arguments").cloned().unwrap_or(json!({}));
+                    let task = defer(name, &args)?;
+                    if let Ok(Some(late)) = rx.recv() {
+                        tasks.finish(&task, call_result(&late));
+                    }
+                    None
+                }
+            }
+        })
+    }
+
+    /// Serves until stdin closes. Every tool call runs on a thread of its own; a call of a tool
+    /// that blocks runs as a background task when the host takes one.
     pub fn serve(&self) -> std::io::Result<()> {
         let out = Mutex::new(std::io::stdout());
         // The calls running on their own thread, by request id, with the flag that stops them.
         let running: Mutex<HashMap<String, Arc<AtomicBool>>> = Mutex::default();
         let tasks = tasks::Tasks::default();
+        let gate = Gate::new(WORKERS);
+        let config = Mutex::new(());
         std::thread::scope(|scope| {
-            let (out, running, tasks) = (&out, &running, &tasks);
+            let (out, running, tasks, gate, config) = (&out, &running, &tasks, &gate, &config);
             let spawn = |started: tasks::Started| {
                 scope.spawn(move || {
                     let stop = || started.stop.load(Ordering::Relaxed);
@@ -305,6 +448,31 @@ impl Server<'_> {
                                     }
                                 });
                                 continue;
+                            } else if self.child_of.is_none() && self.tool_called(&msg).is_some() {
+                                let flag = Arc::new(AtomicBool::new(false));
+                                let request = key(&msg);
+                                lock(running).insert(request.clone(), flag.clone());
+                                let takes_tasks = tasks::wanted(&msg["params"]);
+                                scope.spawn(move || {
+                                    // A slow call that outlasts its time is answered with a task
+                                    // that shares the call's stop flag, so tasks/cancel stops it.
+                                    let defer = |name: &str, args: &Value| -> Option<String> {
+                                        let task = tasks.adopt(name, args, flag.clone());
+                                        let mut view =
+                                            tasks.view(&task, &|name, args| tools::describe(self, name, args))?;
+                                        view["resultType"] = json!("task");
+                                        let _ = send(out, &json!({"jsonrpc": "2.0", "id": msg["id"], "result": view}));
+                                        Some(task)
+                                    };
+                                    let defer: Option<&dyn Fn(&str, &Value) -> Option<String>> =
+                                        if takes_tasks { Some(&defer) } else { None };
+                                    let answer = self.run_call(&msg, &flag, gate, config, tasks, defer);
+                                    lock(running).remove(&request);
+                                    if let Some(answer) = answer {
+                                        let _ = send(out, &answer);
+                                    }
+                                });
+                                continue;
                             } else {
                                 self.handle(&msg)
                             }
@@ -323,5 +491,30 @@ impl Server<'_> {
             tasks.stop_all();
             read
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_gate_lets_so_many_through_and_a_cancelled_call_stops_waiting() {
+        let gate = Gate::new(2);
+        let never = || false;
+        let a = gate.enter(&never).unwrap();
+        let _b = gate.enter(&never).unwrap();
+        assert_eq!(*lock(&gate.free), 0);
+        // A call waiting for a turn gives up when it is cancelled.
+        let cancelled = || true;
+        assert!(gate.enter(&cancelled).is_none());
+        // A turn given back is taken by the next call.
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| gate.enter(&never).is_some());
+            std::thread::sleep(Duration::from_millis(50));
+            drop(a);
+            assert!(waiting.join().unwrap());
+        });
+        assert_eq!(*lock(&gate.free), 1);
     }
 }
