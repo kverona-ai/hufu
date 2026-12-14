@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented. Per-agent details follow each vendor's documentation as read on 2026-12-07 (the CLI checks date from 2026-11-20), checked against the installed Codex, Claude Code and Antigravity CLIs on one machine (help and model lists only). On 2026-12-07 the maintainer verified every adapter against the real, logged-in agents on their own Mac |
-| **Last updated** | 2026-12-09 (status for 1.3, which changes no adapter; 2026-12-08: messages to a running job: `live_input`, `resume_after_stop`, the mailbox and the `redirect` cancel reason; Claude Code with streamed input, pi in RPC mode, the new `codex-app` adapter for Codex's app server; 2026-12-07: Grok Build adapter `grok-cli` and preset `grok-acp`; Cursor's move to Grok Build detected; Codex lower tiers pin `approval_policy="never"`; Claude Code Fable 5.2; ACP `speed` option and auth methods tried in order) |
+| **Last updated** | 2026-12-14 (Antigravity: per-run `--settings` with read-only commands allowed, a note before the prompt, subagent turns resumed, allow hints on denials; `RunRequest::add_dirs` and `Capabilities::extra_dirs` for `--add-dir`); 2026-12-09 (status for 1.3, which changes no adapter; 2026-12-08: messages to a running job: `live_input`, `resume_after_stop`, the mailbox and the `redirect` cancel reason; Claude Code with streamed input, pi in RPC mode, the new `codex-app` adapter for Codex's app server; 2026-12-07: Grok Build adapter `grok-cli` and preset `grok-acp`; Cursor's move to Grok Build detected; Codex lower tiers pin `approval_policy="never"`; Claude Code Fable 5.2; ACP `speed` option and auth methods tried in order) |
 | **Related** | [Agent landscape](../research/agent-landscape.md), [Technical design](technical-design.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md), [ADR-0005](../adr/0005-explicit-permission-and-effort-mapping.md), [ADR-0009](../adr/0009-synchronous-core-and-own-protocol-clients.md) |
 
 An adapter is the only code that knows how one kind of agent is driven. This document defines what
@@ -69,6 +69,7 @@ pub struct Capabilities {
     pub reports_usage: bool,
     pub reports_denials: bool,                // can skipped actions be detected?
     pub accepts_mcp_servers: bool,            // can Hufu attach an MCP server to one run?
+    pub extra_dirs: bool,                     // can the agent be given directories beside cwd?
     pub provides: Vec<String>,                // capabilities beyond code tools
     pub notes: Vec<String>,                   // caveats shown by `hufu profile show`
 }
@@ -84,6 +85,7 @@ pub struct RunRequest {
     pub resume_session: Option<String>,
     pub env: BTreeMap<String, String>,        // already filtered by the runner
     pub mcp_servers: Vec<McpServerSpec>,      // servers Hufu attaches, if any
+    pub add_dirs: Vec<PathBuf>,               // more directories under the tier; only with extra_dirs
     pub scratch_dir: PathBuf,                 // the job's directory, for files the agent needs
     pub mailbox: Option<Mailbox>,             // the requester's messages, for a live_input adapter
 }
@@ -222,7 +224,7 @@ time; `Profile::wants_live_input` says which applies.
 | Agent (adapter) | `read-only` | `workspace-write` | `full-access` |
 |---|---|---|---|
 | **Codex** (`codex-cli`) ◐ | `--sandbox read-only -c approval_policy="never"` | `--sandbox workspace-write -c approval_policy="never"` | `--dangerously-bypass-approvals-and-sandbox` |
-| **Antigravity** (`agy-cli`) ✅ | `--mode plan --sandbox` | `--mode accept-edits --sandbox`: workspace edits are applied, commands need an allow rule in agy's own settings or are soft-denied | `--dangerously-skip-permissions` |
+| **Antigravity** (`agy-cli`) ✅ | `--mode plan --sandbox --settings <file>`: the read-only commands of section 5.2 are allowed | `--mode accept-edits --sandbox --settings <file>`: workspace edits are applied; the read-only commands and the profile's `allow_execute` prefixes are allowed, other commands need an allow rule in agy's own settings or are soft-denied | `--dangerously-skip-permissions` |
 | **Grok Build** (`grok-cli`) ✅ | `--permission-mode dontAsk --allow Read --allow Grep`, plus `--sandbox read-only` on macOS and Linux | `--permission-mode dontAsk --allow Read --allow Grep --allow Edit --sandbox workspace`; not offered on Windows, where Grok has no sandbox | `--always-approve`, plus `--sandbox off` on macOS and Linux |
 | **Cursor** (`cursor-cli`) ✅ | `--mode plan` | Print mode without `--force`: workspace edits applied, other actions rejected. Refused when `cli-config.json` sets `approvalMode: unrestricted` | `--force` |
 | **Claude Code** (`claude-cli`) ✅ | `--permission-mode plan --permission-prompts none` | `--permission-mode acceptEdits --permission-prompts none`: file edits allowed, other tools need Claude Code's own allow rules | `--dangerously-skip-permissions` |
@@ -381,15 +383,32 @@ thread is never looser than its job.
 Evidence: ✅ vendor documentation; 🖥 output of the installed 1.5.25 where marked.
 
 ```text
-agy -p <prompt> --output-format stream-json [--mode plan|accept-edits --sandbox | --dangerously-skip-permissions] \
-  [--model <slug>] [--effort <level>] [--json-schema <file>] [--conversation <id>]
+agy -p <note + prompt> --output-format stream-json \
+  [--mode plan|accept-edits --sandbox --settings <job>/agy-settings.json | --dangerously-skip-permissions] \
+  [--add-dir <dir>]... [--model <slug>] [--effort <level>] [--json-schema <file>] [--conversation <id>]
 agy acp                                                      # preset `agy-acp`
 ```
 
 - Two surfaces: the headless CLI (preset `agy`) and, since `agy acp` appeared, ACP (preset
   `agy-acp`) when permission answers per action are wanted.
 - Every tier names its mode, because the mode a run gets without `--mode` follows the user's
-  `agentMode` setting. `--settings` can widen permissions per run and is refused in `args`.
+  `agentMode` setting. `--settings` and `--add-dir` are refused in `args`: Hufu sets them.
+- **Per-run settings below `full-access`.** The run gets `--settings <job>/agy-settings.json`:
+  the user's `~/.gemini/antigravity-cli/settings.json` as it is, with `command(...)` rules added to
+  `permissions.allow` for `ls`, `pwd`, `cat`, `head`, `tail`, `wc`, `which`, `grep`, `cd`,
+  `git status`, `git rev-parse`, `git ls-files`, `git branch --show-current`, and at
+  `workspace-write` the profile's `allow_execute` prefixes (`fetch` is left out). Carrying the
+  whole file keeps the user's settings whether agy lays `--settings` over them or replaces them;
+  their `deny` and `ask` rules stay. agy 1.5.30 🖥: the rules hold in plan mode too, the shared
+  grants of `~/.gemini/config/config.json` still apply on top, a rule matches the start of the
+  command line, and a line with any part that is not allowed is refused (`ls > f`, `ls; touch f`).
+  Commands with an option that writes or runs another program (`git diff --output`, `sort -o`,
+  `find -delete`, `rg --pre`) are not on the list.
+- **A note before the prompt.** Below `full-access` the prompt starts with `[Hufu: ...]` and a
+  blank line: nobody can approve anything, an action that needs approval is refused and ends the
+  turn, and these are the files (workspace and `add_dirs`) and commands it may use instead.
+- **`add_dirs`** become `--add-dir <dir>`, which adds the directory to agy's workspace: read at
+  `read-only`, edits allowed at `workspace-write` (1.5.30 🖥: `read_file` there succeeds).
 - Models: `hufu models` runs `agy models` (one `slug<TAB>name` line each). A slug that ends in a
   level (`gemini-4-neon-high`) already picks the effort; `--effort` switches the current model to
   its variant, `xhigh` and `max` only where the model publishes them, and Orchestrator models take
@@ -407,7 +426,16 @@ agy acp                                                      # preset `agy-acp`
   conversation (`--conversation <id>`, same flags) with a prompt that says the action was denied
   and asks the agent to finish the task without it, at most three times per job. If a turn still
   ends that way, the job fails with `permission_denied` and a detail that says how to allow the
-  action. Usage is added up over the turns. A denied or failed tool step ends with state `ERROR`;
+  action. Each recorded denial carries a hint taken from agy's message
+  (`permission check failed for <kind> "<target>"`): `command(<program> [<subcommand>])`, also as
+  an `allow_execute` entry at `workspace-write`, for a single command; `--add-dir <parent>` for
+  `read_file`; `mcp(<server>/<tool>)`; `execute_url(<host>)`. Usage is added up over the turns.
+- **Subagents stop with the turn.** 1.5.30 🖥 starts subagents with a `subagent` step
+  (`invoke_subagent`, roles under `subagent_info.subagents`) that is done at once; they work while
+  the turn goes on and stop when it ends. A turn that started subagents and ends with an answer
+  shorter than 600 characters (seen: "正在等待其返回结果") is resumed with a prompt that asks the agent
+  to do their part itself, from the same budget of three resumptions; after the last one the run
+  keeps its answer with a warning. Not with an output schema, where a note fails the schema check. A denied or failed tool step ends with state `ERROR`;
   files are named `Path` (1.5.25) or `AbsolutePath`/`TargetFile` (earlier versions).
 - **No default timeout.** Hufu's own timers apply.
 - Unknown model ids exit non-zero; they do not fall back.

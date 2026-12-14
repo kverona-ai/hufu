@@ -104,6 +104,12 @@ fn fit(ctx: &Context, profile: &Profile, task: &TaskSpec, opts: &Options) -> Res
             "permission `{permission}` exceeds the mission's limit `{max}` (`missions.max_tier`)"
         )));
     }
+    if !task.add_dirs.is_empty() && !caps.extra_dirs {
+        return Err(HufuError::usage(format!(
+            "profile `{name}` (adapter `{}`) cannot be given more directories beside its workspace; the agy-cli, claude-cli and codex-cli adapters can",
+            profile.adapter
+        )));
+    }
     if !caps.supports_tier(permission) {
         return Err(HufuError::usage(format!(
             "profile `{name}` (adapter `{}`) cannot enforce permission `{permission}`; it supports: {}. Hufu does not silently widen or narrow a tier",
@@ -208,15 +214,34 @@ fn order_members(home: &Home, name: &str, strategy: Strategy, mut members: Vec<P
 }
 
 fn resolve_cwd(task: &TaskSpec, base: &Path) -> Result<PathBuf> {
-    let raw = task.cwd.as_deref().unwrap_or(".");
+    resolve_dir("cwd", task.cwd.as_deref().unwrap_or("."), base)
+}
+
+/// An existing directory, absolute and without symbolic links. Relative to `base`.
+fn resolve_dir(field: &str, raw: &str, base: &Path) -> Result<PathBuf> {
     let expanded = proc::expand_tilde(raw);
     let joined = if expanded.is_absolute() { expanded } else { base.join(expanded) };
     let real =
-        std::fs::canonicalize(&joined).map_err(|e| HufuError::usage(format!("cwd {}: {e}", joined.display())))?;
+        std::fs::canonicalize(&joined).map_err(|e| HufuError::usage(format!("{field} {}: {e}", joined.display())))?;
     if !real.is_dir() {
-        return Err(HufuError::usage(format!("cwd {} is not a directory", real.display())));
+        return Err(HufuError::usage(format!("{field} {} is not a directory", real.display())));
     }
     Ok(strip_verbatim(real))
+}
+
+/// The task's extra directories, resolved like `cwd`; the workspace itself and repeats are left out.
+fn resolve_add_dirs(task: &TaskSpec, base: &Path, cwd: &Path) -> Result<Vec<PathBuf>> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for (i, raw) in task.add_dirs.iter().enumerate() {
+        if raw.trim().is_empty() {
+            return Err(HufuError::usage(format!("add_dirs[{i}]: is empty")));
+        }
+        let dir = resolve_dir(&format!("add_dirs[{i}]"), raw, base)?;
+        if dir != cwd && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    Ok(dirs)
 }
 
 /// `canonicalize` on Windows returns `\\?\C:\...`, which many tools reject.
@@ -259,6 +284,7 @@ pub fn prepare(ctx: &Context, task: &TaskSpec, opts: &Options) -> Result<JobSpec
         return Err(HufuError::usage("the task names no agent; pass `--agent <profile-or-pool>` (see `hufu agents`)"));
     }
     let cwd = resolve_cwd(task, &opts.base_dir)?;
+    let add_dirs = resolve_add_dirs(task, &opts.base_dir, &cwd)?;
 
     // Profile or pool.
     let mut warnings = Vec::new();
@@ -427,6 +453,7 @@ pub fn prepare(ctx: &Context, task: &TaskSpec, opts: &Options) -> Result<JobSpec
         profile,
         alternates,
         cwd,
+        add_dirs,
         permission: chosen.permission,
         effort: chosen.effort,
         model: chosen.model,
@@ -689,6 +716,7 @@ pub fn run_request(
         resume_session: spec.resume_session.clone(),
         env: env_for(adapters, profile),
         mcp_servers,
+        add_dirs: spec.add_dirs.clone(),
         scratch_dir: home.job(&spec.id),
         mailbox: None,
     })

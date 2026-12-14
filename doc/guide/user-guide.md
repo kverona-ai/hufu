@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented. The examples in it are checked by the test suite where they are files under `doc/examples/` |
-| **Last updated** | 2026-12-09 (1.3.0: `hufu_wait` returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits as background tasks for Claude Code, `hufu logs -f` under Claude Code's Monitor tool, `hufu setup` after an update; 2026-12-08, 1.2.1: one-shot agents are stopped for a message the way Ctrl-C stops them; 1.2.0: talking to a running job with `hufu send` and `hufu_send`, the `codex-app` profile, `live_input`, a set lifetime for every job and file; 1.1.3: the caller as advisor, `hufu mission answer`, `hufu_mission_wait`, `hufu_mission_answer`; 1.1.2: automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
+| **Last updated** | 2026-12-14 (Antigravity runs below `full-access` may use a few read-only shell commands and are told what they may do, a turn that ends while its subagents work is resumed, a refused action says what would allow it; `--add-dir` and `add_dirs` for more directories beside the workspace); 2026-12-09 (1.3.0: `hufu_wait` returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits as background tasks for Claude Code, `hufu logs -f` under Claude Code's Monitor tool, `hufu setup` after an update; 2026-12-08, 1.2.1: one-shot agents are stopped for a message the way Ctrl-C stops them; 1.2.0: talking to a running job with `hufu send` and `hufu_send`, the `codex-app` profile, `live_input`, a set lifetime for every job and file; 1.1.3: the caller as advisor, `hufu mission answer`, `hufu_mission_wait`, `hufu_mission_answer`; 1.1.2: automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
 | **Related** | [Agent install guide](agent-install.md), [Deployment](../deployment/deployment.md), [Technical design](../technical/technical-design.md), [Adapter contract](../technical/adapter-contract.md) |
 
 Everything you can do with Hufu, from the first command to missions and computer use.
@@ -176,6 +176,7 @@ The most used options of `hufu run`:
 | `-e, --effort <level>` | `default`, `off`, `low`, `medium`, `high`, `xhigh`, `max`, or `native:<value>`. See [Model and effort](#model-and-effort) |
 | `-m, --model <id>` | A model id, passed to the agent as it is. Default: the profile's model |
 | `-C, --cwd <dir>` | The workspace. Default: the current directory |
+| `--add-dir <dir>` | Another directory the agent may use under its tier, for example a sibling repository it has to read. Repeatable. Antigravity, Claude Code and Codex (`codex-cli`) only; other profiles refuse the task |
 | `-t, --timeout <d>`, `--inactivity-timeout <d>` | Limits such as `30m`, `2h`. Defaults: 30 minutes, and 10 minutes of silence |
 | `--isolation worktree` | Run in a git worktree of its own, on branch `hufu/<job>` |
 | `--accept "<command>"`, `--allow-path <glob>`, `--deny-path <glob>`, `--strict` | [Acceptance checks](#6-acceptance-checks) |
@@ -472,9 +473,37 @@ Rules that hold for every agent:
   job fails with `tier_violated`, whatever the agent said.
 - Actions the agent skipped for lack of permission are listed in the result as denied actions.
   `--strict` turns any of them into a failure.
-- Antigravity ends its turn without an answer when it is refused an action. Hufu then resumes the
-  same conversation and tells it to finish without that action, up to three times per job, so the
-  job still ends with an answer.
+- With `--add-dir <dir>` (`add_dirs` in a task file or on `hufu_submit`) the agent may also use
+  that directory, under the same tier: read it at `read-only`, and change files in it at
+  `workspace-write`. The read-only check and the list of changed files cover the workspace only.
+  Antigravity, Claude Code and Codex (`codex-cli`) take it; other profiles refuse the task.
+
+#### Antigravity below `full-access`
+
+Antigravity asks for approval before most shell commands, and in a headless run nobody can give
+it: the action is refused and Antigravity ends its turn there. Hufu does three things about that.
+
+- **A few read-only commands are allowed.** Each run gets `--settings` with your own
+  `~/.gemini/antigravity-cli/settings.json`, plus `command(...)` rules in `permissions.allow` for
+  `ls`, `pwd`, `cat`, `head`, `tail`, `wc`, `which`, `grep`, `cd`, `git status`, `git rev-parse`,
+  `git ls-files` and `git branch --show-current`. Your own rules, `deny` and `ask` included, stay
+  as they are. Antigravity refuses a command line with any part that is not allowed, so `ls > f`
+  or `ls; rm f` is still refused. Commands with an option that writes (`git diff --output`,
+  `sort -o`, `find -delete`) are not on the list. At `workspace-write` the profile's
+  `allow_execute` prefixes are added too (`allow_execute: ["npm test"]`).
+- **The prompt says what the run may do.** It starts with a short note: an action that needs
+  approval is refused and ends the turn, and these are the files and commands it may use instead.
+- **A turn that stops early is resumed.** When Antigravity ends its turn at a refused action
+  without an answer, or with a short progress note while subagents it started are still working
+  (their results never arrive once the turn is over), Hufu resumes the same conversation and tells
+  it to go on: without that action, or doing the subagents' part itself. At most three times per
+  job, so the job still ends with an answer. Each refused action in the result says what would
+  allow it next time, for example `command(git log)` in `permissions.allow`, `--add-dir <dir>` on
+  the job, or `mcp(<server>/<tool>)`.
+
+Grants in `~/.gemini/config/config.json`, which the Antigravity app shares with the CLI, apply to
+every run at every tier, MCP tools included. Hufu cannot narrow them, so keep a tool that changes
+data (a database write, for example) out of that list.
 
 ACP agents ask Hufu before each action, and Hufu answers by tier. Because that only protects you if
 the agent really asks, an ACP profile supports `full-access` only until you mark it as checked:
@@ -1074,7 +1103,7 @@ A profile:
 | `vars` | Literal, non-secret variables |
 | `args` | Extra arguments for the agent |
 | `provides` | `{computer_use: {via: native}}` or `{via: lcu}` |
-| `permission_requests`, `allow_execute`, `auth_method` | ACP only: `verified` once checked; commands allowed at `workspace-write`; the login method to call |
+| `permission_requests`, `allow_execute`, `auth_method` | ACP only, except `allow_execute`: `verified` once checked; command prefixes allowed at `workspace-write` (ACP and Antigravity); the login method to call |
 | `live_input` | `false` runs an agent that can take input while it works (Claude Code, pi, `codex-app`, ACP) one prompt at a time instead; see [Talking to a running job](#talking-to-a-running-job) |
 | `description` | Shown in listings, and to an advisor choosing an executor |
 
@@ -1110,7 +1139,7 @@ computer_use: {route: dedicated, agent: desk}
 labels: {area: auth}
 ```
 
-Other keys: `cwd`, `model`, `inactivity_timeout`, `output: {schema: ...}`.
+Other keys: `cwd`, `add_dirs` (a list of directories; relative ones are taken from the task file's directory, like `cwd`), `model`, `inactivity_timeout`, `output: {schema: ...}`.
 
 ## 13. Exit codes and JSON output
 
@@ -1167,7 +1196,8 @@ private.
 | `cursor` reports `now runs Grok Build's unified CLI` | Since 2026-11-30 Cursor's CLI is Grok Build, and an update pointed `cursor-agent` at it. Use the `grok` profile (or `grok-acp`), or run `cursor-agent update --channel cursor` to get Cursor's own CLI back |
 | `cursor` reports `is the Grok CLI, not Cursor's agent` | Another program named `agent` is first on `PATH`. Install Cursor's CLI, which also installs `cursor-agent`; Hufu prefers that name |
 | A `grok` job ends without doing what was asked, and no error | In `read-only` and `workspace-write` Grok runs in `dontAsk` mode: tools the tier does not allow (shell commands in particular) are denied without a word. Hufu checks the workspace afterwards; use `full-access` for work that needs commands |
-| An `agy` job fails with `permission_denied` after `resumes conversation` warnings | Antigravity ended its turn at an action that needs approval (usually a shell command), and did so again after three resumptions. Allow the command with a rule in `permissions.allow` of `~/.gemini/antigravity-cli/settings.json`, give the task `full-access`, or resume the conversation with other instructions |
+| An `agy` job fails with `permission_denied` after `resumes conversation` warnings | Antigravity ended its turn at an action that needs approval (usually a shell command), and did so again after three resumptions. The failure and each denied action say what would allow it: add that rule to `permissions.allow` of `~/.gemini/antigravity-cli/settings.json` (Hufu adds that file to every run) or the command to the profile's `allow_execute`, pass `--add-dir` for a file outside the workspace, give the task `full-access`, or resume the conversation with other instructions |
+| An `agy` answer is only a note such as "waiting for the subagent" | Antigravity handed the work to a subagent and ended its turn. Hufu resumes it up to three times; if the warning `the answer may be incomplete` is in the result, resume the job yourself and ask for the answer, or give the task to another profile |
 | `grok` refuses `workspace-write` on Windows | Grok's sandbox exists on macOS and Linux only, so Hufu cannot keep writes inside the workspace there. Use `read-only`, or `full-access` with care |
 | A Codex profile is refused for `-c approval_policy` | Since 1.1 the lower tiers pin `approval_policy="never"`, so that an approval reviewer in `config.toml` cannot widen the sandbox; set `permission` instead |
 | A Codex job ignores the project's `.codex/config.toml` or its MCP servers | Codex 0.169 and later keep them off in a directory Codex does not trust. Run `codex exec --trust` there once, or add `--trust` to the profile's `args` |

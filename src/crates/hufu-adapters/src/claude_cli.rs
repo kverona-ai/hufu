@@ -103,6 +103,7 @@ impl Adapter for ClaudeCli {
             accepts_mcp_servers: true,
             live_input: profile.wants_live_input(),
             resume_after_stop: true,
+            extra_dirs: true,
             provides: Vec::new(),
             notes: vec![
                 "messages sent with `hufu send` go to the running Claude Code process as streamed input (`--input-format stream-json`): a steer message reaches Claude when its current tool calls finish, an interrupt stops the turn the way Esc does, and the session goes on in the same process".into(),
@@ -122,6 +123,10 @@ impl Adapter for ClaudeCli {
         // open for the requester's messages.
         if req.mailbox.is_some() {
             a.extend(["--input-format".into(), "stream-json".into()]);
+        }
+        // `--add-dir` takes several values; the tier's option right after it ends the list.
+        for dir in &req.add_dirs {
+            a.extend(["--add-dir".into(), dir.display().to_string()]);
         }
         // `--permission-prompts none` (Claude Code 2.1.259 and later): nobody answers a prompt in
         // print mode, so anything that would ask is denied at once, and the mode decides the rest.

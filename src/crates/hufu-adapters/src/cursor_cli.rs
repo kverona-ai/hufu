@@ -144,6 +144,7 @@ impl Adapter for CursorCli {
             accepts_mcp_servers: false,
             live_input: false,
             resume_after_stop: true,
+            extra_dirs: false,
             provides: Vec::new(),
             notes,
         }

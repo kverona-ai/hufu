@@ -72,6 +72,7 @@ impl Subject<'_> {
             resume_session: None,
             env,
             mcp_servers: Vec::new(),
+            add_dirs: Vec::new(),
             scratch_dir: self.scratch.clone(),
             mailbox: None,
         }

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented |
-| **Last updated** | 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
+| **Last updated** | 2026-12-14 (`add_dirs` in the task spec; `allow_execute` for `agy-cli`); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
 | **Related** | [Architecture](../architecture/architecture.md), [Adapter contract](adapter-contract.md), [Requirements](../requirements/requirements.md), [User guide](../guide/user-guide.md) |
 
 This document turns the [architecture](../architecture/architecture.md) into concrete formats and
@@ -113,7 +113,7 @@ Profile fields:
 | `vars` | all | Literal variables. A key or value that looks like a secret is refused |
 | `args` | all | Extra arguments appended verbatim. An escape hatch; adapters reject arguments that would change the permission tier |
 | `provides` | all | `{computer_use: {via: native \| lcu \| <name>, check: [argv]}}`. Section 12 |
-| `permission_requests`, `allow_execute`, `auth_method` | `acp` | `unverified` (default) or `verified`; command prefixes allowed at `workspace-write`; the `authenticate` method to call. See [adapter contract, section 3.1](adapter-contract.md#31-mapping) |
+| `permission_requests`, `allow_execute`, `auth_method` | `acp` (`allow_execute` also `agy-cli`) | `unverified` (default) or `verified`; command prefixes allowed at `workspace-write`; the `authenticate` method to call. See [adapter contract, section 3.1](adapter-contract.md#31-mapping) |
 
 **Validation** reports every problem at once: unknown adapters, roles and pools naming profiles
 that do not exist, an advisor that is a pool, a computer-use agent that does not declare the
@@ -162,6 +162,7 @@ overriding the file. A test-checked sample is [`doc/examples/task.yaml`](../exam
 | `version` | no | `1` | Spec version |
 | `title` | no | First line of the prompt | Shown in listings |
 | `cwd` | no | Caller's directory | Workspace root for the agent |
+| `add_dirs` | no | | More directories the agent may use under its tier, resolved like `cwd`. Only profiles whose adapter has `extra_dirs` (`agy-cli`, `claude-cli`, `codex-cli`) accept them; they become `--add-dir`. The read-only check and the change list cover `cwd` only |
 | `permission` | no | Profile, then global default | `read-only`, `workspace-write`, `full-access` |
 | `effort` | no | Profile, then global default | `off`, `low`, `medium`, `high`, `max`, `default`, `native:<value>` |
 | `model` | no | Profile | Overrides the profile's model |

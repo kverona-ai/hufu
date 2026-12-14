@@ -272,11 +272,20 @@ drives the same program with Grok Build's own flags. To keep Cursor's own CLI, r
 
 **Antigravity stops at a denied action.** In a headless run, `agy` ends its turn without an answer
 as soon as it is refused an action that needs approval (most often a shell command below
-`full-access`). Hufu records the denied action, resumes the same conversation and tells the agent
-to finish without it, so the job ends with the agent's answer; the action is listed under
-`denied_actions`. After three such stops in one job, the job fails with `permission_denied`. To let
-the command run, add an allow rule to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`
-or give the task `full-access`.
+`full-access`). Hufu keeps that rare: each run below `full-access` gets `--settings` with your own
+`~/.gemini/antigravity-cli/settings.json` plus allow rules for a few read-only commands (`ls`,
+`cat`, `grep`, `git status` and the like; at `workspace-write` also the profile's `allow_execute`
+prefixes), and the prompt starts with a note on what the run may do without approval. When it
+still stops, Hufu records the denied action, resumes the same conversation and tells the agent to
+finish without it, so the job ends with the agent's answer; the action is listed under
+`denied_actions` together with what would allow it next time (`command(git log)` in
+`permissions.allow`, `--add-dir <dir>` on the job, `mcp(<server>/<tool>)`). A turn that ends with a
+short progress note while subagents it started are still working is resumed the same way. After
+three such stops in one job, the job fails with `permission_denied`.
+
+**More directories beside the workspace.** `--add-dir <dir>` (`add_dirs` in a task file or on
+`hufu_submit`) lets the agent use another directory under the job's tier, for example a sibling
+repository it has to read. Antigravity, Claude Code and Codex (`codex-cli`) take it.
 
 ## Use it from any agent
 

@@ -213,6 +213,16 @@ fn an_agent_can_dispatch_a_job_and_read_its_result() {
 
     let dry = host.call("hufu_submit", json!({"agent": "codex", "prompt": "x", "dry_run": true}));
     assert_eq!(dry["dry_run"], true);
+    // More directories beside the workspace reach the agent's command line.
+    let other = env.root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let dry = host.call("hufu_submit", json!({"agent": "agy", "prompt": "x", "add_dirs": [other], "dry_run": true}));
+    let args = strings(&dry["launch"]["args"]);
+    assert!(args.windows(2).any(|w| w[0] == "--add-dir" && w[1] == other.to_string_lossy()), "{dry}");
+    assert!(
+        host.call_err("hufu_submit", json!({"agent": "cursor", "prompt": "x", "add_dirs": [other]}))
+            .contains("more directories")
+    );
     assert!(host.call("hufu_status", json!({}))["recent"].as_array().unwrap().is_empty());
 
     let job = host.call("hufu_submit", json!({"agent": "codex", "prompt": "write it [[fake:write=from-mcp.txt]]", "permission": "workspace-write", "labels": {"via": "mcp"},

@@ -120,6 +120,7 @@ impl Adapter for KimiCli {
             accepts_mcp_servers: false,
             live_input: false,
             resume_after_stop: false,
+            extra_dirs: false,
             provides: Vec::new(),
             notes,
         }

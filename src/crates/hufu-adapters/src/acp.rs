@@ -92,6 +92,7 @@ impl Adapter for Acp {
             accepts_mcp_servers: true,
             live_input: profile.wants_live_input(),
             resume_after_stop: false,
+            extra_dirs: false,
             provides: Vec::new(),
             notes,
         }
@@ -173,6 +174,7 @@ impl Adapter for Acp {
             resume_session: None,
             env: env.clone(),
             mcp_servers: Vec::new(),
+            add_dirs: Vec::new(),
             scratch_dir: cwd.to_path_buf(),
             mailbox: None,
         };

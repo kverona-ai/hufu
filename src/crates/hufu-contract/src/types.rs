@@ -328,6 +328,9 @@ pub struct Capabilities {
     /// boundary by stopping the agent there and continuing its session.
     #[serde(default)]
     pub resume_after_stop: bool,
+    /// The agent can be given more directories beside its workspace (`RunRequest::add_dirs`).
+    #[serde(default)]
+    pub extra_dirs: bool,
 }
 
 impl Capabilities {
@@ -382,6 +385,9 @@ pub struct RunRequest {
     /// The complete environment of the agent process. Nothing else is inherited.
     pub env: BTreeMap<String, String>,
     pub mcp_servers: Vec<McpServerSpec>,
+    /// More directories the agent may use under its tier, beside `cwd`. Only for adapters with
+    /// `Capabilities::extra_dirs`.
+    pub add_dirs: Vec<PathBuf>,
     /// A directory the adapter may write helper files into (the job directory).
     pub scratch_dir: PathBuf,
     /// Messages from the requester while the job runs. Only for adapters with

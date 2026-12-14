@@ -197,6 +197,11 @@ fn task_from(app: &App, loaded: &Loaded, a: &RunArgs) -> Result<(TaskSpec, PathB
             if p.is_absolute() { p } else { app.cwd.join(p) }.display().to_string()
         });
     }
+    // Relative to where the command runs, like `--cwd`.
+    for dir in &a.add_dir {
+        let p = hufu_contract::proc::expand_tilde(dir);
+        task.add_dirs.push(if p.is_absolute() { p } else { app.cwd.join(p) }.display().to_string());
+    }
     for (target, value) in [
         (&mut task.model, &a.model),
         (&mut task.timeout, &a.timeout),

@@ -1435,6 +1435,7 @@ mod tests {
                 accepts_mcp_servers: true,
                 live_input: false,
                 resume_after_stop: false,
+                extra_dirs: false,
                 provides: Vec::new(),
                 notes: Vec::new(),
             }

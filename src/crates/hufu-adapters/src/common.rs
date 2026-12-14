@@ -689,6 +689,7 @@ pub mod testing {
             resume_session: None,
             env: BTreeMap::new(),
             mcp_servers: Vec::new(),
+            add_dirs: Vec::new(),
             scratch_dir: std::env::temp_dir(),
             mailbox: None,
         }

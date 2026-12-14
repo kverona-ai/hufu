@@ -113,6 +113,9 @@ pub struct TaskSpec {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// More directories the agent may use under its tier, beside `cwd`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add_dirs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<Tier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,6 +190,9 @@ pub struct JobSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternates: Vec<Profile>,
     pub cwd: PathBuf,
+    /// More directories the agent may use under its tier, beside `cwd`. Absolute and existing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add_dirs: Vec<PathBuf>,
     pub permission: Tier,
     pub effort: Effort,
     #[serde(default, skip_serializing_if = "Option::is_none")]

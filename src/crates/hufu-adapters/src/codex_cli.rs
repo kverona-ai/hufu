@@ -123,6 +123,7 @@ impl Adapter for CodexCli {
             accepts_mcp_servers: true,
             live_input: false,
             resume_after_stop: true,
+            extra_dirs: true,
             provides: Vec::new(),
             notes: vec![
                 "which effort levels a model accepts depends on the model (GPT-6 Luna stops at max); Codex's `ultra` hands the work to subagents and is reachable as native:ultra".into(),
@@ -141,6 +142,10 @@ impl Adapter for CodexCli {
         a.push("exec".into());
         // Flags that are not global must come before the `resume` subcommand.
         a.extend(["--cd".into(), req.cwd.display().to_string()]);
+        // Writable beside the workspace at workspace-write; read-only reads everywhere anyway.
+        for dir in &req.add_dirs {
+            a.extend(["--add-dir".into(), dir.display().to_string()]);
+        }
         // Since 0.174 `codex exec` honours the approval policy and reviewer of the user's
         // config.toml, and an `auto_review` reviewer could approve a step outside the sandbox. The
         // lower tiers pin `never`, Codex's setting for non-interactive runs: nothing escalates.
