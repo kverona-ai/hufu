@@ -270,22 +270,24 @@ and `agent` at Grok Build's unified CLI (`grok --version` starts with `2.`). Huf
 drives the same program with Grok Build's own flags. To keep Cursor's own CLI, run
 `cursor-agent update --channel cursor`.
 
-**Antigravity stops at a denied action.** In a headless run, `agy` ends its turn without an answer
-as soon as it is refused an action that needs approval (most often a shell command below
-`full-access`). Hufu keeps that rare: each run below `full-access` gets `--settings` with your own
-`~/.gemini/antigravity-cli/settings.json` plus allow rules for a few read-only commands (`ls`,
-`cat`, `grep`, `git status` and the like; at `workspace-write` also the profile's `allow_execute`
-prefixes), and the prompt starts with a note on what the run may do without approval. When it
-still stops, Hufu records the denied action, resumes the same conversation and tells the agent to
-finish without it, so the job ends with the agent's answer; the action is listed under
-`denied_actions` together with what would allow it next time (`command(git log)` in
-`permissions.allow`, `--add-dir <dir>` on the job, `mcp(<server>/<tool>)`). A turn that ends with a
-short progress note while subagents it started are still working is resumed the same way. After
-three such stops in one job, the job fails with `permission_denied`.
+**Runs below `full-access`.** Nobody can approve anything in a headless run, so Hufu works out once
+what a run may do without approval, and each adapter tells its agent in that agent's own terms.
+Every agent that takes rules for one run (Antigravity, Claude Code, verified ACP agents, adapter
+programs that ask for them) may use a few read-only commands (`ls`, `cat`, `grep`, `git status` and
+the like; at `workspace-write` also the profile's `allow_execute` prefixes). Antigravity, for
+example, gets them as `command(...)` rules in a `--settings` file for the run, built from your own
+`~/.gemini/antigravity-cli/settings.json`. An agent that ends its turn at an action that needs
+approval, as Antigravity does, is told first what it may do instead. When it still ends its turn
+without its answer, at a refused action or with a short progress note while its subagents work,
+Hufu continues the same session and tells it to finish, up to three times per job; a turn still
+refused after that fails the job with `permission_denied`. Each refused action in `denied_actions`
+says what would allow it next time, in Hufu's terms whichever agent was refused, for example
+`` `git log` in the profile's `allow_execute` ``.
 
 **More directories beside the workspace.** `--add-dir <dir>` (`add_dirs` in a task file or on
 `hufu_submit`) lets the agent use another directory under the job's tier, for example a sibling
-repository it has to read. Antigravity, Claude Code and Codex (`codex-cli`) take it.
+repository it has to read. Antigravity, Claude Code, Codex (`codex-cli`) and adapter programs that
+declare `extra_dirs` take it.
 
 ## Use it from any agent
 

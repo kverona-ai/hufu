@@ -37,7 +37,7 @@ fn submit_schema() -> Value {
             "agent": {"type": "string", "description": "A profile or pool name from hufu_agents."},
             "title": {"type": "string"},
             "cwd": {"type": "string", "description": "The workspace. Default: the directory the MCP server runs in."},
-            "add_dirs": {"type": "array", "items": {"type": "string"}, "description": "More directories the agent may use under its tier, beside cwd, for example a sibling repository it must read. Profiles on the agy-cli, claude-cli and codex-cli adapters only."},
+            "add_dirs": {"type": "array", "items": {"type": "string"}, "description": "More directories the agent may use under its tier, beside cwd, for example a sibling repository it must read. Profiles whose capabilities in hufu_agents say `extra_dirs: true` only (agy-cli, claude-cli, codex-cli)."},
             "permission": {"type": "string", "enum": TIERS, "description": "Default read-only. full-access must be asked for explicitly."},
             "effort": {"type": "string", "description": "Reasoning effort for this job: default, off, low, medium, high, xhigh, max, or native:<value>. Left out: the profile's effort, then defaults.effort. hufu_agents lists the levels each profile has; a level it lacks is an error unless the profile sets effort_fallback: nearest."},
             "model": {"type": "string", "description": "A model id for this job, passed to the agent as it is. Left out: the profile's model, then the agent's own default. hufu_models lists the ids a profile's agent offers."},

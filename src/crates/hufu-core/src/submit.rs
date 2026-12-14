@@ -106,7 +106,7 @@ fn fit(ctx: &Context, profile: &Profile, task: &TaskSpec, opts: &Options) -> Res
     }
     if !task.add_dirs.is_empty() && !caps.extra_dirs {
         return Err(HufuError::usage(format!(
-            "profile `{name}` (adapter `{}`) cannot be given more directories beside its workspace; the agy-cli, claude-cli and codex-cli adapters can",
+            "profile `{name}` (adapter `{}`) cannot be given more directories beside its workspace; the agy-cli, claude-cli and codex-cli adapters can, and adapter programs that declare `extra_dirs`",
             profile.adapter
         )));
     }

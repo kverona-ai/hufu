@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented |
-| **Last updated** | 2026-12-14 (`add_dirs` in the task spec; `allow_execute` for `agy-cli`); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
+| **Last updated** | 2026-12-14 (`add_dirs` in the task spec; runs below `full-access` the same for every agent: the run request's allowed commands, a note for agents that stop at approvals, unfinished turns continued by the runner, section 8.1, and `allow` on denied actions; `allow_execute` for every adapter with command rules); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
 | **Related** | [Architecture](../architecture/architecture.md), [Adapter contract](adapter-contract.md), [Requirements](../requirements/requirements.md), [User guide](../guide/user-guide.md) |
 
 This document turns the [architecture](../architecture/architecture.md) into concrete formats and
@@ -113,7 +113,7 @@ Profile fields:
 | `vars` | all | Literal variables. A key or value that looks like a secret is refused |
 | `args` | all | Extra arguments appended verbatim. An escape hatch; adapters reject arguments that would change the permission tier |
 | `provides` | all | `{computer_use: {via: native \| lcu \| <name>, check: [argv]}}`. Section 12 |
-| `permission_requests`, `allow_execute`, `auth_method` | `acp` (`allow_execute` also `agy-cli`) | `unverified` (default) or `verified`; command prefixes allowed at `workspace-write`; the `authenticate` method to call. See [adapter contract, section 3.1](adapter-contract.md#31-mapping) |
+| `permission_requests`, `allow_execute`, `auth_method` | `acp`; `allow_execute`: every adapter with command rules (`agy-cli`, `claude-cli`, `acp`, adapter programs that declare `command_rules`) | `unverified` (default) or `verified`; command prefixes allowed at `workspace-write` (`fetch` allows web fetches in ACP agents); the `authenticate` method to call. See [adapter contract, sections 3.1 and 3.3](adapter-contract.md#33-headless-runs-below-full-access) |
 
 **Validation** reports every problem at once: unknown adapters, roles and pools naming profiles
 that do not exist, an advisor that is a pool, a computer-use agent that does not declare the
@@ -162,7 +162,7 @@ overriding the file. A test-checked sample is [`doc/examples/task.yaml`](../exam
 | `version` | no | `1` | Spec version |
 | `title` | no | First line of the prompt | Shown in listings |
 | `cwd` | no | Caller's directory | Workspace root for the agent |
-| `add_dirs` | no | | More directories the agent may use under its tier, resolved like `cwd`. Only profiles whose adapter has `extra_dirs` (`agy-cli`, `claude-cli`, `codex-cli`) accept them; they become `--add-dir`. The read-only check and the change list cover `cwd` only |
+| `add_dirs` | no | | More directories the agent may use under its tier, resolved like `cwd`. Only profiles whose adapter has `extra_dirs` (`agy-cli`, `claude-cli`, `codex-cli`, and adapter programs that declare it) accept them; the CLI adapters pass them as `--add-dir`, an adapter program gets them in its request. The read-only check and the change list cover `cwd` only |
 | `permission` | no | Profile, then global default | `read-only`, `workspace-write`, `full-access` |
 | `effort` | no | Profile, then global default | `off`, `low`, `medium`, `high`, `max`, `default`, `native:<value>` |
 | `model` | no | Profile | Overrides the profile's model |
@@ -292,7 +292,7 @@ Every adapter emits the same event types. Each line of `events.ndjson` is one ev
 | `agent.thought` | Reasoning text, when the agent exposes it |
 | `tool.call` | A tool call started or changed status. `kind` uses ACP's vocabulary: `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `other` |
 | `permission.request` | The agent asked for permission; includes Hufu's decision |
-| `permission.denied` | An action was skipped for lack of permission, whether Hufu denied it or the agent denied itself |
+| `permission.denied` | An action was skipped for lack of permission, whether Hufu denied it or the agent denied itself; `allow` says what would let it through next time, where Hufu can say |
 | `plan` | The agent published or updated a plan |
 | `usage` | Token or cost figures reported by the agent |
 | `requester.message` | A message sent with `hufu send`: `received`, `delivered` (with `via`: `steer`, `interrupt` or `turn`) or `undelivered` |
@@ -351,7 +351,11 @@ relative to the workspace.
    stays `queued`. Slot files of dead processes are removed by whoever reads them. With the daemon
    running, jobs are left for it to start, in submission order (section 14).
 4. **Launch.** The runner resolves the workspace (creating the worktree if asked), takes a snapshot
-   of it, builds the run request and calls the adapter. The agent's environment is a small fixed
+   of it, builds the run request and calls the adapter. Below `full-access` the request carries
+   the commands the run may use without approval, for an adapter with command rules, and for an
+   agent that ends its turn at approvals the prompt starts with a note on what the run may do
+   ([adapter contract, section 3.3](adapter-contract.md#33-headless-runs-below-full-access)); every
+   turn's request is built the same way. The agent's environment is a small fixed
    set (`PATH`, home, locale, temp directory, proxy and certificate variables, the Windows system
    variables) plus what the profile names; a variable named in `env_from` that is not set fails
    the attempt with `auth_required`, naming the variable.
@@ -395,6 +399,16 @@ withdraws a message by deleting it. Exactly one of the two succeeds.
 - **Turns.** After the first turn the runner keeps going while messages wait: it takes them, emits
   `turn`, marks them delivered and runs the adapter again in the same profile and workspace. A
   resumed turn that fails is followed by one fresh start with the task and every message.
+- **Unfinished turns.** The runner (`converse`) also takes another turn when the adapter reports
+  the last one `unfinished`: the agent ended it at a refused action, or with a progress note while
+  subagents it started still worked. When no message waits, it continues the same session with a
+  prompt that tells the agent to finish, and records a warning
+  (`Hufu continues its session and tells it to finish (n/3)`). At most three times per job, and
+  not for a progress note when the task has an output schema. A turn still refused at the end
+  fails the job as the adapter reported it, usually `permission_denied`, with
+  `also after N continuation(s)` and what would allow it in the detail; a progress note still there
+  adds the warning `the answer may be incomplete`. See
+  [adapter contract, section 3.3](adapter-contract.md#33-headless-runs-below-full-access).
 - **Closing.** When a turn ends and nothing waits, the runner writes `inbox.closed` and looks once
   more; the sender writes its message, then looks for the marker, and withdraws the message if the
   inbox is closed. Either the runner takes the message, or the sender gets it back and continues
