@@ -19,11 +19,12 @@ use std::time::Duration;
 
 use hufu_contract::{
     Adapter, AdapterError, CancelToken, Capabilities, Effort, EventBody, EventSink, LaunchPlan, ModelList, ProbeResult,
-    Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Unfinished, Usage, headless,
+    Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Unfinished, Usage,
 };
 use serde_json::{Value, json};
 
 use crate::common::{self, Collected};
+use crate::own_rules::{self, Settings};
 
 const DEFAULT: &[&str] = &["agy"];
 const INSTALL: &str = "install Antigravity CLI: `curl -fsSL https://antigravity.google/cli/install.sh | bash`, then run `agy` once interactively to sign in";
@@ -153,37 +154,25 @@ fn run_settings(commands: &[String], user: Option<&str>) -> Value {
     settings
 }
 
-/// The grants file the Antigravity app shares with the CLI. Its grants apply to every run.
-fn shared_grants_path() -> Option<PathBuf> {
-    common::home_dir().map(|h| h.join(".gemini").join("config").join("config.json"))
-}
-
-/// The grants at `pointer` in a settings file (`text`) that can change something: a shell command
-/// beyond Hufu's read-only ones, a file write, or an MCP tool whose name says it changes data.
-fn widening_grants(text: &str, pointer: &str) -> Vec<String> {
-    let Ok(v) = serde_json::from_str::<Value>(text) else {
-        return Vec::new();
+/// What the user's own grants let a run below `full-access` do beyond its tier, for `hufu doctor`:
+/// those the Antigravity app shares with the CLI, and those in the CLI's own settings.
+pub(crate) fn own_warnings() -> Vec<String> {
+    const SCOPE: &str = "every agy run at every tier, read-only included";
+    let files = [
+        (
+            ".gemini/config",
+            "config.json",
+            "/userSettings/globalPermissionGrants/allow",
+            ", which the Antigravity app shares,",
+        ),
+        (".gemini/antigravity-cli", "settings.json", "/permissions/allow", ""),
+    ];
+    let warning = |(dir, name, pointer, note): (&str, &str, &str, &str)| {
+        let settings = Settings::in_home(dir);
+        let wide = own_rules::from_json(&settings.read(name), pointer);
+        common::grants_warning(&wide, &format!("{}{note}", settings.shown(name)), SCOPE)
     };
-    let read_only: Vec<String> = headless::READ_ONLY_COMMANDS.iter().map(|c| c.to_string()).collect();
-    v.pointer(pointer)
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|rule| {
-            let Some((kind, rest)) = rule.split_once('(') else {
-                return false;
-            };
-            let target = rest.strip_suffix(')').unwrap_or(rest);
-            match kind {
-                "command" => !headless::command_allowed(target, &read_only),
-                "write_file" => true,
-                "mcp" => common::changes_data(target.rsplit('/').next().unwrap_or(target)),
-                _ => false,
-            }
-        })
-        .map(str::to_string)
-        .collect()
+    files.into_iter().filter_map(warning).collect()
 }
 
 /// The user's agy CLI settings file.
@@ -226,28 +215,7 @@ impl Adapter for AgyCli {
                     .into(),
             );
             probe.hint = Some("run `agy` once interactively if jobs fail with auth_required".into());
-            let read = |path: Option<PathBuf>| path.and_then(|p| std::fs::read_to_string(p).ok());
-            let shared =
-                read(shared_grants_path()).map(|t| widening_grants(&t, "/userSettings/globalPermissionGrants/allow"));
-            if let Some(w) = shared.and_then(|wide| {
-                common::grants_warning(
-                    &wide,
-                    "~/.gemini/config/config.json, which the Antigravity app shares,",
-                    "every agy run at every tier, read-only included",
-                )
-            }) {
-                probe.warnings.push(w);
-            }
-            let own = read(user_settings_path()).map(|t| widening_grants(&t, "/permissions/allow"));
-            if let Some(w) = own.and_then(|wide| {
-                common::grants_warning(
-                    &wide,
-                    "~/.gemini/antigravity-cli/settings.json",
-                    "every agy run at every tier, read-only included",
-                )
-            }) {
-                probe.warnings.push(w);
-            }
+            probe.warnings = own_warnings();
         }
         probe
     }
@@ -745,29 +713,6 @@ mod tests {
         assert!(arg_after(&full.args, "--settings").is_empty());
         let caps = AgyCli.capabilities(&p);
         assert!(caps.command_rules && caps.stops_at_approval && caps.extra_dirs);
-    }
-
-    #[test]
-    fn grants_that_can_change_things_are_picked_out() {
-        let config = json!({"plugins": {}, "userSettings": {"globalPermissionGrants": {"allow": [
-            "command(ls)", "command(git status)", "command(git push)", "command(rm -rf /tmp/x)",
-            "read_file(/data)", "write_file(/Users/me/.zshrc)", "execute_url(localhost)",
-            "mcp(db_dbhub/execute_sql_prod)", "mcp(db_dbhub/search_objects)", "mcp(surge_surge/get_settings)",
-            "mcp(surge_surge/setConfig)", "mcp(git_server/list_commits)"
-        ]}}});
-        assert_eq!(
-            widening_grants(&config.to_string(), "/userSettings/globalPermissionGrants/allow"),
-            [
-                "command(git push)",
-                "command(rm -rf /tmp/x)",
-                "write_file(/Users/me/.zshrc)",
-                "mcp(db_dbhub/execute_sql_prod)",
-                "mcp(surge_surge/setConfig)"
-            ]
-        );
-        let own = json!({"permissions": {"allow": ["command(make)", "command(git status)"]}});
-        assert_eq!(widening_grants(&own.to_string(), "/permissions/allow"), ["command(make)"]);
-        assert!(widening_grants("not json", "/permissions/allow").is_empty());
     }
 
     #[test]

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented. Per-agent details follow each vendor's documentation as read on 2026-12-07 (the CLI checks date from 2026-11-20), checked against the installed Codex, Claude Code and Antigravity CLIs on one machine (help and model lists only). On 2026-12-07 the maintainer verified every adapter against the real, logged-in agents on their own Mac |
-| **Last updated** | 2026-12-14 (`ProbeResult::warnings` for what an agent's own settings allow that Hufu cannot narrow, shown by `hufu doctor`; headless runs below `full-access` as one layer for every agent, section 3.3: `Capabilities::command_rules` and `stops_at_approval`, `RunRequest::allowed_commands`, `RunOutcome::unfinished` continued by the runner, `DeniedAction::allow` in Hufu's terms; Antigravity `command(...)` rules in a per-run `--settings`, Claude Code `--allowedTools` rules, ACP answers by the run's allowed commands at both lower tiers, adapter programs get `add_dirs` and `allowed_commands`; `RunRequest::add_dirs` and `Capabilities::extra_dirs` for `--add-dir`); 2026-12-09 (status for 1.3, which changes no adapter; 2026-12-08: messages to a running job: `live_input`, `resume_after_stop`, the mailbox and the `redirect` cancel reason; Claude Code with streamed input, pi in RPC mode, the new `codex-app` adapter for Codex's app server; 2026-12-07: Grok Build adapter `grok-cli` and preset `grok-acp`; Cursor's move to Grok Build detected; Codex lower tiers pin `approval_policy="never"`; Claude Code Fable 5.2; ACP `speed` option and auth methods tried in order) |
+| **Last updated** | 2026-12-15 (rules in an agent's own settings, for every agent whose files Hufu can read, section 3.4: the shared classifier and readers in `own_rules`, and warnings for Codex, Grok Build, Cursor and verified ACP profiles beside Antigravity and Claude Code); 2026-12-14 (`ProbeResult::warnings` for what an agent's own settings allow that Hufu cannot narrow, shown by `hufu doctor`; headless runs below `full-access` as one layer for every agent, section 3.3: `Capabilities::command_rules` and `stops_at_approval`, `RunRequest::allowed_commands`, `RunOutcome::unfinished` continued by the runner, `DeniedAction::allow` in Hufu's terms; Antigravity `command(...)` rules in a per-run `--settings`, Claude Code `--allowedTools` rules, ACP answers by the run's allowed commands at both lower tiers, adapter programs get `add_dirs` and `allowed_commands`; `RunRequest::add_dirs` and `Capabilities::extra_dirs` for `--add-dir`); 2026-12-09 (status for 1.3, which changes no adapter; 2026-12-08: messages to a running job: `live_input`, `resume_after_stop`, the mailbox and the `redirect` cancel reason; Claude Code with streamed input, pi in RPC mode, the new `codex-app` adapter for Codex's app server; 2026-12-07: Grok Build adapter `grok-cli` and preset `grok-acp`; Cursor's move to Grok Build detected; Codex lower tiers pin `approval_policy="never"`; Claude Code Fable 5.2; ACP `speed` option and auth methods tried in order) |
 | **Related** | [Agent landscape](../research/agent-landscape.md), [Technical design](technical-design.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md), [ADR-0005](../adr/0005-explicit-permission-and-effort-mapping.md), [ADR-0009](../adr/0009-synchronous-core-and-own-protocol-clients.md) |
 
 An adapter is the only code that knows how one kind of agent is driven. This document defines what
@@ -271,11 +271,13 @@ Notes:
   advertises `read-only` and `workspace-write` only when it is marked
   `permission_requests: verified`, after someone has checked that agent. Every permission request
   is answered with a once-only option, never "always", and an `execute` request whose command text
-  is not given is rejected below `full-access`.
+  is not given is rejected below `full-access`. What the agent's own rules allow is not asked
+  either (section 3.4).
 - **The middle tier of Cursor, Antigravity, Claude Code and Grok Build is the agent's own
   boundary**, not Hufu's. Rejections inside it surface as denied actions, except Grok's: `dontAsk`
   denies silently and its JSON result does not list denials, so a `grok` job's denials are not
-  reported. Grok's shell tool is not allowed below `full-access`.
+  reported. Hufu does not allow Grok's shell tool below `full-access`; a rule in the user's own
+  settings can (section 3.4).
 
 ### 3.2 Denied actions
 
@@ -372,6 +374,97 @@ An adapter does the rest:
 | `pi` | no | no | no | pi has no permission rules |
 | `external` | as declared | as declared | as declared | The request carries `allowed_commands` and `add_dirs`; the outcome may carry `unfinished` (section 1.1) |
 
+### 3.4 Rules in an agent's own settings
+
+Hufu starts an agent at a tier, but a rule the user saved in the agent itself, such as "`git push`
+needs no approval", applies on top of it. `probe` reads the agent's settings for such rules and
+puts the ones that go beyond Hufu's lower tiers in `ProbeResult::warnings`, which `hufu doctor`
+shows. The readers and the classifier are the same for every agent
+(`hufu-adapters/src/own_rules.rs`).
+
+**What goes beyond the lower tiers.** `own_rules::widens` judges a rule by what it allows, whatever
+the agent calls it (`command(...)`, `Bash(...)` and `Shell(...)` are the same to it). It picks out:
+
+- a shell command other than the `READ_ONLY_COMMANDS` of section 3.3, and a rule for every command
+  (`Bash`, `Bash(*)`);
+- a command outside the agent's sandbox (`unsandboxed(...)`), and a rule for any tool (`any`, `*`);
+- a file write, whatever the path (`write_file`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`);
+- an MCP tool whose name has a word that writes, runs or deletes (`execute`, `delete`, `set`, `push`
+  and the like), and all the tools of an MCP server (`mcp(db/*)`, `mcp__db`).
+
+Rules for reading and for web fetches are not listed. Settings that are no rules but have the same
+effect, such as a mode that approves by itself, are picked out by the adapter.
+
+**Where the agents keep them.** "Source" in the last column means read in the agent's source code,
+not tried on a running agent.
+
+| Agent | File | What is listed | Tiers | Effect | Checked |
+|---|---|---|---|---|---|
+| **Codex** (`codex-cli`, `codex-app`) | `rules/*.rules` in `CODEX_HOME` | Each `prefix_rule` with the decision `allow`, which is also what a rule without a decision means | Both lower tiers | The command runs without Codex's sandbox, also with `approval_policy="never"` | Source of 0.177.4 |
+| 〃 | `config.toml` in `CODEX_HOME` | MCP tools approved in advance: a server's `default_tools_approval_mode = "approve"`, a tool's `approval_mode = "approve"`. Servers with `enabled = false` are left out | Both lower tiers | The tool runs outside Codex's sandbox | 〃 |
+| 〃 | 〃 | `network_access = true` and `writable_roots` in `[sandbox_workspace_write]` | `workspace-write` | The sandbox opens the network, or more directories for writing | 〃 |
+| **Antigravity** (`agy-cli`) | `~/.gemini/config/config.json`, which the Antigravity app shares | `userSettings.globalPermissionGrants.allow` | Both lower tiers | The action needs no approval | 1.5.30 🖥 |
+| 〃 | `~/.gemini/antigravity-cli/settings.json` | `permissions.allow` | Both lower tiers | 〃 | ✅ |
+| **Claude Code** (`claude-cli`) | `settings.json` in the profile's `home`, otherwise in `~/.claude` | `permissions.allow` | Both lower tiers | 〃 | ✅ |
+| **Grok Build** (`grok-cli`) | `config.toml` in `GROK_HOME` | `[permission] allow`, `[[permission.rules]]` with the action `allow`, and, on macOS and Linux, `auto_allow_bash = true` in `[sandbox]` | Both lower tiers | The action is allowed; on macOS and Linux it stays inside Grok's sandbox | Source of 2026-09-29 |
+| 〃 | `sessions/<project>/permission*.toml` in `GROK_HOME` | Answers Grok saved: allowed commands, MCP tools and MCP servers | Both lower tiers, in that project | 〃 | 〃 |
+| 〃 | `~/.claude/settings.json` and `settings.local.json` | Claude Code's `permissions.allow`, and its `defaultMode` when that is `bypassPermissions` or `acceptEdits`. Grok reads them too until its own `config.toml` has `imported = true` in `[claude_compat]` | Both lower tiers | 〃 | 〃 |
+| **Cursor** (`cursor-cli`) | `cli-config.json` in Cursor's configuration directory | `permissions.allow`: `Shell` and `Mcp` entries, and `Write` entries for a path outside the workspace (it starts with `/` or `~`, or contains `..`) | `workspace-write` | The action is allowed | ✅ Documentation only, so weaker than a source: Cursor's CLI is closed source |
+| **ACP agent** (`acp`), `verified` | Those of the agent: known for `agy`, `grok` and `kimi` (below) | As below | Both lower tiers | The action never becomes a permission request, so Hufu does not get to refuse it | As below |
+
+An ACP profile that is not marked `permission_requests: verified` has only `full-access`, so there
+is nothing to warn about. For a verified one, `probe` goes by the name of the program:
+
+- `agy`: the two files of `agy-cli`.
+- `grok`: the files of `grok-cli`. An ACP session names no permission mode and no sandbox, so a
+  `permission_mode` or `approval_mode` in `[ui]` that approves everything (`always-approve`,
+  `bypassPermissions`) or `yolo = true` is listed as well, `auto_allow_bash` is not, and nothing
+  runs inside Grok's sandbox.
+- `kimi`: `config.toml` in `KIMI_CODE_HOME` (source of 2.10.0): `[[permission.rules]]` with the
+  decision `allow`, and `default_permission_mode` when it is `yolo` or `auto`. The mode counts at
+  `workspace-write`; a `read-only` session switches to plan mode instead.
+- Any other agent: no warning. What its own settings allow is part of what the user checks before
+  marking the profile (section 5.7).
+
+Two agents have no warning because there is nothing to list. Kimi's print mode (`kimi-cli`) has only
+`full-access`. pi has no permission rules; the notes of its capabilities say what its extensions can
+do at `read-only` (section 5.5).
+
+**What `probe` does not see.** It reads the files above and no others. It knows the profile but not
+the workspace, so rules kept in a project are not read, and a file that is missing or cannot be read
+gives no warning. Except where the table says otherwise, the directory is the one the agent is
+given: the profile's `home`, or the agent's variable when the profile passes it (`vars`, `env_from`
+or `env`), else the agent's default. A variable that is only set in Hufu's own environment does not
+count, because the agent does not get it.
+
+**Why Hufu reports and does not override.** The settings belong to the user, who keeps rules that
+deny beside the ones that allow. Codex has `--ignore-rules`, but it would drop the user's deny rules
+as well, and `codex app-server` has no such flag, so Hufu does not pass it. Antigravity's shared
+grants apply on top of any `--settings` file. Hufu's own check after a `read-only` run (section 3.1)
+finds files changed in the workspace, not what an allowed command did elsewhere. What is left is to
+say so before a job runs.
+
+**What an adapter author does.** In `probe`, once the program is found:
+
+1. Find the directory with `Settings::of(profile, <variable>, <default directory>)`, or with
+   `Settings::in_home` when the agent has no variable for it.
+2. Read the rules with `own_rules::from_json` (the JSON list at a pointer, already classified),
+   `own_rules::toml` with `value`, `words` and `rows`, or `own_rules::codex_rules`. The last two do
+   not classify, so keep only what `own_rules::widens` picks out. Look at no other keys: a settings
+   file can hold secrets.
+3. Give the list to `common::grants_warning` with the file and the runs it applies to, and add the
+   result to `ProbeResult::warnings`. An empty list gives no warning.
+
+The warning reads:
+
+```text
+<N> grant(s) in <file> go beyond Hufu's lower tiers and apply to <scope>; Hufu cannot narrow them: <list>
+```
+
+It names at most eight grants. A shell command is shown by its program and subcommand only, because
+a saved command line can hold a secret. An adapter program (section 1.1) fills `warnings` in its
+`probe` answer itself.
+
 ## 4. Effort mapping
 
 Hufu's scale is `off`, `low`, `medium`, `high`, `xhigh`, `max`, plus `default`, which means "pass
@@ -436,6 +529,9 @@ codex exec --cd <cwd> --sandbox <tier> [-m <model>] [-c model_reasoning_effort="
   non-interactive runs, and a profile's `args` may not set `approval_policy`,
   `approvals_reviewer`, `sandbox_mode`, `sandbox_workspace_write.*` or `default_permissions`
   with `-c`.
+- **Own rules.** Allowed commands in `rules/*.rules`, MCP tools approved in advance and
+  `[sandbox_workspace_write]` in the user's `config.toml` stay as they are, and `probe` warns about
+  them (section 3.4).
 - Resume keeps the tier: since 0.172 `codex exec resume` restores the session's saved sandbox
   unless one is given, and the adapter always gives one, before the word `resume`.
 - Since Codex 0.169, `codex exec` keeps project configuration and project MCP servers off in a
@@ -481,8 +577,9 @@ thread is never looser than its job.
   granted (`permissions: {}`) and the request is recorded as a denied action of the tool
   `permissions`. An MCP server's form (`mcpServer/elicitation/request`) is declined, since nobody is
   there to fill it in. Any other request from the server is answered with "method not found".
-- Probe, models and the profile's `args` rules are those of `codex-cli`. The preset `codex-app`
-  uses this adapter with the `codex` program.
+- Probe, models and the profile's `args` rules are those of `codex-cli`, the warnings about the
+  user's own rules included (section 3.4). The preset `codex-app` uses this adapter with the `codex`
+  program.
 
 ### 5.2 Antigravity (`agy`) CLI
 
@@ -507,11 +604,9 @@ agy acp                                                      # preset `agy-acp`
   and `ask` rules stay. agy 1.5.30 🖥: the rules hold in plan mode too, the shared grants of
   `~/.gemini/config/config.json` still apply on top, a rule matches the start of the command line,
   and a line with any part that is not allowed is refused (`ls > f`, `ls; touch f`).
-- **Probe warnings.** `probe` lists, in `warnings`, the grants of the shared
-  `~/.gemini/config/config.json` and of the user's `permissions.allow` that can change things: a
-  `command(...)` beyond the read-only commands, any `write_file(...)`, and an `mcp(...)` whose tool
-  name has a word that writes, runs or deletes (`execute`, `delete`, `set`, `push` and the like).
-  A command is shown by its program and subcommand only: a saved command line can hold a secret.
+- **Probe warnings** (section 3.4) cover the shared grants of `~/.gemini/config/config.json` and the
+  user's own `permissions.allow`, one warning for each file. They name every tier, because the
+  shared grants hold in plan mode too.
 - **A note before the prompt.** Because the adapter declares `stops_at_approval`, the prompt it
   gets below `full-access` already starts with Hufu's note (section 3.3), and goes to agy with `-p`.
 - **`add_dirs`** become `--add-dir <dir>`, which adds the directory to agy's workspace: read at
@@ -584,6 +679,8 @@ grok agent stdio                                             # preset `grok-acp`
   so `workspace-write` is refused there. `--always-approve`, `--yolo`,
   `--dangerously-skip-permissions`, `--permission-mode`, `--sandbox` and `--allow` are refused in a
   profile's `args`; `--deny` only narrows and is allowed.
+- **Own rules.** Grok adds the allow rules of its `config.toml`, the answers it saved and Claude
+  Code's rules to the ones Hufu passes; `probe` warns about them (section 3.4).
 - **Sessions.** Hufu names each new session with `--session-id <uuid>`, so a follow-up can
   `--resume` it even when the result does not carry `sessionId`.
 - **Output.** `--output-format json` prints one object at the end, read for `text`, `sessionId`,
@@ -618,7 +715,8 @@ cursor-agent -p --output-format stream-json --workspace <cwd> --trust [--mode pl
 - Both surfaces work: the headless CLI (preset `cursor`), and ACP (`cursor-agent acp`, preset
   `cursor-acp`) when permission answers per action are wanted.
 - `workspace-write` is refused when Cursor's `cli-config.json` sets `approvalMode: unrestricted`,
-  which makes print mode run everything as `--force` does.
+  which makes print mode run everything as `--force` does. Entries of `permissions.allow` in the
+  same file that go beyond the tier are a warning of `probe` (section 3.4).
 - Stream events: `system`, `user`, `assistant`, `tool_call`, `result`. Thinking is not emitted.
   The `result` event's `usage` (with `reasoningTokens`) is reported.
 - Structured output is by instruction. Models: `hufu models` runs `cursor-agent models`.
@@ -635,6 +733,9 @@ kimi acp                                                       # preset `kimi-ac
 ```
 
 - Print mode always approves, so it supports only `full-access`. ACP is the way to lower tiers.
+- Over ACP, what `[[permission.rules]]` or `default_permission_mode` in Kimi's `config.toml` allow
+  is done without asking Hufu; `probe` warns about it once the profile is marked verified (section
+  3.4).
 - Effort is set through `KIMI_MODEL_THINKING_EFFORT`, which Kimi reads only for a model defined by
   `KIMI_MODEL_NAME`. A profile that does not define its model that way offers no effort levels:
   Kimi takes the level from `[thinking] effort` in its `config.toml`.
@@ -662,6 +763,9 @@ pi --mode json [--tools read --no-mcp] [--provider <name>] [--model <id>] [--thi
   `hufu doctor` knows the usual variable of each common provider and says when it is not set.
 - `full-access` is unrestricted; pi's own advice is to run it in a container. `read-only` limits pi
   to its `read` tool.
+- pi has no permission rules, so `probe` has no warning (section 3.4). At `read-only` the extensions
+  the user installed still load and run their own code, and one that registers a tool named `read`
+  takes that tool's place; a capability note says so.
 - Non-interactive modes show no project trust prompt.
 - `--thinking` with a level the model lacks is clamped by pi to one it has.
 - Models: `hufu models` runs `pi --list-models <provider>`.
@@ -704,11 +808,8 @@ claude -p --output-format stream-json --verbose [--input-format stream-json] [--
 - A refused call does not end the turn: Claude Code goes on without it. Each entry of the result's
   `permission_denials` gets its `allow` hint from the call's `command`, `file_path`,
   `notebook_path` or `path`.
-- **Probe warnings.** `probe` reads only `permissions.allow` of `settings.json` in the profile's
-  `home` (otherwise `~/.claude`) and lists in `warnings` the rules that can change things: `Bash`
-  without a command or with one beyond the read-only commands, `Edit`, `Write`, `MultiEdit`,
-  `NotebookEdit`, a whole MCP server (`mcp__<server>`, `mcp__<server>__*`), and an MCP tool whose
-  name has a word that writes, runs or deletes.
+- **Probe warnings** (section 3.4) come only from `permissions.allow` of `settings.json` in the
+  profile's `home`, otherwise in `~/.claude`.
 - Models: an alias (`best`, `fable`, `opus`, `sonnet`, `haiku`, `opus[1m]`, `sonnet[1m]`,
   `opusplan`) or a full id. `fable` is Fable 5.2 (`claude-fable-5-2`, default effort `medium`) and
   `best` is now the same as `opus`. Claude Code cannot list models, so `hufu models` shows Hufu's
@@ -775,6 +876,13 @@ Flow:
     `session/cancel` (at once for an `interrupt`, once no tool call is open for a `steer` message)
     and, when the prompt ends as `cancelled`, prompts the same session again with the messages, in
     the same process. Queued messages are the next prompt after `end_turn`.
+
+**Before marking a profile `verified`**, check the agent's own settings as well as its requests. An
+action that its own rules or its own mode allow never becomes a `session/request_permission`, so
+step 7 does not apply to it. `probe` knows the files of `agy`, `grok` and `kimi` and warns about
+them (section 3.4); for any other agent the check is the user's. Goose and OpenCode approve nearly
+everything by default, and Qwen Code starts in a mode that approves by itself in a trusted folder
+(not tried on a running agent).
 
 `hufu models` runs steps 1 to 4 without a prompt and lists the values of the `model` option (or the
 older `models` field of the `session/new` answer) and of the `thought_level` option, then ends the

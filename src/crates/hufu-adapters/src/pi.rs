@@ -175,7 +175,7 @@ impl Adapter for Pi {
             notes: vec![
                 "messages sent with `hufu send` reach pi through its RPC mode (`--mode rpc`): a prompt with `streamingBehavior: steer` joins the turn when its current tool calls finish, `abort` then a new prompt for an interrupt, in the same process and session".into(),
                 "pi has no permission system: full-access is unrestricted, so run it with worktree isolation or in a container".into(),
-                "read-only limits pi to its `read` tool (`--tools read --no-mcp`)".into(),
+                "read-only limits pi to its `read` tool (`--tools read --no-mcp`); extensions you installed in pi still load and run their own code, and one that registers a tool named `read` takes that tool's place".into(),
                 "effort is `--thinking`, from off through minimal (native:minimal) to max; pi clamps a level to what the model supports".into(),
                 "workspace-write is not available: pi cannot confine edits to the workspace".into(),
             ],

@@ -282,9 +282,11 @@ without its answer, at a refused action or with a short progress note while its 
 Hufu continues the same session and tells it to finish, up to three times per job; a turn still
 refused after that fails the job with `permission_denied`. Each refused action in `denied_actions`
 says what would allow it next time, in Hufu's terms whichever agent was refused, for example
-`` `git log` in the profile's `allow_execute` ``. Grants in an agent's own settings apply on top and
-Hufu cannot narrow them, so `hufu doctor` lists the ones that can change things (Antigravity's
-shared and CLI grants, Claude Code's `settings.json` allow rules).
+`` `git log` in the profile's `allow_execute` ``. Rules you saved in an agent itself apply on
+top and Hufu cannot narrow them, so `hufu doctor` lists the ones that go beyond `read-only` and
+`workspace-write`, for Codex, Antigravity, Claude Code, Grok Build and Cursor. It does the same for
+Antigravity, Grok Build and Kimi Code as verified ACP agents, because an action that their own rules
+allow never reaches Hufu.
 
 **More directories beside the workspace.** `--add-dir <dir>` (`add_dirs` in a task file or on
 `hufu_submit`) lets the agent use another directory under the job's tier, for example a sibling

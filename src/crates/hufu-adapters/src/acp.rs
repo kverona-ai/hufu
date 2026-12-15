@@ -17,6 +17,24 @@ use hufu_contract::{
 use serde_json::{Value, json};
 
 use crate::common::{self, Collected};
+use crate::own_rules::Settings;
+use crate::{agy_cli, grok_cli, kimi_cli};
+
+/// What the settings of the agent behind an ACP profile let it do without asking Hufu. This matters
+/// once the profile is marked `verified`: below `full-access` Hufu decides by the agent's requests,
+/// and an action the agent's own rules allow never becomes one. Known for the agents whose files
+/// Hufu reads; for any other agent it is part of what the user checks before marking the profile.
+fn own_warnings(profile: &Profile, program: &Path) -> Vec<String> {
+    if profile.permission_requests != PermissionRequests::Verified {
+        return Vec::new();
+    }
+    match program.file_stem().and_then(|s| s.to_str()) {
+        Some("agy") => agy_cli::own_warnings(),
+        Some("grok") => grok_cli::warnings_for(profile, grok_cli::Entry::Acp),
+        Some("kimi") => kimi_cli::own_warnings(&Settings::of(profile, "KIMI_CODE_HOME", ".kimi-code")),
+        _ => Vec::new(),
+    }
+}
 
 pub struct Acp;
 
@@ -64,7 +82,7 @@ impl Adapter for Acp {
                     hint: unified.then(|| {
                         format!("`{name}` is Grok Build's unified CLI; its ACP entry point is `grok agent stdio` (the `grok-acp` preset)")
                     }),
-                    warnings: Vec::new(),
+                    warnings: own_warnings(profile, &path),
                 }
             }
         }

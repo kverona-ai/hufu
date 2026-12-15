@@ -14,6 +14,7 @@ use hufu_contract::{
 use serde_json::Value;
 
 use crate::common::{self, Collected};
+use crate::own_rules::{self, Settings};
 
 pub(crate) const DEFAULT: &[&str] = &["codex"];
 pub(crate) const INSTALL: &str = "install Codex CLI: `npm install -g @openai/codex` or `curl -fsSL https://chatgpt.com/codex/install.sh | sh`, then run `codex login`";
@@ -51,6 +52,57 @@ pub(crate) fn check_config_overrides(profile: &Profile) -> Result<(), AdapterErr
         }
     }
     Ok(())
+}
+
+/// What the user's own Codex settings let a run below `full-access` do beyond its tier, for
+/// `hufu doctor`. Checked in the source of Codex 0.177.4: a command that a `prefix_rule` allows runs
+/// without the sandbox, also with `approval_policy="never"`; an MCP tool runs outside it once it is
+/// approved; and `[sandbox_workspace_write]` opens the network or more folders to workspace-write.
+fn own_warnings(settings: &Settings) -> Vec<String> {
+    let files = settings.list("rules").into_iter().filter(|f| f.ends_with(".rules"));
+    let commands: Vec<String> = files
+        .flat_map(|f| own_rules::codex_rules(&settings.read(&format!("rules/{f}"))))
+        .filter(|rule| own_rules::widens(rule))
+        .collect();
+    let config = own_rules::toml(&settings.read("config.toml"));
+    let set = |parts: &[&str], value: &str| own_rules::value(&config, parts).as_deref() == Some(value);
+    let mut tools: Vec<String> = Vec::new();
+    let mut sandbox: Vec<String> = Vec::new();
+    for entry in &config {
+        let path: Vec<&str> = entry.path.iter().map(String::as_str).collect();
+        let approved = own_rules::word(&entry.value) == "approve";
+        match path.as_slice() {
+            ["mcp_servers", server, ..] if set(&["mcp_servers", server, "enabled"], "false") => {}
+            ["mcp_servers", server, "default_tools_approval_mode"] if approved => {
+                tools.push(format!("mcp({server}/*)"))
+            }
+            ["mcp_servers", server, "tools", tool, "approval_mode"] if approved => {
+                tools.push(format!("mcp({server}/{tool})"));
+            }
+            ["sandbox_workspace_write", "network_access"] if entry.value == "true" => {
+                sandbox.push("network access".into())
+            }
+            ["sandbox_workspace_write", "writable_roots"] => {
+                sandbox.extend(own_rules::words(&entry.value).iter().map(|root| format!("writes to {root}")));
+            }
+            _ => {}
+        }
+    }
+    tools.retain(|rule| own_rules::widens(rule));
+    let config = settings.shown("config.toml");
+    let below = "every Codex run below full-access, outside Codex's sandbox";
+    [
+        common::grants_warning(&commands, &settings.shown("rules"), below),
+        common::grants_warning(&tools, &config, below),
+        common::grants_warning(
+            &sandbox,
+            &format!("`[sandbox_workspace_write]` of {config}"),
+            "Codex's workspace-write runs",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 pub struct CodexCli;
@@ -105,6 +157,7 @@ impl Adapter for CodexCli {
                     Some("no saved login file found; if Codex keeps its login in the OS keyring this is fine".into());
                 probe.hint = Some("run `codex login` if jobs fail with auth_required".into());
             }
+            probe.warnings = own_warnings(&Settings::of(profile, "CODEX_HOME", ".codex"));
         }
         probe
     }
@@ -413,6 +466,49 @@ pub(crate) fn parse_item(c: &mut Collected, sink: &dyn EventSink, item: &Value, 
 mod tests {
     use super::*;
     use crate::common::testing::*;
+
+    #[test]
+    fn own_rules_tools_and_sandbox_settings_are_reported() {
+        let warnings = own_warnings(&Settings::with(&[
+            (
+                "rules/default.rules",
+                "prefix_rule(pattern=[\"git\", \"push\"], decision=\"allow\")\nprefix_rule(pattern=[\"git\", \"status\"])\n",
+            ),
+            (
+                "rules/more.rules",
+                "prefix_rule(pattern=[\"rm\"], decision=\"forbidden\")\nprefix_rule(pattern=[\"make\"])\n",
+            ),
+            ("rules/notes.txt", "prefix_rule(pattern=[\"not\", \"rules\"])"),
+            (
+                "config.toml",
+                r#"
+                [sandbox_workspace_write]
+                network_access = true
+                writable_roots = ["/data/out"]
+                [mcp_servers.db]
+                command = "db-mcp"
+                [mcp_servers.db.tools.execute_sql]
+                approval_mode = "approve"
+                [mcp_servers.db.tools.list_tables]
+                approval_mode = "approve"
+                [mcp_servers.web]
+                default_tools_approval_mode = "approve"
+                [mcp_servers.off]
+                enabled = false
+                default_tools_approval_mode = "approve"
+                "#,
+            ),
+        ]));
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert!(warnings[0].starts_with("2 grant(s) in ~/agent/rules "), "{warnings:?}");
+        assert!(warnings[0].ends_with(": command(git push), command(make)"), "{warnings:?}");
+        assert!(warnings[1].ends_with(": mcp(db/execute_sql), mcp(web/*)"), "{warnings:?}");
+        assert!(warnings[2].contains("workspace-write runs"), "{warnings:?}");
+        assert!(warnings[2].ends_with(": network access, writes to /data/out"), "{warnings:?}");
+        let quiet =
+            "approval_policy = \"never\"\n[sandbox_workspace_write]\nnetwork_access = false\nwritable_roots = []\n";
+        assert!(own_warnings(&Settings::with(&[("config.toml", quiet)])).is_empty());
+    }
 
     #[test]
     fn every_tier_is_spelled_out() {

@@ -264,9 +264,10 @@ Agent、声明了这项能力的适配器程序）都可以用几条只读命令
 Agent（比如 Antigravity），提示词开头会先告诉它可以改做什么。它仍然没给答复就结束这一轮时（停在被拒的操作上，
 或者子代理还没干完时只回了一句进度说明），虎符在同一个会话里续跑并让它把任务做完，每个作业最多三次；之后仍停在
 被拒操作上的，作业以 `permission_denied` 失败。`denied_actions` 里每个被拒的操作都会写明下次怎样放行，不管被拒的是
-哪个 Agent，都用虎符自己的说法，比如 `` `git log` in the profile's `allow_execute` ``。Agent 自己设置里的放行规则
-会叠加生效，虎符收窄不了，所以 `hufu doctor` 会列出其中能改东西的那些（Antigravity 的共享放行和 CLI 放行、
-Claude Code `settings.json` 里的放行规则）。
+哪个 Agent，都用虎符自己的说法，比如 `` `git log` in the profile's `allow_execute` ``。你在 Agent
+里自己保存的放行规则会叠加生效，虎符收窄不了，所以 `hufu doctor` 会列出其中超出 `read-only` 和
+`workspace-write` 范围的那些，涵盖 Codex、Antigravity、Claude Code、Grok Build 和 Cursor。Antigravity、Grok
+Build 和 Kimi Code 作为已核实的 ACP Agent 使用时也会检查，因为它们按自己的规则放行的操作不会来问虎符。
 
 **工作区之外的更多目录。** `--add-dir <目录>`（任务文件或 `hufu_submit` 里写 `add_dirs`）让 Agent 在作业的权限
 档位内也能用另一个目录，比如需要读取的同级仓库。Antigravity、Claude Code、Codex（`codex-cli`）和声明了
