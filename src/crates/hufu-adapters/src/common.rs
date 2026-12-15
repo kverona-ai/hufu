@@ -274,15 +274,10 @@ pub fn in_git_repo(dir: &Path) -> bool {
 /// grants that can change things, found in `file`, which apply to `scope`. `None` when there are none.
 pub fn grants_warning(wide: &[String], file: &str, scope: &str) -> Option<String> {
     const SHOWN: usize = 8;
-    const LONGEST: usize = 100;
     if wide.is_empty() {
         return None;
     }
-    let shorten = |g: &String| match g.char_indices().nth(LONGEST) {
-        Some((cut, _)) => format!("{}…", &g[..cut]),
-        None => g.clone(),
-    };
-    let mut list = wide.iter().take(SHOWN).map(shorten).collect::<Vec<_>>().join(", ");
+    let mut list = wide.iter().take(SHOWN).map(|g| shown_grant(g)).collect::<Vec<_>>().join(", ");
     if wide.len() > SHOWN {
         list.push_str(&format!(" and {} more", wide.len() - SHOWN));
     }
@@ -290,6 +285,28 @@ pub fn grants_warning(wide: &[String], file: &str, scope: &str) -> Option<String
         "{} grant(s) in {file} can change things and apply to {scope}; Hufu cannot narrow them: {list}",
         wide.len()
     ))
+}
+
+/// A grant as a report may show it. Agents save whole command lines as grants, with whatever
+/// password or token was typed on them, so of a command only the program is shown, and for tools
+/// that take one the subcommand; nothing of a line that starts with a variable or a quote.
+fn shown_grant(grant: &str) -> String {
+    const LONGEST: usize = 100;
+    let cut = |text: &str| match text.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    };
+    let Some((kind, rest)) = grant.split_once('(').filter(|(kind, _)| matches!(*kind, "command" | "Bash")) else {
+        return cut(grant);
+    };
+    let line = rest.strip_suffix(')').unwrap_or(rest).trim();
+    let first = line.split_whitespace().next().unwrap_or("");
+    let shown = headless::command_prefix(line).unwrap_or_else(|| first.to_string());
+    if shown.contains(['=', '"', '\'', '$', '@']) {
+        return format!("{kind}(…)");
+    }
+    let more = if shown == line { "" } else { " …" };
+    format!("{kind}({}{more})", cut(&shown))
 }
 
 /// Whether an MCP tool's name says it changes something: one of its words (split at `_`, `-`,
@@ -808,6 +825,32 @@ mod tests {
     use super::testing::*;
     use super::*;
     use hufu_contract::Tier;
+
+    #[test]
+    fn a_grant_is_shown_without_what_was_typed_after_the_program() {
+        for (grant, shown) in [
+            ("command(git push)", "command(git push)"),
+            ("Bash(git push:*)", "Bash(git push:*)"),
+            ("Bash(npm run build *)", "Bash(npm run …)"),
+            ("Bash(curl -H 'Authorization: Bearer s3cret' https://x)", "Bash(curl …)"),
+            ("command(PGPASSWORD='s3 cret' psql -h db)", "command(…)"),
+            ("Bash(mysql -ps3cret -e 'drop table t' && ls)", "Bash(mysql …)"),
+            ("Bash(make TOKEN=s3cret deploy)", "Bash(…)"),
+            ("Bash(git -c http.extraHeader=s3cret push)", "Bash(git …)"),
+            ("Bash", "Bash"),
+            ("write_file(/Users/me/.zshrc)", "write_file(/Users/me/.zshrc)"),
+            ("mcp(db/execute_sql)", "mcp(db/execute_sql)"),
+        ] {
+            assert_eq!(shown_grant(grant), shown, "{grant}");
+        }
+        let many: Vec<String> = (0..10).map(|i| format!("command(tool{i} s3cret)")).collect();
+        let warning = grants_warning(&many, "f.json", "every run").unwrap();
+        assert!(
+            warning.starts_with("10 grant(s) in f.json") && warning.ends_with("command(tool7 …) and 2 more"),
+            "{warning}"
+        );
+        assert!(!warning.contains("s3cret") && grants_warning(&[], "f.json", "every run").is_none());
+    }
 
     #[test]
     fn exit_zero_without_a_message_is_not_success() {

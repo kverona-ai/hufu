@@ -548,7 +548,8 @@ Grants in `~/.gemini/config/config.json`, which the Antigravity app shares with 
 every run at every tier, MCP tools included. Hufu cannot narrow them, so keep a tool that changes
 data (a database write, for example) out of that list. `hufu doctor` lists the grants in an agent's
 own settings that can change things: shell commands beyond the read-only ones, file writes, and MCP
-tools whose names say they write, run or delete. It reads Antigravity's shared grants and
+tools whose names say they write, run or delete. Of a command it shows only the program and its
+subcommand, because a saved command line can hold a password. It reads Antigravity's shared grants and
 `~/.gemini/antigravity-cli/settings.json`, and the `permissions.allow` rules of Claude Code's
 `settings.json` (in the profile's `home` when it has one).
 

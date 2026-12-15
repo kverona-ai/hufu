@@ -511,6 +511,7 @@ agy acp                                                      # preset `agy-acp`
   `~/.gemini/config/config.json` and of the user's `permissions.allow` that can change things: a
   `command(...)` beyond the read-only commands, any `write_file(...)`, and an `mcp(...)` whose tool
   name has a word that writes, runs or deletes (`execute`, `delete`, `set`, `push` and the like).
+  A command is shown by its program and subcommand only: a saved command line can hold a secret.
 - **A note before the prompt.** Because the adapter declares `stops_at_approval`, the prompt it
   gets below `full-access` already starts with Hufu's note (section 3.3), and goes to agy with `-p`.
 - **`add_dirs`** become `--add-dir <dir>`, which adds the directory to agy's workspace: read at
