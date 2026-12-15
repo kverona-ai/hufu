@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented |
-| **Last updated** | 2026-12-14 (an interrupt stays an interrupt when a tool call ends first, section 8.1; taking and withdrawing a message take turns under a lock, section 8.1; `add_dirs` in the task spec; runs below `full-access` the same for every agent: the run request's allowed commands, a note for agents that stop at approvals, unfinished turns continued by the runner, section 8.1, and `allow` on denied actions; `allow_execute` for every adapter with command rules; change lists read the repositories inside a plain directory; shared-workspace warning; daemon log lines; `hufu logs -f` reads only what was added; MCP: every call on its own thread with a gate of eight, a lock for configuration writes, slow calls as tasks, `pollIntervalMs: 1000`); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
+| **Last updated** | 2026-12-15 (a mission's report is written before its final state is saved, and an answered question is not returned again, sections 9.5 and 9.7); 2026-12-14 (an interrupt stays an interrupt when a tool call ends first, section 8.1; taking and withdrawing a message take turns under a lock, section 8.1; `add_dirs` in the task spec; runs below `full-access` the same for every agent: the run request's allowed commands, a note for agents that stop at approvals, unfinished turns continued by the runner, section 8.1, and `allow` on denied actions; `allow_execute` for every adapter with command rules; change lists read the repositories inside a plain directory; shared-workspace warning; daemon log lines; `hufu logs -f` reads only what was added; MCP: every call on its own thread with a gate of eight, a lock for configuration writes, slow calls as tasks, `pollIntervalMs: 1000`); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
 | **Related** | [Architecture](../architecture/architecture.md), [Adapter contract](adapter-contract.md), [Requirements](../requirements/requirements.md), [User guide](../guide/user-guide.md) |
 
 This document turns the [architecture](../architecture/architecture.md) into concrete formats and
@@ -552,7 +552,9 @@ Desktop, for one), so the driver asks and waits instead of running an advisor jo
   with the job it judged; the driver takes it and applies the verdict exactly as an advisor's, so
   failed checks still outrank `accept`. An answer about an earlier round is discarded.
 - **Waiting.** `hufu_mission_wait` and `hufu mission wait` return when the mission ended, paused,
-  or has an open question (exit code 9). A pause does not wait for an open review. Time spent
+  or has an open question (exit code 9). What looks open is checked against `mission.json` a second
+  time, because the driver may have applied and removed the answer after the mission was first
+  read. A pause does not wait for an open review. Time spent
   waiting counts toward `max_wall_clock`, so a mission nobody answers ends at its budget.
 - **Ledger.** `plan.requested`, `plan.answered`, `plan.accepted`, `review.requested`,
   `review.answered` and `review.finished` carry `"by": "caller"`.
@@ -569,7 +571,7 @@ is not also in `mission.json` and `ledger.ndjson`. That is what makes `pause`, `
 recovery after a restart the same operation: a new driver reads the files and continues, and
 finished tasks are not repeated. `pause` lets running jobs finish; `abort` cancels them. With
 `isolation: worktree` the whole mission works in one worktree on branch `hufu/<mission>`. When the
-mission ends, the driver writes `report.md`.
+mission ends, the driver writes `report.md`, and only then saves the final state.
 
 ## 10. Tally checks
 

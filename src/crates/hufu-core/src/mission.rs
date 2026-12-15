@@ -881,9 +881,13 @@ impl Driver<'_> {
         self.ctx.home
     }
 
-    fn save(&mut self) {
+    fn touch(&mut self) {
         self.mission.heartbeat_at = Some(now_rfc3339());
         self.mission.active_s = self.base_active + self.began.elapsed().as_secs();
+    }
+
+    fn save(&mut self) {
+        self.touch();
         let _ = save(self.ctx.home, &self.mission);
     }
 
@@ -1551,10 +1555,12 @@ pub fn run(home: &Home, config: &Config, adapters: &dyn AdapterRegistry, id: &st
     }
     driver.mission.finished_at = Some(now_rfc3339());
     driver.mission.driver_pid = None;
-    driver.save();
-    driver.note("mission.finished", json!({"state": driver.mission.state.as_str(), "reason": driver.mission.reason}));
+    driver.touch();
+    // The report first: whoever waits for the mission may read it as soon as the state says it ended.
     let text = report(home, &driver.mission);
     let _ = store::write_atomic(&file(home, id, "report.md"), text.as_bytes());
+    driver.save();
+    driver.note("mission.finished", json!({"state": driver.mission.state.as_str(), "reason": driver.mission.reason}));
     Ok(driver.mission)
 }
 
@@ -1606,8 +1612,8 @@ pub fn abort(home: &Home, id: &str) -> Result<Mission> {
         mission.reason = Some("aborted".into());
         mission.finished_at = Some(now_rfc3339());
         mission.driver_pid = None;
-        save(home, &mission)?;
         let _ = store::write_atomic(&file(home, id, "report.md"), report(home, &mission).as_bytes());
+        save(home, &mission)?;
     }
     Ok(mission)
 }
@@ -1640,7 +1646,22 @@ pub enum Question {
 /// The questions a mission is waiting on the caller to answer. Empty for any other advisor, for
 /// a mission that ended or is being aborted, and for a question whose answer was given and not
 /// yet taken up.
+///
+/// The driver saves what an answer led to and then removes the answer. `mission` may have been
+/// read before that and the answer looked for after it, which makes an answered question look
+/// open, so what looks open is checked once more against the mission as it is on disk now.
 pub fn questions(home: &Home, mission: &Mission) -> Vec<Question> {
+    let mut open = open_questions(home, mission);
+    if !open.is_empty()
+        && let Ok(now) = load(home, &mission.id)
+    {
+        let still = open_questions(home, &now);
+        open.retain(|q| still.contains(q));
+    }
+    open
+}
+
+fn open_questions(home: &Home, mission: &Mission) -> Vec<Question> {
     if !mission.caller_advises() || mission.state.is_terminal() || file(home, &mission.id, "abort.request").exists() {
         return Vec::new();
     }
@@ -1893,6 +1914,35 @@ mod tests {
         std::fs::write(&path, "goal: x\nadvisors: [a]\n").unwrap();
         assert!(MissionSpec::from_file(&path).unwrap_err().message.contains("advisors"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_question_answered_after_the_mission_was_read_is_not_asked_again() {
+        let root = std::env::temp_dir().join(format!("hufu-questions-{}", new_id("t")));
+        let home = Home::at(&root);
+        let task = |state: &str| json!({"id": "t1", "title": "T", "agent": "codex", "state": state, "jobs": ["j_1"]});
+        let mission = |tasks: Value| -> Mission {
+            serde_json::from_value(json!({
+                "v": 1, "id": "m_1", "title": "T", "goal": "g", "advisor": CALLER, "executors": ["codex"],
+                "cwd": "/w", "workdir": "/w", "state": "running", "created_at": "2026-12-15T00:00:00Z", "tasks": tasks,
+                "policy": {"review": "always", "max_tier": "workspace-write", "acceptance_commands": [],
+                    "allowed_grants": [], "budgets": Budgets::default(), "max_parallel": 1},
+            }))
+            .unwrap()
+        };
+        std::fs::create_dir_all(home.mission("m_1")).unwrap();
+
+        let reviewing = mission(json!([task("reviewing")]));
+        save(&home, &reviewing).unwrap();
+        assert_eq!(questions(&home, &reviewing), [Question::Review { task: "t1".into(), job: "j_1".into() }]);
+        // The driver applied the answer and removed it after `reviewing` was read.
+        save(&home, &mission(json!([task("accepted")]))).unwrap();
+        assert!(questions(&home, &reviewing).is_empty() && !settled(&home, &reviewing));
+
+        let planning = mission(json!([]));
+        save(&home, &planning).unwrap();
+        assert_eq!(questions(&home, &planning), [Question::Plan]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
