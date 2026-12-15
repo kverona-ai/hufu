@@ -448,7 +448,15 @@ pub fn looks_like_auth_error(text: &str) -> bool {
         "not authenticated",
         "please run /login",
         "please log in",
+        "please login",
+        "run /login",
+        "login expired",
         "login required",
+        "failed to authenticate",
+        "invalid authentication",
+        "token revoked",
+        "token has expired",
+        "disabled organization",
         "unauthorized",
         "invalid api key",
         "no api key",
@@ -472,6 +480,12 @@ pub fn looks_like_rate_limit(text: &str) -> bool {
         "quota",
         "usage limit",
         "limit reached",
+        "ve hit your",
+        "spend limit",
+        "credit balance",
+        "credits required",
+        "limiting requests",
+        "rejected (429)",
         "overloaded",
         "resource_exhausted",
         "resource exhausted",
@@ -586,18 +600,28 @@ pub struct Collected {
     /// An error the agent was still dealing with when last heard of.
     retrying: Option<String>,
     pub structured: Option<Value>,
+    /// The answer as of the last finished turn, for agents that add to it in turns of their own.
+    pub answer: Option<String>,
+    /// What each tool call is about to do, for agents that report a refusal by the call's id.
+    pub calls: BTreeMap<String, Value>,
+    /// The ids of the calls recorded as refused.
+    pub refused: Vec<String>,
     pub touched: Vec<String>,
     pub retryable: bool,
     pub auth_required: bool,
+    pub rate_limited: bool,
     /// The run's tier and the adapter's capabilities, so that a refused action can say what would
     /// let it through ([`Collected::hint`]).
     pub hints: Option<(Tier, Capabilities)>,
+    /// The names of the MCP servers Hufu handed to the run.
+    pub servers: Vec<String>,
 }
 
 impl Collected {
     /// A collector for one run, which can say what would allow the actions it records as refused.
     pub fn for_run(req: &RunRequest, caps: Capabilities) -> Collected {
-        Collected { hints: Some((req.permission, caps)), ..Collected::default() }
+        let servers = req.mcp_servers.iter().map(|s| s.name.clone()).collect();
+        Collected { hints: Some((req.permission, caps)), servers, ..Collected::default() }
     }
 
     /// What would let a refused action of `kind` on `target` (a command line or a path) through
@@ -750,11 +774,11 @@ impl Collected {
                     None => "the agent was terminated by a signal".to_string(),
                 },
             };
-            let auth =
-                self.auth_required || looks_like_auth_error(&detail) || looks_like_auth_error(&ended.stderr_tail);
+            let auth = self.auth_required
+                || !self.rate_limited && (looks_like_auth_error(&detail) || looks_like_auth_error(&ended.stderr_tail));
             if auth {
                 fail(&mut out, reason::AUTH_REQUIRED, format!("{detail} ({login_hint})"));
-            } else if looks_like_rate_limit(&detail) || looks_like_rate_limit(&ended.stderr_tail) {
+            } else if self.rate_limited || looks_like_rate_limit(&detail) || looks_like_rate_limit(&ended.stderr_tail) {
                 out.retryable = true;
                 fail(&mut out, reason::RATE_LIMITED, detail);
             } else {

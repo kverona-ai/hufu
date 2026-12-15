@@ -571,11 +571,19 @@ impl Voice for Pi {
 struct Claude {
     session: String,
     denied: Vec<Value>,
-    /// With streamed input: the user messages this turn answers, and the running cost.
+    /// With streamed input: the user messages this turn answers.
     answered: Option<Vec<String>>,
+    /// What the session cost so far. A resumed session goes on from where it was, as with the
+    /// real one.
     cost: f64,
     /// The turn's `init` line is out.
     started: bool,
+}
+impl Claude {
+    fn new(resumed: bool, answered: Option<Vec<String>>) -> Claude {
+        let cost = if resumed { 0.02 } else { 0.0 };
+        Claude { session: String::new(), denied: Vec::new(), answered, cost, started: false }
+    }
 }
 impl Voice for Claude {
     fn start(&mut self, session: &str) {
@@ -748,8 +756,7 @@ fn control_ok(request_id: &str) {
 fn claude_live(argv: &[String]) -> i32 {
     let lines = Lines::start();
     let resumed = flag(argv, &["--resume"]);
-    let mut voice =
-        Claude { session: String::new(), denied: Vec::new(), answered: Some(Vec::new()), cost: 0.0, started: false };
+    let mut voice = Claude::new(resumed.is_some(), Some(Vec::new()));
     let mut waiting: Vec<(String, String)> = Vec::new();
     let mut closed = false;
     loop {
@@ -1781,10 +1788,7 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
                 return claude_live(rest);
             }
             let script = Script::new("claude", read_stdin(), None, flag(rest, &["--resume"]), rest);
-            perform(
-                &script,
-                &mut Claude { session: String::new(), denied: Vec::new(), answered: None, cost: 0.0, started: false },
-            )
+            perform(&script, &mut Claude::new(script.resumed.is_some(), None))
         }
         other => {
             eprintln!("unknown fake agent `{other}`; accepted: {}", FLAVORS.join(", "));
