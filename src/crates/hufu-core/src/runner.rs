@@ -264,10 +264,19 @@ impl JobSink<'_, '_> {
                 };
                 // The agent's tool calls have finished: the point where Claude Code hands over a
                 // message typed while it works. Stop here and continue the session with it.
-                if boundary
-                    && store::waiting_notes(self.shared.home, self.shared.id).iter().any(|n| n.mode != Delivery::Queue)
-                {
-                    self.shared.token().cancel(CancelReason::Redirect);
+                if boundary {
+                    let waiting = store::waiting_notes(self.shared.home, self.shared.id);
+                    if waiting.iter().any(|n| n.mode != Delivery::Queue) {
+                        // An interrupt the watchdog has not seen yet stops the turn here: it is
+                        // still an interrupt, and the next turn says so.
+                        if waiting.iter().any(|n| n.mode == Delivery::Interrupt) {
+                            let mut talk = lock(&self.shared.talk);
+                            if talk.stop_for_interrupt {
+                                talk.interrupted = true;
+                            }
+                        }
+                        self.shared.token().cancel(CancelReason::Redirect);
+                    }
                 }
             }
             Some(EventBody::RequesterMessage { id, status, .. }) if status == note_status::DELIVERED => {
