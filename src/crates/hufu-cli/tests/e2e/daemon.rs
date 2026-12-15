@@ -33,14 +33,16 @@ fn the_limit_on_concurrent_jobs_holds_without_a_daemon() {
 
     // A per-profile limit: two accounts may run side by side, one profile may not run twice.
     env.config(json!({"limits": {"max_concurrent_jobs": 4, "per_profile": {"codex": 1}}}));
-    let one = env.start(&["-a", "codex", "[[fake:slow=1500]]"]);
+    let one = env.start(&["-a", "codex", "[[fake:slow=4000]]"]);
     env.until(&one, "running", |s| s["state"] == "running");
     let two = env.start(&["-a", "codex", "again"]);
     let other = env.start(&["-a", "agy", "elsewhere"]);
-    env.hufu(&["wait", &other, "--timeout", "60s"]).expect(0);
-    assert_eq!(env.state(&one)["state"], "running", "another profile is not held back");
-    assert_eq!(env.state(&two)["state"], "queued");
-    env.hufu(&["wait", &one, &two, "--timeout", "60s"]).expect(0);
+    env.hufu(&["wait", &one, &two, &other, "--timeout", "60s"]).expect(0);
+    // Compared by their own times, not by when this test gets to look.
+    let (a, b, c) = (env.state(&one), env.state(&two), env.state(&other));
+    let time = |s: &Value, key: &str| s[key].as_str().unwrap().to_string();
+    assert!(time(&c, "started_at") < time(&a, "finished_at"), "another profile is not held back: {a} {c}");
+    assert!(time(&b, "started_at") >= time(&a, "finished_at"), "one profile does not run twice: {a} {b}");
 
     // A queued job can be cancelled before it ever starts.
     env.config(json!({"limits": {"max_concurrent_jobs": 1}}));

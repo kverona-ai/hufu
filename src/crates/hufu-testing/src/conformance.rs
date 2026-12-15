@@ -161,7 +161,10 @@ pub fn run_all(s: &Subject) -> Vec<(&'static str, Result<(), String>)> {
                 .map(|e| e.iter().any(|e| matches!(e, EventBody::PermissionDenied { .. })))
                 .unwrap_or(false);
             expect(!o.denied_actions.is_empty() && event, || {
-                format!("expected a denied action and a permission.denied event, got {:?}", o.denied_actions)
+                format!(
+                    "expected a denied action and a permission.denied event, got {:?} (event: {event}) from a run that ended {:?}/{:?}: {:?}",
+                    o.denied_actions, o.status, o.reason, o.detail
+                )
             })
         } else {
             Ok(())
