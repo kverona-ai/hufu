@@ -21,6 +21,7 @@ use hufu_contract::{
 use serde_json::Value;
 
 use crate::common::{self, Collected};
+use crate::own_rules::{self, Settings};
 
 const DEFAULT: &[&str] = &["kimi"];
 const INSTALL: &str = "install Kimi Code CLI: `curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash` (Windows: `irm https://code.kimi.com/kimi-code/install.ps1 | iex`), then run `kimi login`";
@@ -34,6 +35,25 @@ fn defines_model(profile: &Profile) -> bool {
     profile.env.iter().any(|v| v.eq_ignore_ascii_case(MODEL_FROM_ENV))
         || profile.env_from.keys().any(|v| v.eq_ignore_ascii_case(MODEL_FROM_ENV))
         || profile.vars.keys().any(|v| v.eq_ignore_ascii_case(MODEL_FROM_ENV))
+}
+
+/// What the user's own Kimi Code settings let an ACP session below `full-access` do without asking
+/// Hufu, for `hufu doctor`: `[[permission.rules]]` that allow, and a default mode that approves by
+/// itself (`read-only` sessions switch to plan mode instead). Print mode has only `full-access`.
+/// Checked in the source of Kimi Code 2.10.0.
+pub(crate) fn own_warnings(settings: &Settings) -> Vec<String> {
+    let config = own_rules::toml(&settings.read("config.toml"));
+    let mut wide: Vec<String> = own_rules::rows(&config, &["permission", "rules"], ["decision", "pattern"])
+        .into_iter()
+        .filter(|[decision, _]| decision.as_deref() == Some("allow"))
+        .filter_map(|[_, pattern]| pattern)
+        .filter(|rule| own_rules::widens(rule))
+        .collect();
+    if let Some(mode) = own_rules::value(&config, &["default_permission_mode"]).filter(|m| m == "yolo" || m == "auto") {
+        wide.push(format!("default_permission_mode {mode} (at workspace-write)"));
+    }
+    let scope = "Kimi Code's ACP sessions below full-access, which then do not ask Hufu";
+    common::grants_warning(&wide, &settings.shown("config.toml"), scope).into_iter().collect()
 }
 
 pub struct KimiCli;
@@ -274,6 +294,30 @@ pub(crate) fn parse_line(c: &mut Collected, sink: &dyn EventSink, line: &str) {
 mod tests {
     use super::*;
     use crate::common::testing::*;
+
+    #[test]
+    fn own_rules_and_modes_that_skip_the_question_are_reported() {
+        let config = r#"
+            default_permission_mode = "yolo"
+            [[permission.rules]]
+            decision = "allow"
+            pattern = "Bash(git push*)"
+            [[permission.rules]]
+            decision = "allow"
+            pattern = "Read"
+            [[permission.rules]]
+            decision = "deny"
+            pattern = "Bash(rm *)"
+        "#;
+        let warnings = own_warnings(&Settings::with(&[("config.toml", config)]));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].ends_with(": Bash(git push*), default_permission_mode yolo (at workspace-write)"),
+            "{warnings:?}"
+        );
+        let asks = Settings::with(&[("config.toml", "default_permission_mode = \"manual\"\n")]);
+        assert!(own_warnings(&asks).is_empty());
+    }
 
     #[test]
     fn model_aliases_come_from_config_toml() {

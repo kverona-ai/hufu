@@ -548,12 +548,26 @@ fn doctor_reports_the_state_of_the_installation() {
     std::fs::create_dir_all(&shared).unwrap();
     let grants = r#"{"userSettings":{"globalPermissionGrants":{"allow":["command(ls)","mcp(db_dbhub/execute_sql_prod)","mcp(db_dbhub/search_objects)"]}}}"#;
     std::fs::write(shared.join("config.json"), grants).unwrap();
+    // So do a command Codex may run outside its sandbox, and what Kimi Code does without asking.
+    let write = |file: &str, text: &str| {
+        let file = user_home.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write("codex-work/rules/default.rules", "prefix_rule(pattern=[\"git\", \"push\"], decision=\"allow\")\n");
+    write(".kimi-code/config.toml", "default_permission_mode = \"yolo\"\n");
+    let kimi = env.install("kimi");
     env.set("HOME", &user_home.to_string_lossy());
     env.set("USERPROFILE", &user_home.to_string_lossy());
     env.config(json!({"profiles": {
         "logged-out": {"adapter": "codex-cli", "command": [HUFU, "__fake-agent", "codex"], "env_from": {"OPENAI_API_KEY": "HUFU_TEST_KEY_THAT_IS_NOT_SET"}},
         "missing": {"adapter": "agy-cli", "command": ["hufu-no-such-agent-binary"]},
         "agy-mine": {"adapter": "agy-cli", "command": [HUFU, "__fake-agent", "agy"]},
+        "codex-work": {"adapter": "codex-cli", "command": [HUFU, "__fake-agent", "codex"], "home": user_home.join("codex-work")},
+        "kimi-asks": {"adapter": "acp", "command": [kimi, "acp"], "permission_requests": "verified"},
+        "kimi-full": {"adapter": "acp", "command": [kimi, "acp"]},
+        "kimi-other": {"adapter": "acp", "command": [kimi, "acp"], "permission_requests": "verified",
+            "vars": {"KIMI_CODE_HOME": user_home.join("kimi-other")}},
     }}));
     let (code, doc) = env.json(&["doctor"]);
     assert_eq!(code, 0, "{doc}");
@@ -576,6 +590,14 @@ fn doctor_reports_the_state_of_the_installation() {
     assert_eq!(warnings.len(), 1, "{doc}");
     assert!(warnings[0].contains("1 grant(s)") && warnings[0].ends_with(": mcp(db_dbhub/execute_sql_prod)"), "{doc}");
     assert!(strings(&doc["hints"]).iter().any(|h| h.contains("`agy-mine`") && h.contains("execute_sql_prod")), "{doc}");
+    let warnings = strings(&profile("codex-work")["warnings"]);
+    assert!(warnings.len() == 1 && warnings[0].ends_with(": command(git push)"), "{doc}");
+    // An ACP profile that only offers full access has no lower tier to widen.
+    let warnings = strings(&profile("kimi-asks")["warnings"]);
+    assert!(warnings.len() == 1 && warnings[0].contains(": default_permission_mode yolo"), "{doc}");
+    assert!(strings(&profile("kimi-full")["warnings"]).is_empty(), "{doc}");
+    // Nor has one whose agent is sent to another directory, without such settings.
+    assert!(strings(&profile("kimi-other")["warnings"]).is_empty(), "{doc}");
     let text = env.hufu(&["doctor"]).expect(0).stdout;
     assert!(text.contains("PROFILE") && text.contains("not installed") && text.contains("next steps"), "{text}");
 

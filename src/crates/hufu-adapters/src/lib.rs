@@ -14,6 +14,7 @@ pub mod cursor_cli;
 pub mod external;
 pub mod grok_cli;
 pub mod kimi_cli;
+pub mod own_rules;
 pub mod pi;
 
 use hufu_contract::{Adapter, AdapterRegistry};

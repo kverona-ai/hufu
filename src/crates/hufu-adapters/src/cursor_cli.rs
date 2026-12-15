@@ -25,6 +25,7 @@ use hufu_contract::{
 use serde_json::Value;
 
 use crate::common::{self, Collected};
+use crate::own_rules;
 
 const PRIMARY: &[&str] = &["cursor-agent"];
 const SHARED_NAME: &[&str] = &["agent"];
@@ -39,11 +40,8 @@ fn default_cmd() -> &'static [&'static str] {
 
 /// Cursor's CLI configuration file for this profile, as the configuration reference places it.
 fn config_file(profile: &Profile) -> Option<PathBuf> {
-    if let Some(home) = &profile.home {
-        return Some(common::expand_tilde(home).join("cli-config.json"));
-    }
-    if let Some(dir) = std::env::var_os("CURSOR_CONFIG_DIR").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(dir).join("cli-config.json"));
+    if let Some(dir) = common::named_dir(profile, "CURSOR_CONFIG_DIR") {
+        return Some(common::expand_tilde(&dir).join("cli-config.json"));
     }
     if cfg!(all(unix, not(target_os = "macos")))
         && let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty())
@@ -62,6 +60,16 @@ fn approves_everything(profile: &Profile) -> bool {
         .and_then(|v| v.get("approvalMode").and_then(Value::as_str).map(|m| m.eq_ignore_ascii_case("unrestricted")))
         .unwrap_or(false)
 }
+
+/// The `permissions.allow` entries of Cursor's configuration (`text`) that let a workspace-write run
+/// do more than edit the workspace: commands, MCP tools, and writes to paths outside it.
+fn widening(text: &str) -> Vec<String> {
+    let outside = |path: &str| path.starts_with(['/', '~']) || path.contains("..");
+    let mut wide = own_rules::from_json(text, "/permissions/allow");
+    wide.retain(|rule| rule.strip_prefix("Write(").is_none_or(outside));
+    wide
+}
+
 const FORBIDDEN: &[&str] = &["--force", "-f", "--yolo", "--mode", "--plan", "--sandbox", "--approve-mcps"];
 
 pub struct CursorCli;
@@ -117,6 +125,13 @@ impl Adapter for CursorCli {
                     probe.authenticated = Some(true);
                 }
                 probe.detail = Some(line);
+            }
+            if let Some(file) = config_file(profile)
+                && let Ok(text) = std::fs::read_to_string(&file)
+            {
+                let shown = file.display().to_string();
+                let scope = "Cursor's workspace-write runs";
+                probe.warnings.extend(common::grants_warning(&widening(&text), &shown, scope));
             }
         }
         probe
@@ -334,6 +349,13 @@ pub(crate) fn parse_line(c: &mut Collected, sink: &dyn EventSink, line: &str) {
 mod tests {
     use super::*;
     use crate::common::testing::*;
+
+    #[test]
+    fn allowed_commands_and_writes_outside_the_workspace_are_picked_out() {
+        let text = r#"{"permissions": {"allow": ["Shell(ls)", "Shell(git)", "Write(src/**)", "Write(/etc/**)",
+            "Write(../other/**)", "Read(**)", "Mcp(db:execute_sql)", "Mcp(db:list)"]}}"#;
+        assert_eq!(widening(text), ["Shell(git)", "Write(/etc/**)", "Write(../other/**)", "Mcp(db:execute_sql)"]);
+    }
 
     #[test]
     fn tiers_and_unsupported_effort() {

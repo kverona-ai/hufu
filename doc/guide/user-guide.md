@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented. The examples in it are checked by the test suite where they are files under `doc/examples/` |
-| **Last updated** | 2026-12-14 (runs below `full-access`, the same for every agent: agents that take per-run rules may use a few read-only shell commands, an agent that stops at approvals is told what it may do and its unfinished turns are continued up to three times, a refused action says what would allow it in Hufu's terms; `--add-dir` and `add_dirs` for more directories beside the workspace; exact change lists in a directory of repositories, a warning for jobs sharing a workspace, the daemon logs what it does; MCP calls run side by side, a slow one becomes a background task, tasks are checked every second; a message to a one-prompt-per-process agent restarts it; `hufu doctor` lists grants in an agent's own settings that can change things); 2026-12-09 (1.3.0: `hufu_wait` returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits as background tasks for Claude Code, `hufu logs -f` under Claude Code's Monitor tool, `hufu setup` after an update; 2026-12-08, 1.2.1: one-shot agents are stopped for a message the way Ctrl-C stops them; 1.2.0: talking to a running job with `hufu send` and `hufu_send`, the `codex-app` profile, `live_input`, a set lifetime for every job and file; 1.1.3: the caller as advisor, `hufu mission answer`, `hufu_mission_wait`, `hufu_mission_answer`; 1.1.2: automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
+| **Last updated** | 2026-12-15 (`hufu doctor` lists what your own rules allow beyond the lower tiers for every agent whose settings it can read, Codex, Grok Build, Cursor and verified ACP agents included, and what to do about it; what to check before `--verified`); 2026-12-14 (runs below `full-access`, the same for every agent: agents that take per-run rules may use a few read-only shell commands, an agent that stops at approvals is told what it may do and its unfinished turns are continued up to three times, a refused action says what would allow it in Hufu's terms; `--add-dir` and `add_dirs` for more directories beside the workspace; exact change lists in a directory of repositories, a warning for jobs sharing a workspace, the daemon logs what it does; MCP calls run side by side, a slow one becomes a background task, tasks are checked every second; a message to a one-prompt-per-process agent restarts it; `hufu doctor` lists grants in an agent's own settings that can change things); 2026-12-09 (1.3.0: `hufu_wait` returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits as background tasks for Claude Code, `hufu logs -f` under Claude Code's Monitor tool, `hufu setup` after an update; 2026-12-08, 1.2.1: one-shot agents are stopped for a message the way Ctrl-C stops them; 1.2.0: talking to a running job with `hufu send` and `hufu_send`, the `codex-app` profile, `live_input`, a set lifetime for every job and file; 1.1.3: the caller as advisor, `hufu mission answer`, `hufu_mission_wait`, `hufu_mission_answer`; 1.1.2: automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
 | **Related** | [Agent install guide](agent-install.md), [Deployment](../deployment/deployment.md), [Technical design](../technical/technical-design.md), [Adapter contract](../technical/adapter-contract.md) |
 
 Everything you can do with Hufu, from the first command to missions and computer use.
@@ -544,20 +544,59 @@ own terms.
 
 Antigravity's `--settings` file is your own `~/.gemini/antigravity-cli/settings.json` with the
 rules added to `permissions.allow`. Your own rules, `deny` and `ask` included, stay as they are.
-Grants in `~/.gemini/config/config.json`, which the Antigravity app shares with the CLI, apply to
-every run at every tier, MCP tools included. Hufu cannot narrow them, so keep a tool that changes
-data (a database write, for example) out of that list. `hufu doctor` lists the grants in an agent's
-own settings that can change things: shell commands beyond the read-only ones, file writes, and MCP
-tools whose names say they write, run or delete. Of a command it shows only the program and its
-subcommand, because a saved command line can hold a password. It reads Antigravity's shared grants and
-`~/.gemini/antigravity-cli/settings.json`, and the `permissions.allow` rules of Claude Code's
-`settings.json` (in the profile's `home` when it has one).
 
-ACP agents ask Hufu before each action, and Hufu answers by tier. Because that only protects you if
-the agent really asks, an ACP profile supports `full-access` only until you mark it as checked:
-`hufu profile set <name> --verified`. A verified ACP agent may run the read-only commands above at
-both lower tiers, and at `workspace-write` also the commands listed under the profile's
-`allow_execute`; `fetch` in that list allows web fetches at `workspace-write`.
+**Your own rules in an agent apply on top.** What you allowed in the agent itself, for example that
+`git push` needs no approval, also holds when Hufu runs that agent below `full-access`, and Hufu
+cannot narrow it. `hufu doctor` lists the rules that go beyond the lower tiers: shell commands other
+than the read-only ones above, file writes, MCP tools whose names say they write, run or delete, and
+rules for all the tools of an MCP server. It also lists settings with the same effect, such as a
+mode that approves by itself. Of a command it shows only the program and its subcommand, because a
+saved command line can hold a password. It looks in these places:
+
+| Agent | Where | What such a rule does to a run |
+|---|---|---|
+| Codex (`codex`, `codex-app`) | `rules/*.rules` and `config.toml` in `~/.codex` | An allowed command, or an MCP tool approved in advance, runs outside Codex's sandbox, at `read-only` too. `[sandbox_workspace_write]` can open the network or more directories to `workspace-write` |
+| Antigravity (`agy`) | `~/.gemini/config/config.json`, which the Antigravity app shares, and `~/.gemini/antigravity-cli/settings.json` | Allowed at every tier, MCP tools included |
+| Claude Code (`claude`) | `settings.json` in `~/.claude` | Allowed in Hufu's runs as in your own sessions |
+| Grok Build (`grok`) | `config.toml` and the answers saved under `sessions` in `~/.grok`; also Claude Code's `settings.json` and `settings.local.json` in `~/.claude`, which Grok reads too | Allowed at both lower tiers. On macOS and Linux it still runs inside Grok's sandbox |
+| Cursor (`cursor`) | `cli-config.json`, usually in `~/.cursor` | Allowed at `workspace-write` |
+| ACP agents marked verified (`acp`) | The files above for Antigravity and Grok Build, and `~/.kimi-code/config.toml` for Kimi Code | The agent acts without asking Hufu |
+
+For Codex, Grok Build and Kimi Code this was read in the agent's source code, not tried on a running
+agent. Cursor's CLI is closed source, so for Cursor it comes from the documentation only. When a
+profile gives the agent another directory, with `home` or with the agent's own variable in `vars`,
+`env_from` or `env`, `hufu doctor` looks there instead.
+
+What to do about a rule it lists:
+
+- Remove it in the agent when you do not need it there. An MCP tool that changes data, a database
+  write for example, is the first to go.
+- Or keep it for your own sessions and give Hufu a profile with its own `home` that does not have
+  the rule ([Several accounts of one agent](#several-accounts-of-one-agent)). That directory needs
+  its own login. An ACP profile has no `home`; set the agent's variable in its `vars` instead
+  (`KIMI_CODE_HOME`, `GROK_HOME`). Antigravity has no such directory, and Grok reads Claude Code's rules
+  from `~/.claude` whatever its `home` is, until its `config.toml` has `imported = true` under
+  `[claude_compat]`.
+- Or leave it, if you are content that a run below `full-access` can do this.
+
+`hufu doctor` does not read rules kept in a project, and it cannot tell that an MCP tool with a
+harmless name changes data. Kimi Code's print mode (`kimi`) has only `full-access`, so there is
+nothing to list. pi has no such rules, but at `read-only` the extensions you installed in it still
+load and run their own code, and one that registers a tool named `read` takes that tool's place.
+
+An ACP agent asks Hufu before an action that needs approval, and Hufu answers by tier. Because that
+only protects you if the agent really asks, an ACP profile supports `full-access` only until you
+mark it as checked: `hufu profile set <name> --verified`. A verified ACP agent may run the read-only
+commands above at both lower tiers, and at `workspace-write` also the commands listed under the
+profile's `allow_execute`; `fetch` in that list allows web fetches at `workspace-write`.
+
+What the agent's own rules allow, or a mode in which it approves by itself, never reaches Hufu. So
+before you use `--verified`, check two things: that the agent asks before it edits a file and before
+it runs a command, and that its own settings have no allow rules and no such mode that you do not
+want in a job. For Antigravity, Grok Build and Kimi Code `hufu doctor` reads those settings once the
+profile is marked; for every other ACP agent you have to look yourself. Goose and OpenCode approve
+nearly everything by default, and Qwen Code starts in a mode that approves by itself in a trusted
+folder.
 
 ### Model and effort
 

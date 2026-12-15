@@ -271,7 +271,8 @@ pub fn in_git_repo(dir: &Path) -> bool {
 }
 
 /// A doctor warning about grants in an agent's own settings that Hufu cannot narrow: `wide`, the
-/// grants that can change things, found in `file`, which apply to `scope`. `None` when there are none.
+/// grants that go beyond Hufu's lower tiers (see [`crate::own_rules`]), found in `file`, which apply
+/// to `scope`. `None` when there are none.
 pub fn grants_warning(wide: &[String], file: &str, scope: &str) -> Option<String> {
     const SHOWN: usize = 8;
     if wide.is_empty() {
@@ -282,7 +283,7 @@ pub fn grants_warning(wide: &[String], file: &str, scope: &str) -> Option<String
         list.push_str(&format!(" and {} more", wide.len() - SHOWN));
     }
     Some(format!(
-        "{} grant(s) in {file} can change things and apply to {scope}; Hufu cannot narrow them: {list}",
+        "{} grant(s) in {file} go beyond Hufu's lower tiers and apply to {scope}; Hufu cannot narrow them: {list}",
         wide.len()
     ))
 }
@@ -296,7 +297,9 @@ fn shown_grant(grant: &str) -> String {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_string(),
     };
-    let Some((kind, rest)) = grant.split_once('(').filter(|(kind, _)| matches!(*kind, "command" | "Bash")) else {
+    const COMMANDS: &[&str] = &["command", "bash", "shell", "unsandboxed"];
+    let command = |kind: &str| COMMANDS.contains(&kind.to_ascii_lowercase().as_str());
+    let Some((kind, rest)) = grant.split_once('(').filter(|(kind, _)| command(kind)) else {
         return cut(grant);
     };
     let line = rest.strip_suffix(')').unwrap_or(rest).trim();
@@ -448,16 +451,25 @@ pub fn looks_like_rate_limit(text: &str) -> bool {
     .any(|needle| t.contains(needle))
 }
 
-/// The directory that holds this profile's agent login: the profile's `home`, the agent's own
-/// variable, or a default under the user's home directory.
+/// The directory that holds this profile's agent login and settings: the one the profile names
+/// ([`named_dir`]), or a default under the user's home directory.
 pub fn agent_home(profile: &Profile, var: &str, default_dir: &str) -> Option<PathBuf> {
-    if let Some(home) = &profile.home {
-        return Some(expand_tilde(home));
-    }
-    if let Some(v) = std::env::var_os(var).filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(v));
-    }
-    home_dir().map(|h| h.join(default_dir))
+    named_dir(profile, var).map(|d| expand_tilde(&d)).or_else(|| home_dir().map(|h| h.join(default_dir)))
+}
+
+/// The agent's directory as the profile names it: its `home`, or the agent's own variable `var`
+/// when the profile hands that to the agent. A job's agent does not get the variable from Hufu's
+/// own environment otherwise, so a value that is only set there does not count.
+pub fn named_dir(profile: &Profile, var: &str) -> Option<String> {
+    named_dir_in(profile, var, |name| std::env::var(name).ok())
+}
+
+fn named_dir_in(profile: &Profile, var: &str, env: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let passed = || profile.env.iter().any(|name| name.eq_ignore_ascii_case(var)).then(|| env(var)).flatten();
+    let value = profile.home.clone();
+    let value = value.or_else(|| profile.vars.get(var).cloned());
+    let value = value.or_else(|| profile.env_from.get(var).and_then(|source| env(source))).or_else(passed);
+    value.filter(|v| !v.is_empty())
 }
 
 /// Text that means "blocked by a sandbox or permission rule".
@@ -827,6 +839,26 @@ mod tests {
     use hufu_contract::Tier;
 
     #[test]
+    fn the_agents_directory_is_the_one_the_agent_is_given() {
+        let env = |name: &str| match name {
+            "CODEX_HOME" => Some("/shell".to_string()),
+            "WORK_HOME" => Some("/work".to_string()),
+            _ => None,
+        };
+        let dir = |p: &Profile| named_dir_in(p, "CODEX_HOME", env);
+        let mut p = Profile { adapter: "codex-cli".into(), ..Default::default() };
+        assert_eq!(dir(&p), None, "set in the shell, but not passed on");
+        p.env = vec!["CODEX_HOME".into()];
+        assert_eq!(dir(&p).as_deref(), Some("/shell"));
+        p.env_from.insert("CODEX_HOME".into(), "WORK_HOME".into());
+        assert_eq!(dir(&p).as_deref(), Some("/work"));
+        p.vars.insert("CODEX_HOME".into(), "/vars".into());
+        assert_eq!(dir(&p).as_deref(), Some("/vars"));
+        p.home = Some("~/mine".into());
+        assert_eq!(dir(&p).as_deref(), Some("~/mine"));
+    }
+
+    #[test]
     fn a_grant_is_shown_without_what_was_typed_after_the_program() {
         for (grant, shown) in [
             ("command(git push)", "command(git push)"),
@@ -837,6 +869,8 @@ mod tests {
             ("Bash(mysql -ps3cret -e 'drop table t' && ls)", "Bash(mysql …)"),
             ("Bash(make TOKEN=s3cret deploy)", "Bash(…)"),
             ("Bash(git -c http.extraHeader=s3cret push)", "Bash(git …)"),
+            ("Shell(curl -u me:s3cret x)", "Shell(curl …)"),
+            ("unsandboxed(psql -W s3cret)", "unsandboxed(psql …)"),
             ("Bash", "Bash"),
             ("write_file(/Users/me/.zshrc)", "write_file(/Users/me/.zshrc)"),
             ("mcp(db/execute_sql)", "mcp(db/execute_sql)"),

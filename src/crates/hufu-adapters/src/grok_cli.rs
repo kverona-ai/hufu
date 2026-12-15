@@ -25,6 +25,7 @@ use hufu_contract::{
 use serde_json::Value;
 
 use crate::common::{self, Collected};
+use crate::own_rules::{self, Settings};
 
 const DEFAULT: &[&str] = &["grok"];
 const INSTALL: &str = "install Grok Build: `curl -fsSL https://x.ai/cli/unified/install.sh | bash` (Windows: `irm https://x.ai/cli/unified/install.ps1 | iex`), then run `grok login` (`grok login --device-auth` on a machine without a browser)";
@@ -47,6 +48,105 @@ const READ_RULES: &[&str] = &["Read", "Grep"];
 /// Whether Grok's sandbox exists on this platform (Seatbelt on macOS, Landlock on Linux).
 fn has_sandbox() -> bool {
     cfg!(any(target_os = "macos", target_os = "linux"))
+}
+
+/// How Hufu talks to Grok: headless runs name a permission mode and a sandbox, an ACP session
+/// (`grok agent stdio`) does neither.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Entry {
+    Headless,
+    Acp,
+}
+
+/// What the user's own settings let a Grok run below `full-access` do beyond its tier, for `hufu
+/// doctor`: Grok's allow rules and switches, the answers it saved, and Claude Code's rules, which
+/// Grok reads too until they are imported. Checked in Grok Build's source of 2026-09-29.
+pub(crate) fn own_warnings(grok: &Settings, claude: &Settings, entry: Entry) -> Vec<String> {
+    let config = own_rules::toml(&grok.read("config.toml"));
+    let set = |parts: &[&str], value: &str| own_rules::value(&config, parts).as_deref() == Some(value);
+    let list = |entries: &[own_rules::Entry], parts: &[&str]| -> Vec<String> {
+        entries.iter().filter(|e| e.is(parts)).flat_map(|e| own_rules::words(&e.value)).collect()
+    };
+    let mut own = list(&config, &["permission", "allow"]);
+    for [action, tool, pattern] in own_rules::rows(&config, &["permission", "rules"], ["action", "tool", "pattern"]) {
+        if action.as_deref() == Some("allow") {
+            let tool = tool.unwrap_or_else(|| "any".into());
+            own.push(pattern.map_or(tool.clone(), |p| format!("{tool}({p})")));
+        }
+    }
+    own.retain(|rule| own_rules::widens(rule));
+    match entry {
+        // `auto_allow_bash` counts while a sandbox profile is on, which the lower tiers turn on
+        // where Grok has a sandbox.
+        Entry::Headless if has_sandbox() && set(&["sandbox", "auto_allow_bash"], "true") => {
+            own.push("auto_allow_bash".into())
+        }
+        Entry::Acp => {
+            let mode = ["permission_mode", "approval_mode"].iter().find_map(|k| own_rules::value(&config, &["ui", k]));
+            match mode.as_deref() {
+                Some(mode @ ("always-approve" | "bypassPermissions")) => own.push(format!("permission mode {mode}")),
+                None if set(&["ui", "yolo"], "true") => own.push("yolo".into()),
+                _ => {}
+            }
+        }
+        Entry::Headless => {}
+    }
+
+    let mut saved = Vec::new();
+    for project in grok.list("sessions") {
+        for file in grok.list(&format!("sessions/{project}")) {
+            if !(file.starts_with("permission") && file.ends_with(".toml")) {
+                continue;
+            }
+            let state = own_rules::toml(&grok.read(&format!("sessions/{project}/{file}")));
+            for (key, before, after) in [
+                ("allowed_bash_commands", "Bash(", ")"),
+                ("allowed_bash_globs", "Bash(", ")"),
+                ("allowed_mcp_tools", "MCPTool(", ")"),
+                ("allowed_mcp_servers", "MCPTool(", "__*)"),
+            ] {
+                saved.extend(list(&state, &[key]).iter().map(|name| format!("{before}{name}{after}")));
+            }
+            if own_rules::value(&state, &["allow_bash_execute"]).as_deref() == Some("true") {
+                saved.push("Bash".into());
+            }
+        }
+    }
+    saved.retain(|rule| own_rules::widens(rule));
+
+    let mut shared = Vec::new();
+    if !set(&["claude_compat", "imported"], "true") {
+        for file in ["settings.json", "settings.local.json"] {
+            let text = claude.read(file);
+            shared.extend(own_rules::from_json(&text, "/permissions/allow"));
+            let settings: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            if let Some(mode @ ("bypassPermissions" | "acceptEdits")) =
+                settings.pointer("/permissions/defaultMode").and_then(Value::as_str)
+            {
+                shared.push(format!("defaultMode {mode}"));
+            }
+        }
+    }
+
+    let confined = if entry == Entry::Headless && has_sandbox() { ", inside Grok's sandbox" } else { "" };
+    let below = format!("every Grok run below full-access{confined}");
+    [
+        common::grants_warning(&own, &grok.shown("config.toml"), &below),
+        common::grants_warning(&saved, &grok.shown("sessions"), "Grok's runs in the project each was saved in"),
+        common::grants_warning(
+            &shared,
+            &format!("Claude Code's {}, which Grok reads too,", claude.shown("settings.json")),
+            &below,
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// [`own_warnings`] for a profile's Grok.
+pub(crate) fn warnings_for(profile: &Profile, entry: Entry) -> Vec<String> {
+    own_warnings(&Settings::of(profile, "GROK_HOME", ".grok"), &Settings::in_home(".claude"), entry)
 }
 
 pub struct GrokCli;
@@ -81,6 +181,7 @@ impl Adapter for GrokCli {
                         .into(),
                 );
             }
+            probe.warnings = warnings_for(profile, Entry::Headless);
         }
         probe
     }
@@ -290,6 +391,51 @@ mod tests {
 
     fn pairs(args: &[String]) -> Vec<(String, String)> {
         args.windows(2).map(|w| (w[0].clone(), w[1].clone())).collect()
+    }
+
+    #[test]
+    fn own_rules_saved_answers_and_claudes_rules_are_reported() {
+        let config = r#"
+            [ui]
+            yolo = true
+            [permission]
+            allow = ["Bash(cargo *)", "Read", "MCPTool(db__list)"]
+            [[permission.rules]]
+            action = "allow"
+            tool = "mcp"
+            pattern = "db__*"
+            [[permission.rules]]
+            action = "deny"
+            tool = "bash"
+            [sandbox]
+            auto_allow_bash = true
+        "#;
+        let grok = Settings::with(&[
+            ("config.toml", config),
+            (
+                "sessions/%2Fw/permission.toml",
+                "allowed_bash_commands = [\"git push\", \"ls\"]\nallowed_mcp_servers = [\"web\"]\n",
+            ),
+            ("sessions/%2Fw/summary.json", "{}"),
+        ]);
+        let claude = Settings::with(&[(
+            "settings.json",
+            r#"{"permissions": {"allow": ["Bash(make:*)", "Bash(ls:*)"], "defaultMode": "acceptEdits"}}"#,
+        )]);
+        let warnings = own_warnings(&grok, &claude, Entry::Headless);
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        let bash = if has_sandbox() { ", auto_allow_bash" } else { "" };
+        assert!(warnings[0].ends_with(&format!(": Bash(cargo *), mcp(db__*){bash}")), "{warnings:?}");
+        assert!(warnings[1].ends_with(": Bash(git push), MCPTool(web__*)"), "{warnings:?}");
+        assert!(warnings[2].contains("Claude Code's ~/agent/settings.json"), "{warnings:?}");
+        assert!(warnings[2].ends_with(": Bash(make:*), defaultMode acceptEdits"), "{warnings:?}");
+        // An ACP session names no mode of its own, so the configured one counts; and no sandbox.
+        let acp = own_warnings(&grok, &claude, Entry::Acp);
+        assert!(acp[0].ends_with(": Bash(cargo *), mcp(db__*), yolo") && !acp[0].contains("sandbox"), "{acp:?}");
+
+        // Once Claude Code's settings are imported, Grok no longer reads them.
+        let imported = Settings::with(&[("config.toml", "[claude_compat]\nimported = true\n")]);
+        assert!(own_warnings(&imported, &claude, Entry::Headless).is_empty());
     }
 
     #[test]

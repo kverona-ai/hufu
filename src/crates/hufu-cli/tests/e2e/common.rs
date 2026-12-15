@@ -115,15 +115,10 @@ impl Env {
     }
 
     fn install_agents(&mut self, programs: &[&str]) -> PathBuf {
-        let bin = self.root.join("bin");
         let user_home = self.root.join("user-home");
-        std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&user_home).unwrap();
         for program in programs {
-            let target = bin.join(format!("{program}{}", std::env::consts::EXE_SUFFIX));
-            if !target.exists() && std::fs::hard_link(HUFU, &target).is_err() {
-                std::fs::copy(HUFU, &target).unwrap();
-            }
+            self.install(program);
         }
         self.set("HOME", &user_home.to_string_lossy());
         self.set("USERPROFILE", &user_home.to_string_lossy());
@@ -141,7 +136,29 @@ impl Env {
         ] {
             self.unset.push(var.to_string());
         }
-        bin
+        self.root.join("bin")
+    }
+
+    /// Puts a program of this name, really the binary under test, into the environment's `bin`
+    /// directory and returns its path.
+    ///
+    /// On Unix it is a symbolic link, never a hard link. macOS checks a program as it starts and
+    /// asks for its file by name, and for a file with several names that can be any of them. With a
+    /// hard link in a directory that a finished test had just removed, it did not find the file and
+    /// killed whatever another test was starting from the same binary.
+    pub fn install(&self, program: &str) -> PathBuf {
+        let bin = self.root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let target = bin.join(format!("{program}{}", std::env::consts::EXE_SUFFIX));
+        if !target.exists() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(HUFU, &target).unwrap();
+            #[cfg(windows)]
+            if std::fs::hard_link(HUFU, &target).is_err() {
+                std::fs::copy(HUFU, &target).unwrap();
+            }
+        }
+        target
     }
 
     pub fn command(&self, cwd: &Path) -> Command {
@@ -226,6 +243,17 @@ impl Env {
             assert!(started.elapsed() < Duration::from_secs(60), "{job} never reached: {what}; last state: {state}");
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+
+    /// Polls until the job's agent runs, and returns the state file, which holds the pids of the
+    /// runner and the agent. The job is already `running` a moment before its agent has started.
+    pub fn until_agent_runs(&self, job: &str) -> Value {
+        let file = self.job_file(job, "state.json");
+        let read = || std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        self.until(job, "its agent runs", |s| {
+            s["state"] == "running" && s["last_activity"].is_string() && read().is_some_and(|f| f["agent_pid"].is_u64())
+        });
+        read().unwrap()
     }
 
     pub fn job_file(&self, job: &str, name: &str) -> PathBuf {
