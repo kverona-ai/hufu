@@ -1,5 +1,6 @@
 //! Helpers shared by the headless CLI adapters.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -17,6 +18,25 @@ use serde_json::Value;
 pub struct Program {
     pub path: PathBuf,
     pub prefix: Vec<String>,
+    /// The environment a job of the profile gets. Its helper commands run in the same one, so that
+    /// a login they report is the login a job will find.
+    pub env: BTreeMap<String, String>,
+}
+
+impl Program {
+    /// Whether a job of the profile gets the variable `name`, with a value.
+    pub fn has_env(&self, name: &str) -> bool {
+        self.env.iter().any(|(k, v)| k.eq_ignore_ascii_case(name) && !v.trim().is_empty())
+    }
+
+    /// Runs `<agent> <args>` briefly, for its output and exit code.
+    pub fn ask(&self, args: &[&str], timeout: Duration) -> Option<proc::Captured> {
+        let mut cmd = proc::command_for(&self.path);
+        cmd.args(&self.prefix).args(args);
+        cmd.env_clear();
+        cmd.envs(&self.env);
+        proc::run_capture(cmd, timeout).ok()
+    }
 }
 
 /// The command a profile runs: its own `command`, or the adapter's default.
@@ -24,26 +44,22 @@ pub fn command_of(profile: &Profile, default: &[&str]) -> Vec<String> {
     if profile.command.is_empty() { default.iter().map(|s| s.to_string()).collect() } else { profile.command.clone() }
 }
 
-/// Finds the agent executable. `path_var` is the `PATH` the agent itself will see.
-pub fn resolve(profile: &Profile, default: &[&str], path_var: Option<&str>) -> Result<Program, String> {
+/// Finds the agent executable on the `PATH` of `env`, the environment the agent itself will see.
+pub fn resolve(profile: &Profile, default: &[&str], env: &BTreeMap<String, String>) -> Result<Program, String> {
     let command = command_of(profile, default);
     let name = command.first().cloned().unwrap_or_default();
-    let found = match path_var {
+    let found = match env_path(env) {
         Some(p) => proc::which_in(&name, Some(std::ffi::OsStr::new(p))),
         None => proc::which(&name),
     };
     match found {
-        Some(path) => Ok(Program { path, prefix: command[1..].to_vec() }),
+        Some(path) => Ok(Program { path, prefix: command[1..].to_vec(), env: env.clone() }),
         None => Err(format!("`{name}` was not found on PATH")),
     }
 }
 
-fn path_of(req: &RunRequest) -> Option<&str> {
-    env_path(&req.env)
-}
-
 /// The `PATH` in an agent environment, whatever its case (Windows spells it `Path`).
-pub fn env_path(env: &std::collections::BTreeMap<String, String>) -> Option<&str> {
+pub fn env_path(env: &BTreeMap<String, String>) -> Option<&str> {
     env.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|(_, v)| v.as_str())
 }
 
@@ -54,7 +70,7 @@ pub fn command_from_plan(
     req: &RunRequest,
     plan: &LaunchPlan,
 ) -> Result<Command, String> {
-    let program = resolve(profile, default, path_of(req))?;
+    let program = resolve(profile, default, &req.env)?;
     let mut cmd = proc::command_for(&program.path);
     // `plan.args` already starts with the profile's prefix arguments.
     cmd.args(&plan.args);
@@ -92,16 +108,20 @@ pub fn check_extra_args(profile: &Profile, forbidden: &[&str]) -> Result<(), Ada
 
 /// Runs `<agent> <args>` briefly and returns the first non-empty line it printed.
 pub fn first_line(program: &Program, args: &[&str], timeout: Duration) -> Option<String> {
-    let mut cmd = proc::command_for(&program.path);
-    cmd.args(&program.prefix).args(args);
-    let out = proc::run_capture(cmd, timeout).ok()?;
+    let out = program.ask(args, timeout)?;
     let text = if out.stdout.trim().is_empty() { out.stderr } else { out.stdout };
     text.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_string)
 }
 
-/// The usual probe: is the binary on PATH, and what does `--version` say.
-pub fn probe_cli(profile: &Profile, default: &[&str], install_hint: &str) -> (ProbeResult, Option<Program>) {
-    match resolve(profile, default, None) {
+/// The usual probe: is the binary on PATH, and what does `--version` say. `home_var` is the
+/// adapter's own ([`hufu_contract::Adapter::home_var`]).
+pub fn probe_cli(
+    profile: &Profile,
+    default: &[&str],
+    home_var: Option<&str>,
+    install_hint: &str,
+) -> (ProbeResult, Option<Program>) {
+    match resolve(profile, default, &proc::profile_env(profile, home_var)) {
         Err(detail) => (
             ProbeResult {
                 installed: false,
@@ -123,6 +143,20 @@ pub fn probe_cli(profile: &Profile, default: &[&str], install_hint: &str) -> (Pr
                 Some(program),
             )
         }
+    }
+}
+
+/// What an agent's own login check says by its exit code: 0 when logged in, 1 when not. Its
+/// output is not looked at, as it may name the account. A version that does not know the command
+/// answers with another code, or with 1 and a complaint about the command.
+pub fn logged_in(program: &Program, check: &[&str]) -> Option<bool> {
+    let out = program.ask(check, Duration::from_secs(15))?;
+    let unknown = ["unknown", "unrecognized", "unexpected", "not defined"];
+    let complaint = out.stderr.to_ascii_lowercase();
+    match out.code {
+        Some(0) => Some(true),
+        Some(1) if !unknown.iter().any(|u| complaint.contains(u)) => Some(false),
+        _ => None,
     }
 }
 
@@ -150,12 +184,12 @@ pub fn grok_unified(version: &str) -> bool {
 pub fn run_listing(
     profile: &Profile,
     default: &[&str],
-    env: &std::collections::BTreeMap<String, String>,
+    env: &BTreeMap<String, String>,
     cwd: &Path,
     args: &[&str],
     timeout: Duration,
 ) -> Result<(String, String), AdapterError> {
-    let program = resolve(profile, default, env_path(env)).map_err(AdapterError)?;
+    let program = resolve(profile, default, env).map_err(AdapterError)?;
     let shown = std::iter::once(command_of(profile, default)[0].clone())
         .chain(program.prefix.iter().cloned())
         .chain(args.iter().map(|a| a.to_string()))
@@ -410,10 +444,19 @@ pub fn looks_like_auth_error(text: &str) -> bool {
     [
         "authentication required",
         "not logged in",
+        "not signed in",
         "not authenticated",
         "please run /login",
         "please log in",
+        "please login",
+        "run /login",
+        "login expired",
         "login required",
+        "failed to authenticate",
+        "invalid authentication",
+        "token revoked",
+        "token has expired",
+        "disabled organization",
         "unauthorized",
         "invalid api key",
         "no api key",
@@ -437,6 +480,12 @@ pub fn looks_like_rate_limit(text: &str) -> bool {
         "quota",
         "usage limit",
         "limit reached",
+        "ve hit your",
+        "spend limit",
+        "credit balance",
+        "credits required",
+        "limiting requests",
+        "rejected (429)",
         "overloaded",
         "resource_exhausted",
         "resource exhausted",
@@ -543,22 +592,36 @@ pub struct Collected {
     pub final_message: Option<String>,
     pub session: Option<String>,
     pub usage: Usage,
+    /// Figures the agent counts for its whole session, earlier runs included.
+    pub session_usage: Usage,
     pub denied: Vec<DeniedAction>,
     /// An error the agent itself reported.
     pub error: Option<String>,
+    /// An error the agent was still dealing with when last heard of.
+    retrying: Option<String>,
     pub structured: Option<Value>,
+    /// The answer as of the last finished turn, for agents that add to it in turns of their own.
+    pub answer: Option<String>,
+    /// What each tool call is about to do, for agents that report a refusal by the call's id.
+    pub calls: BTreeMap<String, Value>,
+    /// The ids of the calls recorded as refused.
+    pub refused: Vec<String>,
     pub touched: Vec<String>,
     pub retryable: bool,
     pub auth_required: bool,
+    pub rate_limited: bool,
     /// The run's tier and the adapter's capabilities, so that a refused action can say what would
     /// let it through ([`Collected::hint`]).
     pub hints: Option<(Tier, Capabilities)>,
+    /// The names of the MCP servers Hufu handed to the run.
+    pub servers: Vec<String>,
 }
 
 impl Collected {
     /// A collector for one run, which can say what would allow the actions it records as refused.
     pub fn for_run(req: &RunRequest, caps: Capabilities) -> Collected {
-        Collected { hints: Some((req.permission, caps)), ..Collected::default() }
+        let servers = req.mcp_servers.iter().map(|s| s.name.clone()).collect();
+        Collected { hints: Some((req.permission, caps)), servers, ..Collected::default() }
     }
 
     /// What would let a refused action of `kind` on `target` (a command line or a path) through
@@ -634,6 +697,23 @@ impl Collected {
         self.error = Some(message.to_string());
     }
 
+    /// An error the agent deals with itself, such as a lost connection it opens again. It fails
+    /// the run only if the agent ends without saying that it got over it ([`Self::recovered`]).
+    pub fn retrying(&mut self, sink: &dyn EventSink, message: &str) {
+        self.flush(sink);
+        sink.emit(EventBody::warning(message));
+        self.retrying = Some(message.to_string());
+    }
+
+    pub fn recovered(&mut self) {
+        self.retrying = None;
+    }
+
+    /// Whether the run would fail if the agent stopped here.
+    pub fn failing(&self) -> bool {
+        self.error.is_some() || self.retrying.is_some()
+    }
+
     pub fn touch(&mut self, path: &str) {
         if !path.is_empty() && !self.touched.iter().any(|p| p == path) {
             self.touched.push(path.to_string());
@@ -652,9 +732,12 @@ impl Collected {
         if let Some(text) = self.pending.take() {
             sink.emit(EventBody::message(text, true));
         }
-        if !self.usage.is_empty() {
+        // With running totals only the runner knows what this run used, and it reports that.
+        let session_usage = (!self.session_usage.is_empty()).then(|| self.session_usage.clone());
+        if !self.usage.is_empty() && session_usage.is_none() {
             sink.emit(EventBody::Usage { usage: self.usage.clone() });
         }
+        self.error = self.error.take().or(self.retrying.take());
         let session = self.session.take().map(|id| SessionRef { id, resumable });
         let usage = if self.usage.is_empty() { None } else { Some(self.usage.clone()) };
         let mut out = RunOutcome {
@@ -666,6 +749,7 @@ impl Collected {
             denied_actions: std::mem::take(&mut self.denied),
             session,
             usage,
+            session_usage,
             exit_code: ended.exit_code,
             retryable: self.retryable,
             touched_paths: std::mem::take(&mut self.touched),
@@ -695,11 +779,11 @@ impl Collected {
                     None => "the agent was terminated by a signal".to_string(),
                 },
             };
-            let auth =
-                self.auth_required || looks_like_auth_error(&detail) || looks_like_auth_error(&ended.stderr_tail);
+            let auth = self.auth_required
+                || !self.rate_limited && (looks_like_auth_error(&detail) || looks_like_auth_error(&ended.stderr_tail));
             if auth {
                 fail(&mut out, reason::AUTH_REQUIRED, format!("{detail} ({login_hint})"));
-            } else if looks_like_rate_limit(&detail) || looks_like_rate_limit(&ended.stderr_tail) {
+            } else if self.rate_limited || looks_like_rate_limit(&detail) || looks_like_rate_limit(&ended.stderr_tail) {
                 out.retryable = true;
                 fail(&mut out, reason::RATE_LIMITED, detail);
             } else {
@@ -728,6 +812,26 @@ impl Collected {
         }
         out
     }
+}
+
+/// Fails a run whose turn ended for another reason than the agent being done. `stop` is ACP's stop
+/// reason, which Grok Build's own output uses too; a new one Hufu does not know counts as a failure.
+/// A run that failed or was cancelled for a reason of its own keeps that.
+pub fn check_stop_reason(out: &mut RunOutcome, stop: &str) {
+    let own = matches!(out.reason.as_deref(), Some(r) if r != reason::EMPTY_OUTPUT && r != reason::INVALID_OUTPUT);
+    if stop == "end_turn" || own {
+        return;
+    }
+    let why = match stop {
+        "refusal" => reason::REFUSAL,
+        "max_tokens" => reason::MAX_TOKENS,
+        "max_turn_requests" => reason::MAX_TURNS,
+        _ => reason::AGENT_ERROR,
+    };
+    out.status = RunStatus::Failed;
+    out.reason = Some(why.to_string());
+    out.detail = Some(format!("the agent stopped with `{stop}`"));
+    out.structured_output = None;
 }
 
 /// Runs a planned one-shot CLI invocation and feeds each output line to `on_line`.
@@ -823,6 +927,7 @@ pub mod testing {
             add_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             scratch_dir: std::env::temp_dir(),
+            inactivity: std::time::Duration::from_secs(600),
             mailbox: None,
         }
     }

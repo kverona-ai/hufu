@@ -30,9 +30,9 @@ Use the `hufu_*` MCP tools when they are available. The `hufu` command line does
      Wait next for the ids in `pending`.
    - In Claude Code's main conversation the call moves to the background at once, and its outcome
      arrives as a task notification when a job ends. Go on with other work; do not poll in a loop.
-   - Where it is answered in place instead (a subagent, `claude -p`, another host), the answer
-     comes after `timeout_s` (50 s by default) at the latest, with `wait_timed_out: true` if
-     nothing ended: call it again.
+   - Where it is answered in place instead (`claude -p`, an older Claude Code, a subagent in some
+     sessions, another host), the answer comes after `timeout_s` (50 s by default) at the latest,
+     with `wait_timed_out: true` if nothing ended: call it again.
    - `hufu_status` looks without waiting. To watch a job live, run `hufu logs <job> -f` with the
      Monitor tool: each event line reaches you as it happens, and the command ends with the job.
      `| grep --line-buffered -E 'state|answer|denied|error|warning'` keeps only the news.

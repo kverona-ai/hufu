@@ -11,7 +11,9 @@
 //! mode a run gets without `--mode` depends on the user's settings and on the CLI version
 //! (`agentMode` defaults to `auto` where that is available since v1.5.7). Below full-access every
 //! run gets `--settings` with the run's allowed commands (`RunRequest::allowed_commands`) as
-//! `command(...)` rules. `agy acp` is driven by the generic ACP adapter instead.
+//! `command(...)` rules, and with the approval settings of its tier: the user's own `toolPermission`
+//! counts in every execution mode, so `always-proceed` there let a read-only run write anywhere
+//! (seen with 1.5.31). `agy acp` is driven by the generic ACP adapter instead.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -27,7 +29,8 @@ use crate::common::{self, Collected};
 use crate::own_rules::{self, Settings};
 
 const DEFAULT: &[&str] = &["agy"];
-const INSTALL: &str = "install Antigravity CLI: `curl -fsSL https://antigravity.google/cli/install.sh | bash`, then run `agy` once interactively to sign in";
+const INSTALL: &str =
+    "install Antigravity CLI: `curl -fsSL https://antigravity.google/cli/install.sh | bash`, then run `agy login`";
 // `--settings` takes per-run settings, including `permissions.allow` and `agentMode`.
 const FORBIDDEN: &[&str] = &["--dangerously-skip-permissions", "--sandbox", "--mode", "--add-dir", "--settings"];
 
@@ -40,14 +43,15 @@ const SETTINGS_FILE: &str = "agy-settings.json";
 
 pub struct AgyCli;
 
-const LOGIN_HINT: &str = "run `agy` once interactively to sign in";
+const LOGIN_HINT: &str = "run `agy login` (or `agy login --no-browser`)";
 
 /// What the adapter gathers in one run.
 #[derive(Default)]
 struct State {
     c: Collected,
-    usage: Usage,
     turn: Turn,
+    /// The approval setting this run was started with, below full-access.
+    asked: Option<&'static str>,
 }
 
 /// What one `agy` invocation reported.
@@ -78,8 +82,7 @@ struct TurnEnd {
 }
 
 impl State {
-    /// Closes the turn: records the denials the stream did not already show step by step, and
-    /// adds the turn's usage to the job's. Returns the actions the turn stopped at, when agy ended
+    /// Closes the turn: records the denials the stream did not already show step by step. Returns the actions the turn stopped at, when agy ended
     /// it at a denial without an answer.
     fn end_turn(&mut self, sink: &dyn EventSink, skip_notices: bool) -> TurnEnd {
         let turn = std::mem::take(&mut self.turn);
@@ -106,7 +109,6 @@ impl State {
                 denied.push(line.clone());
             }
         }
-        self.c.usage = self.usage.clone();
         // A notice alone ends a turn only when it is agy's own "no output produced" line, so that
         // an unrelated stderr line that mentions the sandbox cannot turn an empty answer into a
         // resumption.
@@ -122,17 +124,29 @@ impl State {
     }
 }
 
+/// agy's approval setting for a tier below full-access. `proceed-in-sandbox` runs a command without
+/// approval as long as it stays in the sandbox, which lets it write in the workspace only; without
+/// a sandbox on the machine it asks, as `request-review` does.
+fn tool_permission(tier: Tier) -> &'static str {
+    match tier {
+        Tier::WorkspaceWrite => "proceed-in-sandbox",
+        _ => "request-review",
+    }
+}
+
 /// The settings one run gets with `--settings`: the user's own CLI settings (`user`, the text of
 /// `~/.gemini/antigravity-cli/settings.json`), with a `command(...)` rule for each of the run's
-/// allowed commands added to `permissions.allow`. Whether agy lays the file over the user's
-/// settings or puts it in their place, nothing of theirs is lost; their `deny` and `ask` rules stay
-/// as they are. Grants in `~/.gemini/config/config.json`, shared with the Antigravity app, apply on
-/// top as always.
-fn run_settings(commands: &[String], user: Option<&str>) -> Value {
+/// allowed commands added to `permissions.allow`, and the approval settings of its tier in place of
+/// theirs. Whether agy lays the file over the user's settings or puts it in their place, their
+/// `deny` and `ask` rules stay as they are. Grants in `~/.gemini/config/config.json`, shared with
+/// the Antigravity app, apply on top as always.
+fn run_settings(tier: Tier, commands: &[String], user: Option<&str>) -> Value {
     let mut settings =
         user.and_then(|t| serde_json::from_str::<Value>(t).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
     let rules: Vec<Value> = commands.iter().map(|c| Value::String(format!("command({c})"))).collect();
     if let Some(map) = settings.as_object_mut() {
+        map.insert("toolPermission".into(), json!(tool_permission(tier)));
+        map.insert("allowNonWorkspaceAccess".into(), json!(false));
         let permissions = map.entry("permissions").or_insert_with(|| json!({}));
         if !permissions.is_object() {
             *permissions = json!({});
@@ -175,6 +189,28 @@ pub(crate) fn own_warnings() -> Vec<String> {
     files.into_iter().filter_map(warning).collect()
 }
 
+/// The same for `agy acp`, which has no `--settings`: what the user set for approvals also decides
+/// what a session below `full-access` does without asking Hufu.
+pub(crate) fn acp_warnings() -> Vec<String> {
+    let settings = Settings::in_home(".gemini/antigravity-cli");
+    let set: Value = serde_json::from_str(&settings.read("settings.json")).unwrap_or(Value::Null);
+    let scope = "Antigravity's ACP sessions below full-access, which then do not ask Hufu";
+    let wide = unasked(&set);
+    own_warnings().into_iter().chain(common::grants_warning(&wide, &settings.shown("settings.json"), scope)).collect()
+}
+
+/// The settings that let agy act without a question.
+fn unasked(set: &Value) -> Vec<String> {
+    let mut wide = Vec::new();
+    if let Some(mode @ ("always-proceed" | "proceed-in-sandbox")) = set.get("toolPermission").and_then(Value::as_str) {
+        wide.push(format!("toolPermission {mode}"));
+    }
+    if set.get("allowNonWorkspaceAccess").and_then(Value::as_bool) == Some(true) {
+        wide.push("allowNonWorkspaceAccess".to_string());
+    }
+    wide
+}
+
 /// The user's agy CLI settings file.
 fn user_settings_path() -> Option<PathBuf> {
     common::home_dir().map(|h| h.join(".gemini").join("antigravity-cli").join("settings.json"))
@@ -188,7 +224,8 @@ fn refused(detail: &str) -> Option<(&'static str, String)> {
     let target = rest.trim_start().trim_start_matches('\\').strip_prefix('"')?;
     let target = target.split('"').next()?.trim_end_matches('\\').to_string();
     let kind = match kind {
-        "command" => "execute",
+        // `unsandboxed`: a command that wants to leave the sandbox.
+        "command" | "unsandboxed" => "execute",
         "read_file" | "view_file" => "read",
         "list_dir" => return Some(("read", format!("{}/", target.trim_end_matches('/')))),
         "write_file" => "edit",
@@ -208,13 +245,22 @@ impl Adapter for AgyCli {
     }
 
     fn probe(&self, profile: &Profile) -> ProbeResult {
-        let (mut probe, _) = common::probe_cli(profile, DEFAULT, INSTALL);
-        if probe.installed {
-            probe.detail = Some(
-                "login state cannot be read without running the agent; headless runs use the cached interactive login"
-                    .into(),
-            );
-            probe.hint = Some("run `agy` once interactively if jobs fail with auth_required".into());
+        common::probe_cli(profile, DEFAULT, self.home_var(), INSTALL).0
+    }
+
+    fn examine(&self, profile: &Profile) -> ProbeResult {
+        let (mut probe, program) = common::probe_cli(profile, DEFAULT, self.home_var(), INSTALL);
+        if let Some(program) = program {
+            // Since 1.5.28.
+            probe.authenticated = common::logged_in(&program, &["login", "--status"]);
+            match probe.authenticated {
+                Some(true) => probe.detail = Some("logged in".into()),
+                Some(false) => probe.hint = Some(LOGIN_HINT.into()),
+                None => {
+                    probe.detail = Some("`agy login --status` gave no answer (it came with agy 1.5.28)".into());
+                    probe.hint = Some(format!("{LOGIN_HINT} if jobs fail with auth_required"));
+                }
+            }
             probe.warnings = own_warnings();
         }
         probe
@@ -237,15 +283,16 @@ impl Adapter for AgyCli {
             extra_dirs: true,
             command_rules: true,
             stops_at_approval: true,
+            sandboxed_commands: true,
             provides: Vec::new(),
             notes: vec![
                 "read-only uses `--mode plan --sandbox`; Hufu also checks afterwards that the workspace did not change".into(),
-                "workspace-write uses `--mode accept-edits --sandbox`: workspace edits are applied, and a command needs an allow rule or is soft-denied".into(),
-                "below full-access each run gets `--settings`: your own `~/.gemini/antigravity-cli/settings.json` with the run's allowed commands (Hufu's read-only commands, and at workspace-write the profile's `allow_execute`) added to `permissions.allow` as `command(...)` rules".into(),
-                "grants in `~/.gemini/config/config.json`, which the Antigravity app shares, apply to every run at every tier, MCP tools included; Hufu cannot narrow them".into(),
+                "workspace-write uses `--mode accept-edits --sandbox` with `toolPermission: proceed-in-sandbox`: workspace edits are applied, and commands run in agy's sandbox, which lets them write in the workspace only and gives them no network; a command that has to leave the sandbox needs an allow rule or is soft-denied".into(),
+                "below full-access each run gets `--settings`: your own `~/.gemini/antigravity-cli/settings.json` with the run's allowed commands (Hufu's read-only commands, and at workspace-write the profile's `allow_execute`) added to `permissions.allow` as `command(...)` rules, which hold outside the sandbox too, and with the tier's own `toolPermission` and `allowNonWorkspaceAccess`".into(),
+                "grants in `~/.gemini/config/config.json`, which the Antigravity app shares, apply to every run at every tier, MCP tools included; a `deny` rule in your agy settings beats them".into(),
                 "`add_dirs` become `--add-dir`: agy may read there, and at workspace-write edit there too; Hufu's change list covers the workspace only".into(),
                 "agy ends its turn at a soft-denied action without an answer, or with a short progress note while subagents it started still work; the run reports the turn as unfinished and Hufu continues the conversation".into(),
-                "model slugs come from `agy models` (Gemini 4 Neon is the default); an unknown slug fails the run".into(),
+                "model slugs come from `agy models`; which one is the default depends on the account and on what you chose before; an unknown slug fails the run".into(),
                 "effort selects a variant of the model: xhigh and max exist only for models that publish them (Gemini 4 Neon and Hydrogen have xhigh), and Orchestrator models take no effort; do not combine `--effort` with a slug that already names a level (`gemini-4-neon-high`)".into(),
             ],
         }
@@ -256,11 +303,12 @@ impl Adapter for AgyCli {
         let mut plan = common::plan_start(profile, DEFAULT);
         let a = &mut plan.args;
         a.extend(["-p".into(), req.prompt.clone(), "--output-format".into(), "stream-json".into()]);
-        match req.permission {
-            Tier::ReadOnly => a.extend(["--mode".into(), "plan".into(), "--sandbox".into()]),
-            Tier::WorkspaceWrite => a.extend(["--mode".into(), "accept-edits".into(), "--sandbox".into()]),
-            Tier::FullAccess => a.push("--dangerously-skip-permissions".into()),
-        }
+        a.extend(match req.permission {
+            Tier::ReadOnly => ["--mode", "plan", "--sandbox"].map(String::from),
+            Tier::WorkspaceWrite => ["--mode", "accept-edits", "--sandbox"].map(String::from),
+            // The mode only keeps a user's `agentMode: plan` from starting with a plan.
+            Tier::FullAccess => ["--mode", "accept-edits", "--dangerously-skip-permissions"].map(String::from),
+        });
         if req.permission != Tier::FullAccess {
             a.extend(["--settings".into(), req.scratch_dir.join(SETTINGS_FILE).display().to_string()]);
         }
@@ -338,7 +386,7 @@ impl Adapter for AgyCli {
                     "~/.gemini/antigravity-cli/settings.json is not a JSON object Hufu can read; this run's `--settings` holds only Hufu's rules",
                 ));
             }
-            let settings = run_settings(&req.allowed_commands, user.as_deref());
+            let settings = run_settings(req.permission, &req.allowed_commands, user.as_deref());
             if let Err(e) = std::fs::write(&path, serde_json::to_vec_pretty(&settings).unwrap_or_default()) {
                 return RunOutcome::failed(
                     hufu_contract::reason::INTERNAL,
@@ -346,7 +394,11 @@ impl Adapter for AgyCli {
                 );
             }
         }
-        let mut s = State { c: Collected::for_run(req, self.capabilities(profile)), ..State::default() };
+        let mut s = State {
+            c: Collected::for_run(req, self.capabilities(profile)),
+            asked: (req.permission != Tier::FullAccess).then(|| tool_permission(req.permission)),
+            ..State::default()
+        };
         let plan = match self.plan(profile, req) {
             Ok(p) => p,
             Err(e) => return RunOutcome::failed(hufu_contract::reason::UNSUPPORTED, e.0),
@@ -365,9 +417,7 @@ impl Adapter for AgyCli {
         let end = s.end_turn(sink, req.permission == Tier::FullAccess);
         let clean_exit = ended.exit_code == Some(0) && !ended.cancelled && ended.spawn_error.is_none();
         if !saw_result && ended.exit_code == Some(0) && s.c.final_message.is_none() && s.c.error.is_none() {
-            sink.emit(EventBody::warning(
-                "agy printed no result. Some versions print nothing without a terminal (antigravity-cli issue #76)",
-            ));
+            sink.emit(EventBody::warning("agy printed no result; early versions print nothing without a terminal"));
         }
         let mut out = s.c.outcome(sink, ended, req, true, LOGIN_HINT);
         if !clean_exit {
@@ -402,6 +452,14 @@ fn parse_line(s: &mut State, sink: &dyn EventSink, line: &str) {
         "init" => {
             if let Some(id) = v.get("conversation_id").and_then(Value::as_str).filter(|x| !x.is_empty()) {
                 s.c.session = Some(id.to_string());
+            }
+            let mode = v.pointer("/init/permission_mode").and_then(Value::as_str);
+            if let (Some(mode), Some(asked)) = (mode, s.asked)
+                && mode != asked
+            {
+                sink.emit(EventBody::warning(format!(
+                    "agy runs with `toolPermission: {mode}` instead of this tier's `{asked}`; settings that beat `--settings` decide what it asks for"
+                )));
             }
         }
         "step_update" => {
@@ -494,15 +552,16 @@ fn parse_line(s: &mut State, sink: &dyn EventSink, line: &str) {
             if let Some(id) = r.get("conversation_id").and_then(Value::as_str).filter(|x| !x.is_empty()) {
                 s.c.session = Some(id.to_string());
             }
+            // agy counts a conversation's tokens on from run to run (seen with 1.5.31).
             if let Some(u) = r.get("usage") {
-                s.usage.add(&Usage {
+                s.c.session_usage = Usage {
                     input_tokens: common::num(u, "input_tokens"),
                     output_tokens: common::num(u, "output_tokens"),
                     cached_input_tokens: common::num(u, "cache_read_tokens"),
                     reasoning_tokens: common::num(u, "thinking_tokens"),
                     total_tokens: common::num(u, "total_tokens"),
                     cost_usd: None,
-                });
+                };
             }
             for d in r.get("denied_actions").and_then(Value::as_array).into_iter().flatten() {
                 let action = d.get("action").and_then(Value::as_str).unwrap_or("action").to_string();
@@ -548,6 +607,7 @@ mod tests {
         );
         let full = AgyCli.plan(&p, &request(Tier::FullAccess)).unwrap();
         assert!(full.args.contains(&"--dangerously-skip-permissions".to_string()));
+        assert!(full.args.windows(2).any(|w| w == ["--mode", "accept-edits"]));
         assert!(ro.stdin.is_none(), "stdin must stay closed for agy");
         let mut req = request(Tier::ReadOnly);
         req.effort = Effort::XHigh;
@@ -574,7 +634,7 @@ mod tests {
         assert!(s.end_turn(&sink, false).denied.is_none(), "a turn with an answer is not a stopped turn");
         assert_eq!(s.c.session.as_deref(), Some("c-1"));
         assert_eq!(s.c.denied.len(), 1);
-        assert_eq!(s.c.usage.total_tokens, Some(13));
+        assert_eq!(s.c.session_usage.total_tokens, Some(13));
         let out = s.c.outcome(&sink, ended(0), &request(Tier::WorkspaceWrite), true, "");
         assert_eq!(out.final_message.as_deref(), Some("Hello"));
         assert_eq!(out.denied_actions.len(), 1);
@@ -645,7 +705,7 @@ mod tests {
             .collect();
         assert!(titles.contains(&"read_file: /w/src/Publisher.java".to_string()), "{titles:?}");
         assert_eq!(s.c.session.as_deref(), Some("47d6"));
-        assert_eq!(s.c.usage.total_tokens, Some(13360));
+        assert_eq!(s.c.session_usage.total_tokens, Some(13360));
     }
 
     #[test]
@@ -719,7 +779,7 @@ mod tests {
     fn run_settings_keep_the_users_own_and_add_the_allowed_commands() {
         let commands: Vec<String> = ["ls", "git status", "npm test"].iter().map(|c| c.to_string()).collect();
         let user = r#"{"model":"Gemini 4 Neon (XHigh)","trustedWorkspaces":["/w"],"permissions":{"allow":["command(make)","command(ls)"],"deny":["command(rm)"]}}"#;
-        let ww = run_settings(&commands, Some(user));
+        let ww = run_settings(Tier::WorkspaceWrite, &commands, Some(user));
         assert_eq!(ww["model"], "Gemini 4 Neon (XHigh)");
         assert_eq!(ww["trustedWorkspaces"], json!(["/w"]));
         assert_eq!(ww["permissions"]["deny"], json!(["command(rm)"]));
@@ -730,10 +790,28 @@ mod tests {
         assert!(allow.contains(&"command(git status)") && allow.contains(&"command(npm test)"), "{allow:?}");
         // No file, or one that is not an object: only Hufu's rules.
         for user in [None, Some("not json"), Some("[1]")] {
-            let s = run_settings(&commands, user);
-            assert_eq!(s.as_object().unwrap().len(), 1, "{s}");
+            let s = run_settings(Tier::ReadOnly, &commands, user);
+            assert_eq!(s.as_object().unwrap().len(), 3, "{s}");
             assert_eq!(s["permissions"]["allow"].as_array().unwrap().len(), commands.len(), "{s}");
         }
+    }
+
+    #[test]
+    fn the_tier_decides_what_agy_asks_for_not_the_users_settings() {
+        let user = Some(r#"{"toolPermission":"always-proceed","allowNonWorkspaceAccess":true}"#);
+        for (tier, wanted) in [(Tier::ReadOnly, "request-review"), (Tier::WorkspaceWrite, "proceed-in-sandbox")] {
+            let s = run_settings(tier, &[], user);
+            assert_eq!((&s["toolPermission"], &s["allowNonWorkspaceAccess"]), (&json!(wanted), &json!(false)));
+        }
+        // agy says which setting it runs with.
+        let warned = |asked| {
+            let sink = Memory::default();
+            let mut s = State { asked, ..State::default() };
+            parse_line(&mut s, &sink, r#"{"event":"init","init":{"permission_mode":"always-proceed"}}"#);
+            sink.types().contains(&"warning".to_string())
+        };
+        assert!(warned(Some("request-review")));
+        assert!(!warned(Some("always-proceed")) && !warned(None));
     }
 
     #[test]
@@ -742,6 +820,7 @@ mod tests {
             format!("permission check failed for {kind} \"{target}\": user denied permission")
         };
         assert_eq!(refused(&msg("command", "git log -5")), Some(("execute", "git log -5".to_string())));
+        assert_eq!(refused(&msg("unsandboxed", "npm ci")), Some(("execute", "npm ci".to_string())));
         assert_eq!(refused(&msg("read_file", "/data/other/a.md")), Some(("read", "/data/other/a.md".to_string())));
         assert_eq!(refused(&msg("list_dir", "/data/other")), Some(("read", "/data/other/".to_string())));
         assert_eq!(refused(&msg("write_file", "/w/a.md")).unwrap().0, "edit");
@@ -796,18 +875,14 @@ mod tests {
     }
 
     #[test]
-    fn usage_adds_up_over_resumed_turns() {
+    fn usage_is_the_conversations_running_total() {
+        // What agy 1.5.31 printed for a resumed conversation whose first run used 14504 tokens.
+        let line = r#"{"event":"result","result":{"conversation_id":"c-5","status":"SUCCESS","response":"ok\n","num_turns":2,"usage":{"input_tokens":26282,"output_tokens":408,"thinking_tokens":220,"cache_read_tokens":9069,"total_tokens":26690}}}"#;
         let sink = Memory::default();
         let mut s = State::default();
-        for _ in 0..2 {
-            parse_line(
-                &mut s,
-                &sink,
-                r#"{"event":"result","result":{"conversation_id":"c-5","status":"SUCCESS","response":"","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}"#,
-            );
-            s.end_turn(&sink, false);
-        }
-        assert_eq!(s.c.usage.input_tokens, Some(20));
-        assert_eq!(s.c.usage.total_tokens, Some(24));
+        parse_line(&mut s, &sink, line);
+        let out = s.c.outcome(&sink, ended(0), &request(Tier::ReadOnly), true, "");
+        assert_eq!(out.session_usage.unwrap().total_tokens, Some(26690));
+        assert!(out.usage.is_none() && !sink.types().contains(&"usage".to_string()));
     }
 }

@@ -182,9 +182,16 @@ fn a_host_without_a_handshake_is_served_too() {
     let discover = host.request("server/discover", meta("2026-07-28"));
     assert!(strings(&discover["result"]["supportedVersions"]).contains(&"2026-07-28".to_string()), "{discover}");
     assert_eq!(discover["result"]["resultType"], "complete");
+    // Both are required: Codex gives up a server whose answer lacks them.
+    assert_eq!((&discover["result"]["ttlMs"], &discover["result"]["cacheScope"]), (&json!(0), &json!("private")));
     let list = host.request("tools/list", meta("2026-07-28"));
     assert_eq!(list["result"]["resultType"], "complete");
-    assert!(!list["result"]["tools"].as_array().unwrap().is_empty());
+    let read_only = |name: &str| {
+        let tools = list["result"]["tools"].as_array().unwrap();
+        tools.iter().find(|t| t["name"] == name).unwrap()["annotations"]["readOnlyHint"] == true
+    };
+    assert!(read_only("hufu_status") && read_only("hufu_wait"));
+    assert!(!read_only("hufu_submit") && !read_only("hufu_cancel") && !read_only("hufu_prune"));
     let mut call = meta("2026-07-28");
     call["name"] = json!("hufu_agents");
     call["arguments"] = json!({});

@@ -1,7 +1,7 @@
 //! Codex CLI (`codex exec --json`).
 //!
 //! Flags and event shapes follow the Codex documentation and `codex-rs/exec` sources, last checked
-//! on 2026-11-20 against Codex CLI 0.171. See `doc/research/agent-landscape.md`.
+//! on 2026-12-15 against Codex CLI 0.177.4. See `doc/research/agent-landscape.md`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -29,6 +29,10 @@ pub(crate) const FORBIDDEN: &[&str] = &[
     "--ask-for-approval",
     "-a",
     "--add-dir",
+    "--dangerously-bypass-hook-trust",
+    // These run the job somewhere Hufu does not look: in a worktree of Codex's own, or in the cloud.
+    "--worktree",
+    "--cloud",
 ];
 /// Configuration keys that decide what a run may do. A profile may not set them with `-c`.
 const FORBIDDEN_KEYS: &[&str] =
@@ -40,7 +44,10 @@ pub(crate) fn check_config_overrides(profile: &Profile) -> Result<(), AdapterErr
     while let Some(arg) = args.next() {
         let value = match arg.as_str() {
             "-c" | "--config" => args.next().map(String::as_str),
-            other => other.strip_prefix("--config=").or_else(|| other.strip_prefix("-c=")),
+            // `-ckey=value` is the same as `-c key=value`.
+            other => other
+                .strip_prefix("--config=")
+                .or_else(|| other.strip_prefix("-c").map(|v| v.strip_prefix('=').unwrap_or(v))),
         };
         let key = value.and_then(|v| v.split('=').next()).map(str::trim).unwrap_or("");
         if let Some(bad) = FORBIDDEN_KEYS.iter().find(|k| key == **k || key.starts_with(&format!("{k}."))) {
@@ -53,6 +60,31 @@ pub(crate) fn check_config_overrides(profile: &Profile) -> Result<(), AdapterErr
     }
     Ok(())
 }
+
+/// The `-c` overrides that attach the run's MCP servers. Codex refuses a tool nobody approved when
+/// nobody can be asked, so Hufu's own servers are approved here: what they do is bounded by the
+/// grant of the job they belong to. A handed-over desktop step may also take longer than the five
+/// minutes Codex gives a tool call.
+pub(crate) fn server_overrides(servers: &[hufu_contract::McpServerSpec]) -> Vec<String> {
+    let mut out = Vec::new();
+    for server in servers {
+        let args = server.args.iter().map(|x| toml_string(x)).collect::<Vec<_>>().join(", ");
+        let mut set = |key: &str, value: String| {
+            out.extend(["-c".to_string(), format!("mcp_servers.{}.{key}={value}", server.name)]);
+        };
+        set("command", toml_string(&server.command));
+        set("args", format!("[{args}]"));
+        set("default_tools_approval_mode", toml_string("approve"));
+        set("tool_timeout_sec", TOOL_TIMEOUT_S.to_string());
+        for (k, v) in &server.env {
+            set(&format!("env.{k}"), toml_string(v));
+        }
+    }
+    out
+}
+
+/// How long Codex waits for one call of a tool Hufu attached.
+const TOOL_TIMEOUT_S: u32 = 3600;
 
 /// What the user's own Codex settings let a run below `full-access` do beyond its tier, for
 /// `hufu doctor`. Checked in the source of Codex 0.177.4: a command that a `prefix_rule` allows runs
@@ -129,6 +161,25 @@ pub(crate) fn toml_string(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// `hufu doctor`'s view. Only `codex exec` reads `CODEX_API_KEY` (`key_counts`); the saved login,
+/// in a file or in the system's keyring, works for the app server too.
+pub(crate) fn examine(profile: &Profile, key_counts: bool) -> ProbeResult {
+    let (mut probe, program) = common::probe_cli(profile, DEFAULT, Some("CODEX_HOME"), INSTALL);
+    let Some(program) = program else { return probe };
+    if key_counts && program.has_env("CODEX_API_KEY") {
+        probe.authenticated = Some(true);
+        probe.detail = Some("the profile passes CODEX_API_KEY".into());
+    } else {
+        probe.authenticated = common::logged_in(&program, &["login", "status"]);
+        match probe.authenticated {
+            Some(true) => probe.detail = Some("logged in".into()),
+            _ => probe.hint = Some("run `codex login` if jobs fail with auth_required".into()),
+        }
+    }
+    probe.warnings = own_warnings(&Settings::of(profile, "CODEX_HOME", ".codex"));
+    probe
+}
+
 impl Adapter for CodexCli {
     fn kind(&self) -> &'static str {
         "codex-cli"
@@ -143,23 +194,11 @@ impl Adapter for CodexCli {
     }
 
     fn probe(&self, profile: &Profile) -> ProbeResult {
-        let (mut probe, _) = common::probe_cli(profile, DEFAULT, INSTALL);
-        if probe.installed {
-            let home = common::agent_home(profile, "CODEX_HOME", ".codex");
-            if common::env_set("CODEX_API_KEY") && profile.home.is_none() {
-                probe.authenticated = Some(true);
-                probe.detail = Some("CODEX_API_KEY is set".into());
-            } else if home.map(|h| h.join("auth.json").exists()).unwrap_or(false) {
-                probe.authenticated = Some(true);
-                probe.detail = Some("saved login found".into());
-            } else {
-                probe.detail =
-                    Some("no saved login file found; if Codex keeps its login in the OS keyring this is fine".into());
-                probe.hint = Some("run `codex login` if jobs fail with auth_required".into());
-            }
-            probe.warnings = own_warnings(&Settings::of(profile, "CODEX_HOME", ".codex"));
-        }
-        probe
+        common::probe_cli(profile, DEFAULT, self.home_var(), INSTALL).0
+    }
+
+    fn examine(&self, profile: &Profile) -> ProbeResult {
+        examine(profile, true)
     }
 
     fn capabilities(&self, _profile: &Profile) -> Capabilities {
@@ -179,12 +218,13 @@ impl Adapter for CodexCli {
             extra_dirs: true,
             command_rules: false,
             stops_at_approval: false,
+            sandboxed_commands: true,
             provides: Vec::new(),
             notes: vec![
-                "which effort levels a model accepts depends on the model (GPT-6 Luna stops at max); Codex's `ultra` hands the work to subagents and is reachable as native:ultra".into(),
-                "models are chosen by id, for example gpt-6.2-sol (Codex's default) or gpt-6.2-astra; GPT-5.6 Sol and Terra left the picker on 2026-12-02 and threads move to gpt-6.2-sol and gpt-6.1-terra from 2026-12-23".into(),
+                "which effort levels a model accepts depends on the model (GPT-6 Luna stops at max); Codex's `ultra` hands the work to subagents and is reachable as native:ultra, and gpt-6.3-astra's `persistent`, which keeps working on long tasks, as native:persistent".into(),
+                "models are chosen by id, for example gpt-6.3-astra (Codex's default since 0.177.3, where the account has it) or gpt-6.2-sol; GPT-5.6 Sol and Terra left the picker on 2026-12-02 and threads move to gpt-6.2-sol and gpt-6.1-terra from 2026-12-23".into(),
                 "read-only and workspace-write pin `approval_policy=\"never\"`, so an approval reviewer in config.toml cannot widen the sandbox; a profile may not set approval or sandbox keys with -c".into(),
-                "since Codex 0.169, `codex exec` ignores project configuration and project MCP servers in a directory Codex does not trust; trust it once with `codex exec --trust` or add `--trust` to the profile's args".into(),
+                "since Codex 0.169, `codex exec` ignores project configuration and project MCP servers in a directory Codex does not trust; trust it once with `codex exec --trust`. Trust is kept for later sessions and lets the project's own MCP servers run outside the sandbox".into(),
             ],
         }
     }
@@ -219,14 +259,7 @@ impl Adapter for CodexCli {
         if let Some(level) = effort_value(&req.effort)? {
             a.extend(["-c".into(), format!("model_reasoning_effort={}", toml_string(&level))]);
         }
-        for server in &req.mcp_servers {
-            let args = server.args.iter().map(|x| toml_string(x)).collect::<Vec<_>>().join(", ");
-            a.extend(["-c".into(), format!("mcp_servers.{}.command={}", server.name, toml_string(&server.command))]);
-            a.extend(["-c".into(), format!("mcp_servers.{}.args=[{args}]", server.name)]);
-            for (k, v) in &server.env {
-                a.extend(["-c".into(), format!("mcp_servers.{}.env.{k}={}", server.name, toml_string(v))]);
-            }
-        }
+        a.extend(server_overrides(&req.mcp_servers));
         a.extend(["--json".into(), "--color".into(), "never".into()]);
         if !common::in_git_repo(&req.cwd) {
             a.push("--skip-git-repo-check".into());
@@ -267,9 +300,15 @@ impl Adapter for CodexCli {
                 }
                 list.notes.push(format!("config.toml sets `model = \"{model}\"`, which jobs without a model use"));
             }
-            None => list.notes.push(
-                "listed in Codex's own order; without `model` in config.toml Codex picks its built-in default".into(),
-            ),
+            // Codex takes the first model it lists.
+            None => {
+                if let Some(first) = list.models.first_mut() {
+                    first.default = true;
+                }
+                list.notes.push(
+                    "listed in Codex's own order; without `model` in config.toml Codex takes the first one".into(),
+                );
+            }
         }
         Ok(list)
     }
@@ -359,8 +398,11 @@ pub(crate) fn parse_line(c: &mut Collected, sink: &dyn EventSink, line: &str) {
             }
         }
         "turn.completed" => {
+            // Codex got over what it reported before, such as a lost connection.
+            c.recovered();
             if let Some(u) = v.get("usage") {
-                let add = hufu_contract::Usage {
+                // A running total for the thread, which a resumed run goes on counting.
+                c.session_usage = hufu_contract::Usage {
                     input_tokens: common::num(u, "input_tokens"),
                     output_tokens: common::num(u, "output_tokens"),
                     cached_input_tokens: common::num(u, "cached_input_tokens"),
@@ -368,16 +410,17 @@ pub(crate) fn parse_line(c: &mut Collected, sink: &dyn EventSink, line: &str) {
                     total_tokens: None,
                     cost_usd: None,
                 };
-                c.usage.add(&add);
             }
         }
         "turn.failed" => {
             let msg = v.pointer("/error/message").and_then(Value::as_str).unwrap_or("the turn failed");
             c.fail(sink, msg);
         }
+        // Codex prints errors it deals with itself here too ("Reconnecting... 2/5"); what ends the
+        // turn comes as `turn.failed`.
         "error" => {
             let msg = v.get("message").and_then(Value::as_str).unwrap_or("unknown error");
-            c.fail(sink, msg);
+            c.retrying(sink, msg);
         }
         "item.started" | "item.updated" | "item.completed" => {
             if let Some(item) = v.get("item") {
@@ -438,7 +481,18 @@ pub(crate) fn parse_item(c: &mut Collected, sink: &dyn EventSink, item: &Value, 
         "mcp_tool_call" => {
             let title = format!("{}.{}", text("server"), text("tool"));
             c.tool(sink, id, "other", &title, status);
+            // "MCP tool call requires approval, but approval policy is never".
+            let error = item.get("error").map(common::title_of).unwrap_or_default();
+            if status == "failed" && error.contains("requires approval") {
+                let allow = format!(
+                    "approve the tool in Codex's config.toml (`[mcp_servers.{}]`, `default_tools_approval_mode = \"approve\"`), or run at full-access",
+                    text("server")
+                );
+                c.deny_with(sink, &title, "other", &error, Some(allow));
+            }
         }
+        // A subagent started, asked or waited for.
+        "collab_tool_call" => c.tool(sink, id, "other", &format!("subagent: {}", text("tool")), status),
         "web_search" => c.tool(sink, id, "fetch", text("query"), status),
         "todo_list" => {
             c.flush(sink);
@@ -528,6 +582,9 @@ mod tests {
             vec!["-c", "approval_policy=\"on-request\""],
             vec!["--config=approvals_reviewer=\"auto_review\""],
             vec!["-c", "sandbox_workspace_write.network_access=true"],
+            vec!["-capproval_policy=\"on-request\""],
+            vec!["--worktree"],
+            vec!["--cloud"],
         ] {
             let mut bad = profile("codex-cli");
             bad.args = args.iter().map(|a| a.to_string()).collect();
@@ -577,10 +634,58 @@ mod tests {
         assert_eq!(c.session.as_deref(), Some("0199a213-81c0-7800-8aa1-bbab2a035a53"));
         assert_eq!(c.denied.len(), 1);
         assert_eq!(c.touched, ["src/a.rs"]);
-        assert_eq!(c.usage.input_tokens, Some(24763));
+        // A running total for the thread: the runner takes off what earlier runs reported.
+        assert_eq!((c.usage.input_tokens, c.session_usage.input_tokens), (None, Some(24763)));
         let out = c.outcome(&sink, ended(0), &request(Tier::WorkspaceWrite), true, "");
         assert_eq!(out.final_message.as_deref(), Some("All done."));
         assert!(sink.types().contains(&"permission.denied".to_string()));
+    }
+
+    #[test]
+    fn an_error_codex_gets_over_is_a_warning() {
+        let lost = r#"{"type":"error","message":"Reconnecting... 2/5 (stream disconnected)"}"#;
+        let said = r#"{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"Done."}}"#;
+        let run = |lines: &[&str]| {
+            let sink = Memory::default();
+            let mut c = Collected::default();
+            lines.iter().for_each(|l| parse_line(&mut c, &sink, l));
+            (c.outcome(&sink, ended(0), &request(Tier::ReadOnly), true, ""), sink.types())
+        };
+        let (out, events) = run(&[lost, said, r#"{"type":"turn.completed","usage":{"input_tokens":1}}"#]);
+        assert_eq!((out.status, out.reason), (hufu_contract::RunStatus::Succeeded, None));
+        assert!(events.contains(&"warning".to_string()), "{events:?}");
+        // The turn never completed: what Codex said last is why.
+        let (out, _) = run(&[said, lost]);
+        assert_eq!(out.status, hufu_contract::RunStatus::Failed);
+        assert!(out.detail.unwrap().starts_with("Reconnecting"));
+        let (out, _) = run(&[r#"{"type":"turn.failed","error":{"message":"bad request"}}"#]);
+        assert_eq!(out.detail.as_deref(), Some("bad request"));
+    }
+
+    #[test]
+    fn tools_hufu_attaches_are_approved_and_refused_ones_are_reported() {
+        let mut req = request(Tier::WorkspaceWrite);
+        req.mcp_servers = vec![hufu_contract::McpServerSpec {
+            name: "hufu".into(),
+            command: "hufu".into(),
+            args: vec!["mcp".into()],
+            env: [("HUFU_HOME".to_string(), "/h".to_string())].into(),
+        }];
+        let args = CodexCli.plan(&profile("codex-cli"), &req).unwrap().args;
+        for wanted in [
+            "mcp_servers.hufu.command=\"hufu\"",
+            "mcp_servers.hufu.default_tools_approval_mode=\"approve\"",
+            "mcp_servers.hufu.tool_timeout_sec=3600",
+            "mcp_servers.hufu.env.HUFU_HOME=\"/h\"",
+        ] {
+            assert!(args.windows(2).any(|w| w == ["-c", wanted]), "{wanted}: {args:?}");
+        }
+        let sink = Memory::default();
+        let mut c = Collected::default();
+        let refused = r#"{"type":"item.completed","item":{"id":"t","type":"mcp_tool_call","server":"db","tool":"query","status":"failed","error":{"message":"MCP tool call requires approval, but approval policy is never"}}}"#;
+        parse_line(&mut c, &sink, refused);
+        assert_eq!(c.denied.len(), 1);
+        assert!(c.denied[0].allow.as_deref().unwrap().contains("[mcp_servers.db]"), "{:?}", c.denied);
     }
 
     #[test]

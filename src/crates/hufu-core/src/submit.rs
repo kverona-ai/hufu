@@ -106,7 +106,7 @@ fn fit(ctx: &Context, profile: &Profile, task: &TaskSpec, opts: &Options) -> Res
     }
     if !task.add_dirs.is_empty() && !caps.extra_dirs {
         return Err(HufuError::usage(format!(
-            "profile `{name}` (adapter `{}`) cannot be given more directories beside its workspace; the agy-cli, claude-cli and codex-cli adapters can, and adapter programs that declare `extra_dirs`",
+            "profile `{name}` (adapter `{}`) cannot be given more directories beside its workspace; the agy-cli, claude-cli, codex-cli, codex-app, kimi-cli and acp adapters can, and adapter programs that declare `extra_dirs`",
             profile.adapter
         )));
     }
@@ -645,22 +645,9 @@ pub fn start_created(home: &Home, spec: &JobSpec) -> Result<JobState> {
     Ok(state)
 }
 
-/// The environment an agent process gets for one profile: the small base set, the variables the
-/// profile names, renamed variables, literal variables, and the agent's home directory.
+/// The environment an agent process gets for one profile.
 pub fn env_for(adapters: &dyn AdapterRegistry, profile: &Profile) -> std::collections::BTreeMap<String, String> {
-    let mut env = proc::agent_env(&profile.env);
-    for (target, source) in &profile.env_from {
-        if let Ok(value) = std::env::var(source) {
-            env.insert(target.clone(), value);
-        }
-    }
-    for (key, value) in &profile.vars {
-        env.insert(key.clone(), value.clone());
-    }
-    if let (Some(home), Some(var)) = (&profile.home, adapters.get(&profile.adapter).and_then(|a| a.home_var())) {
-        env.insert(var.to_string(), proc::expand_tilde(home).display().to_string());
-    }
-    env
+    proc::profile_env(profile, adapters.get(&profile.adapter).and_then(|a| a.home_var()))
 }
 
 /// Variables a profile names that are not set, so that a missing key is reported before launch.
@@ -704,8 +691,9 @@ pub fn run_request(
         Some(c) if c.command_rules => headless::allowed_commands(profile, spec.permission),
         _ => Vec::new(),
     };
-    if caps.as_ref().is_some_and(|c| c.stops_at_approval) && spec.permission != Tier::FullAccess {
-        prompt = format!("{}{prompt}", headless::note(spec.permission, &spec.add_dirs, &allowed_commands));
+    if let Some(caps) = caps.as_ref().filter(|c| c.stops_at_approval && spec.permission != Tier::FullAccess) {
+        let note = headless::note(spec.permission, &spec.add_dirs, &allowed_commands, caps.sandboxed_commands);
+        prompt = format!("{note}{prompt}");
     }
     let mut mcp_servers = Vec::new();
     if let Some(plan) = &spec.computer_use {
@@ -728,6 +716,7 @@ pub fn run_request(
         add_dirs: spec.add_dirs.clone(),
         allowed_commands,
         scratch_dir: home.job(&spec.id),
+        inactivity: std::time::Duration::from_secs(spec.inactivity_timeout_s),
         mailbox: None,
     })
 }

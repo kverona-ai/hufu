@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented. The install script downloads the latest stable release and builds from source only where no prebuilt binary can be downloaded |
-| **Last updated** | 2026-12-09 (1.3: after an update, `hufu setup --agent claude` brings the Claude Code skill up to date; 2026-12-07: Grok Build) |
+| **Last updated** | 2026-12-15 (Cursor still releases its own CLI beside Grok Build); 2026-12-09 (1.3: after an update, `hufu setup --agent claude` brings the Claude Code skill up to date; 2026-12-07: Grok Build) |
 | **Audience** | A coding agent (Claude Code, Codex, Grok Build, Cursor, Kimi Code, Antigravity or any other agent with a shell) whose user asked it to install or configure Hufu |
 | **Related** | [User guide](user-guide.md), [Deployment](../deployment/deployment.md), [sample configuration](../examples/config.yaml) |
 
@@ -70,8 +70,8 @@ The agents Hufu can drive, and the program each one puts on `PATH`:
 |---|---|---|
 | Codex | `codex` | `codex login` |
 | Antigravity | `agy` | running `agy` once, interactively |
-| Grok Build (Cursor's CLI became Grok Build on 2026-11-30) | `grok` (the update also points `cursor-agent` and `agent` at it) | `grok login` (`grok login --device-auth` without a browser), or `XAI_API_KEY` |
-| Cursor, before the move to Grok Build | `cursor-agent` (also installed as `agent`) | `cursor-agent login`, or `CURSOR_API_KEY` |
+| Grok Build (the successor of Cursor's CLI since 2026-11-30) | `grok` (an update can also point `cursor-agent` and `agent` at it) | `grok login` (`grok login --device-auth` without a browser), or `XAI_API_KEY` |
+| Cursor, its own CLI | `cursor-agent` (also installed as `agent`) | `cursor-agent login`, or `CURSOR_API_KEY` |
 | Kimi Code | `kimi` | `kimi login` |
 | Claude Code | `claude` | running `claude` once, interactively |
 | pi (OpenRouter, DeepSeek, Z.ai, Kimi and other model APIs) | `pi` | the provider's API key in the environment |

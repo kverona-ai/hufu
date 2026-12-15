@@ -1,8 +1,10 @@
-//! pi (`pi --mode json`): Hufu's route to open-API models such as OpenRouter, DeepSeek, Z.ai and
-//! Kimi's coding plan.
+//! pi (`pi --mode rpc`, or `--mode json` without live input): Hufu's route to open-API models
+//! such as OpenRouter, DeepSeek, Z.ai and Kimi's coding plan.
 //!
 //! pi has no permission system. `full-access` is its natural tier; `read-only` is offered by
-//! restricting pi to its `read` tool with `--tools`.
+//! restricting pi to its tools that only read with `--tools`.
+//!
+//! Checked against the documentation and the source of pi 1.10.0 on 2026-12-15.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -23,15 +25,19 @@ const INSTALL: &str = "install pi: `curl -fsSL https://pi.dev/install.sh | sh` (
 const FORBIDDEN: &[&str] =
     &["--tools", "-t", "--exclude-tools", "-xt", "--no-tools", "-nt", "--no-builtin-tools", "-nbt", "--approve", "-a"];
 
+/// pi's built-in tools that change nothing. A list without `bash`, `edit` and `write` turns those off.
+const READ_TOOLS: &str = "read,grep,find,ls";
+
 pub struct Pi;
 
-/// The API-key variable pi reads for a provider, as listed in pi's provider documentation
-/// (`docs.pi.dev/latest/providers`, checked on 2026-11-20 against pi 1.6). Matched by prefix, so
-/// a more specific id must come before a shorter one that starts it.
 /// Rows of `pi --list-models`. A table with `provider` and `model` columns gives the model id
 /// (prefixed with its provider when the profile names none) and whether it thinks; other output is
 /// read one model per line.
 fn parse_models(text: &str, provider: Option<&str>) -> Vec<ModelInfo> {
+    // `No models matching "x"`, with exit code 0: there are no credentials for that provider.
+    if text.trim_start().starts_with("No models") {
+        return Vec::new();
+    }
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     let header: Option<Vec<String>> =
         lines.clone().next().map(|h| h.split_whitespace().map(|c| c.to_ascii_lowercase()).collect());
@@ -62,45 +68,83 @@ fn parse_models(text: &str, provider: Option<&str>) -> Vec<ModelInfo> {
     out
 }
 
+/// Providers whose key variable pi knows, with the variable to set for each
+/// (`packages/ai/src/env-api-keys.ts` of pi 1.10.0). Where pi reads several, this is the one it
+/// reads first; it still takes the older ones.
+const KEYS: &[(&str, &str)] = &[
+    ("ant-ling", "ANT_LING_API_KEY"),
+    ("anthropic", "ANTHROPIC_API_KEY"),
+    ("azure", "AZURE_OPENAI_API_KEY"),
+    ("baseten", "BASETEN_API_KEY"),
+    ("cerebras", "CEREBRAS_API_KEY"),
+    ("cloudflare-ai-gateway", "CLOUDFLARE_API_KEY"),
+    ("cloudflare-workers-ai", "CLOUDFLARE_API_KEY"),
+    ("deepseek", "DEEPSEEK_API_KEY"),
+    ("fireworks", "FIREWORKS_API_KEY"),
+    ("github-copilot", "COPILOT_GITHUB_TOKEN"),
+    ("google", "GEMINI_API_KEY"),
+    ("google-vertex", "GOOGLE_CLOUD_API_KEY"),
+    ("groq", "GROQ_API_KEY"),
+    ("huggingface", "HF_TOKEN"),
+    ("kimi-coding", "KIMI_API_KEY"),
+    ("meta", "META_API_KEY"),
+    ("minimax", "MINIMAX_API_KEY"),
+    ("minimax-cn", "MINIMAX_CN_API_KEY"),
+    ("mistral", "MISTRAL_API_KEY"),
+    ("moonshotai", "MOONSHOT_API_KEY"),
+    ("moonshotai-cn", "MOONSHOT_API_KEY"),
+    ("nvidia", "NVIDIA_API_KEY"),
+    ("openai", "OPENAI_API_KEY"),
+    ("opencode", "OPENCODE_API_KEY"),
+    ("opencode-go", "OPENCODE_API_KEY"),
+    ("openrouter", "OPENROUTER_API_KEY"),
+    ("qwen-token-plan", "QWEN_TOKEN_PLAN_TEAM_API_KEY"),
+    ("qwen-token-plan-cn", "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY"),
+    ("qwen-token-plan-individual", "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY"),
+    ("qwen-token-plan-individual-cn", "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY"),
+    ("radius", "RADIUS_API_KEY"),
+    ("together", "TOGETHER_API_KEY"),
+    ("typesafe", "TYPESAFE_API_KEY"),
+    ("vercel-ai-gateway", "AI_GATEWAY_API_KEY"),
+    ("xai", "XAI_API_KEY"),
+    ("xiaomi", "XIAOMI_API_KEY"),
+    ("xiaomi-token-plan-ams", "XIAOMI_TOKEN_PLAN_AMS_API_KEY"),
+    ("xiaomi-token-plan-cn", "XIAOMI_TOKEN_PLAN_CN_API_KEY"),
+    ("xiaomi-token-plan-sgp", "XIAOMI_TOKEN_PLAN_SGP_API_KEY"),
+    ("zai", "ZAI_API_KEY"),
+    ("zai-coding-cn", "ZAI_CODING_CN_API_KEY"),
+];
+
+/// Providers that take a login of pi's own and no key.
+const LOGIN_ONLY: &[&str] = &["openai-codex", "google-ai-ultra"];
+
+/// The variable that holds the key of `provider`, by its exact id: `openai-codex` is a ChatGPT
+/// login, not an OpenAI key.
 pub fn provider_key_var(provider: &str) -> Option<&'static str> {
-    let p = provider.to_ascii_lowercase();
-    let table: &[(&str, &str)] = &[
-        ("openrouter", "OPENROUTER_API_KEY"),
-        ("deepseek", "DEEPSEEK_API_KEY"),
-        ("zai-coding-cn", "ZAI_CODING_CN_API_KEY"),
-        ("zai", "ZAI_API_KEY"),
-        ("kimi", "KIMI_API_KEY"),
-        ("moonshot", "MOONSHOT_API_KEY"),
-        ("anthropic", "ANTHROPIC_API_KEY"),
-        ("openai", "OPENAI_API_KEY"),
-        ("google-vertex", "GOOGLE_CLOUD_API_KEY"),
-        ("google", "GEMINI_API_KEY"),
-        ("gemini", "GEMINI_API_KEY"),
-        ("mistral", "MISTRAL_API_KEY"),
-        ("groq", "GROQ_API_KEY"),
-        ("cerebras", "CEREBRAS_API_KEY"),
-        ("xai", "XAI_API_KEY"),
-        ("fireworks", "FIREWORKS_API_KEY"),
-        ("together", "TOGETHER_API_KEY"),
-        ("minimax-cn", "MINIMAX_CN_API_KEY"),
-        ("minimax", "MINIMAX_API_KEY"),
-        ("qwen-token-plan-cn", "QWEN_TOKEN_PLAN_CN_API_KEY"),
-        ("qwen", "QWEN_TOKEN_PLAN_API_KEY"),
-        ("xiaomi", "XIAOMI_API_KEY"),
-        ("opencode", "OPENCODE_API_KEY"),
-        ("baseten", "BASETEN_API_KEY"),
-        ("radius", "RADIUS_API_KEY"),
-        ("typesafe", "TYPESAFE_API_KEY"),
-        ("huggingface", "HF_TOKEN"),
-        ("nvidia", "NVIDIA_API_KEY"),
-    ];
-    table.iter().find(|(name, _)| p.starts_with(name)).map(|(_, var)| *var)
+    KEYS.iter().find(|(id, _)| id.eq_ignore_ascii_case(provider)).map(|(_, var)| *var)
+}
+
+fn is_before_1(version: &str) -> bool {
+    let number =
+        version.split_whitespace().find(|w| w.trim_start_matches('v').starts_with(|c: char| c.is_ascii_digit()));
+    number.is_some_and(|n| n.trim_start_matches('v').starts_with("0."))
+}
+
+/// What to do when pi has no credentials for the profile's provider.
+fn login_hint(provider: Option<&str>) -> String {
+    match provider.map(|p| (p, provider_key_var(p))) {
+        Some((_, Some(var))) => format!("set {var} and list it in the profile's `env`, or run `pi` and use /login"),
+        Some((p, None)) if LOGIN_ONLY.contains(&p) => format!("run `pi` and log in to `{p}` with /login"),
+        _ => "set the provider's API key and list it in the profile's `env`, or run `pi` and use /login".to_string(),
+    }
 }
 
 #[derive(Default)]
 struct State {
     c: Collected,
     message_usage: Option<Value>,
+    /// Why the newest assistant message ended.
+    stop: Option<String>,
 }
 
 impl Adapter for Pi {
@@ -117,14 +161,35 @@ impl Adapter for Pi {
     }
 
     fn probe(&self, profile: &Profile) -> ProbeResult {
-        let (mut probe, _) = common::probe_cli(profile, DEFAULT, INSTALL);
-        if !probe.installed {
-            return probe;
-        }
+        common::probe_cli(profile, DEFAULT, self.home_var(), INSTALL).0
+    }
+
+    fn examine(&self, profile: &Profile) -> ProbeResult {
+        let (mut probe, program) = common::probe_cli(profile, DEFAULT, self.home_var(), INSTALL);
+        let Some(program) = program else { return probe };
         let Some(provider) = &profile.provider else {
             probe.detail = Some("no provider set; pi will use its own default model".into());
             return probe;
         };
+        // pi knows best: a key in the environment, one it stored, or a login. `--no-refresh` keeps
+        // it off the network, and nothing here asks for the credential itself. A pi from before
+        // 0.84 would take the words for a prompt and run it.
+        let check = ["auth", "check", "--provider", provider.as_str(), "--json", "--no-refresh"];
+        if !probe.version.as_deref().is_some_and(is_before_1) {
+            probe.authenticated = common::logged_in(&program, &check);
+        }
+        match probe.authenticated {
+            Some(true) => {
+                probe.detail = Some(format!("pi has credentials for `{provider}`"));
+                return probe;
+            }
+            Some(false) => {
+                probe.detail = Some(format!("pi has no credentials for `{provider}`"));
+                probe.hint = Some(login_hint(Some(provider)));
+                return probe;
+            }
+            None => {}
+        }
         let Some(var) = provider_key_var(provider) else {
             probe.detail = Some(format!(
                 "provider `{provider}`: key variable not known to Hufu; make sure the profile passes it through `env`"
@@ -171,11 +236,13 @@ impl Adapter for Pi {
             extra_dirs: false,
             command_rules: false,
             stops_at_approval: false,
+            sandboxed_commands: false,
             provides: Vec::new(),
             notes: vec![
                 "messages sent with `hufu send` reach pi through its RPC mode (`--mode rpc`): a prompt with `streamingBehavior: steer` joins the turn when its current tool calls finish, `abort` then a new prompt for an interrupt, in the same process and session".into(),
                 "pi has no permission system: full-access is unrestricted, so run it with worktree isolation or in a container".into(),
-                "read-only limits pi to its `read` tool (`--tools read --no-mcp`); extensions you installed in pi still load and run their own code, and one that registers a tool named `read` takes that tool's place".into(),
+                "read-only limits pi to its tools that read (`--tools read,grep,find,ls --no-mcp`); extensions you installed in pi still load and run their own code, and one that registers a tool of such a name takes that tool's place".into(),
+                "an extension that asks a question in a job gets no answer: Hufu cancels the dialog and reports it".into(),
                 "effort is `--thinking`, from off through minimal (native:minimal) to max; pi clamps a level to what the model supports".into(),
                 "workspace-write is not available: pi cannot confine edits to the workspace".into(),
             ],
@@ -194,7 +261,7 @@ impl Adapter for Pi {
         let live = req.mailbox.is_some();
         a.extend(["--mode".into(), if live { "rpc" } else { "json" }.into()]);
         match req.permission {
-            Tier::ReadOnly => a.extend(["--tools".into(), "read".into(), "--no-mcp".into()]),
+            Tier::ReadOnly => a.extend(["--tools".into(), READ_TOOLS.into(), "--no-mcp".into()]),
             Tier::FullAccess => {}
             Tier::WorkspaceWrite => {
                 return Err(AdapterError(
@@ -223,7 +290,9 @@ impl Adapter for Pi {
         }
         a.extend(profile.args.iter().cloned());
         if !live {
-            a.push(first_prompt(req));
+            // On stdin: as an argument, a prompt that starts with `-` is an option and one with `@`
+            // a file.
+            plan.stdin = Some(first_prompt(req));
         }
         Ok(plan)
     }
@@ -237,7 +306,11 @@ impl Adapter for Pi {
         let (out, from) = common::run_listing(profile, DEFAULT, env, cwd, &args, Duration::from_secs(60))?;
         let models = parse_models(&out, profile.provider.as_deref());
         if models.is_empty() {
-            return Err(AdapterError(format!("{from} listed no models")));
+            let why = match &profile.provider {
+                Some(p) => format!(" for `{p}`: {}", login_hint(Some(p))),
+                None => String::new(),
+            };
+            return Err(AdapterError(format!("{from} listed no models{why}")));
         }
         let mut notes = vec!["effort is pi's `--thinking`; pi lowers a level the model lacks to one it has".into()];
         if profile.provider.is_none() {
@@ -260,11 +333,11 @@ impl Adapter for Pi {
                 }
             }),
         };
-        let hint = match profile.provider.as_deref().and_then(provider_key_var) {
-            Some(var) => format!("set {var} and list it in the profile's `env`"),
-            None => "set the provider's API key and list it in the profile's `env`".to_string(),
-        };
-        s.c.outcome(sink, ended, req, true, &hint)
+        let mut out = s.c.outcome(sink, ended, req, true, &login_hint(profile.provider.as_deref()));
+        if s.stop.as_deref() == Some("length") {
+            common::check_stop_reason(&mut out, "max_tokens");
+        }
+        out
     }
 }
 
@@ -433,6 +506,20 @@ fn run_live(
                             }
                         }
                     }
+                    // A dialog of an extension waits for an answer, and nobody is there. The other
+                    // requests only show something.
+                    "extension_ui_request" => {
+                        let text = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or("");
+                        if matches!(text("method"), "select" | "confirm" | "input" | "editor") {
+                            let answer = json!({"type": "extension_ui_response", "id": text("id"), "cancelled": true});
+                            let _ = p.send_line(&answer.to_string());
+                            s.c.flush(sink);
+                            sink.emit(EventBody::warning(format!(
+                                "an extension of pi asked `{}`; nobody is there to answer, so Hufu cancelled the question",
+                                text("title")
+                            )));
+                        }
+                    }
                     _ => parse_line(s, sink, &line),
                 }
             }
@@ -492,7 +579,7 @@ fn run_live(
         // pi settled and waits for input.
         let notes = if interrupted {
             mailbox.take()
-        } else if s.c.error.is_some() {
+        } else if s.c.failing() {
             Vec::new()
         } else {
             mailbox.take_or_close().unwrap_or_default()
@@ -529,7 +616,7 @@ fn add_usage(c: &mut Collected, u: &Value) {
         input_tokens: common::num(u, "input"),
         output_tokens: common::num(u, "output"),
         cached_input_tokens: common::num(u, "cacheRead"),
-        reasoning_tokens: None,
+        reasoning_tokens: common::num(u, "reasoning"),
         total_tokens: common::num(u, "totalTokens"),
         cost_usd: u.pointer("/cost/total").and_then(Value::as_f64),
     };
@@ -563,7 +650,7 @@ fn parse_line(s: &mut State, sink: &dyn EventSink, line: &str) {
                     .map(common::title_of)
                     .filter(|m| !m.is_empty())
                     .unwrap_or_else(|| "the model call failed".into());
-                s.c.fail(sink, &msg);
+                s.c.retrying(sink, &msg);
             }
         }
         "message_end" => {
@@ -600,9 +687,22 @@ fn parse_line(s: &mut State, sink: &dyn EventSink, line: &str) {
                     .unwrap_or_else(|| common::text_of(content));
                 s.c.message(sink, &text);
             }
-            if msg.get("stopReason").and_then(Value::as_str) == Some("error") {
-                let detail = msg.get("errorMessage").and_then(Value::as_str).unwrap_or("the model call failed");
-                s.c.fail(sink, detail);
+            s.stop = msg.get("stopReason").and_then(Value::as_str).map(str::to_string);
+            match s.stop.as_deref() {
+                // pi tries again by itself, three times by default, and repairs a full context by
+                // compacting it. The error counts if no later message replaces it.
+                Some("error") => {
+                    let detail = msg.get("errorMessage").and_then(Value::as_str).unwrap_or("the model call failed");
+                    s.c.retrying(sink, detail);
+                }
+                Some("aborted") => {}
+                _ => s.c.recovered(),
+            }
+        }
+        // The tokens pi spent on summing up the conversation.
+        "compaction_end" => {
+            if let Some(u) = v.pointer("/result/usage") {
+                add_usage(&mut s.c, u);
             }
         }
         "tool_execution_start" => {
@@ -613,11 +713,15 @@ fn parse_line(s: &mut State, sink: &dyn EventSink, line: &str) {
                 .or_else(|| args.get("path"))
                 .or_else(|| args.get("file_path"))
                 .map(common::title_of);
+            let kind = common::tool_kind(name);
+            if kind == "edit" {
+                s.c.calls.insert(text("toolCallId").to_string(), args);
+            }
             let title = match target {
                 Some(t) if !t.is_empty() => format!("{name}: {t}"),
                 _ => name.to_string(),
             };
-            s.c.tool(sink, text("toolCallId"), common::tool_kind(name), &title, "in_progress");
+            s.c.tool(sink, text("toolCallId"), kind, &title, "in_progress");
         }
         "tool_execution_end" => {
             let name = text("toolName");
@@ -629,15 +733,22 @@ fn parse_line(s: &mut State, sink: &dyn EventSink, line: &str) {
                 name,
                 if failed { "failed" } else { "completed" },
             );
-        }
-        "auto_retry_end" => {
-            if v.get("success").and_then(Value::as_bool) == Some(false) {
-                let msg = v.get("finalError").and_then(Value::as_str).unwrap_or("retries exhausted");
-                s.c.fail(sink, msg);
-                s.c.retryable = true;
+            let input = s.c.calls.remove(text("toolCallId"));
+            if !failed && let Some(path) = input.as_ref().and_then(|i| i.get("path")).and_then(Value::as_str) {
+                s.c.touch(path);
             }
         }
-        "agent_settled" if v.get("aborted").and_then(Value::as_bool) == Some(true) && s.c.error.is_none() => {
+        "auto_retry_end" => match (v.get("success").and_then(Value::as_bool), text("finalError")) {
+            (Some(true), _) => s.c.recovered(),
+            // Stopped while it waited to try again, which only an `abort` does.
+            (Some(false), "Retry cancelled") => s.c.recovered(),
+            (Some(false), why) => {
+                s.c.fail(sink, if why.is_empty() { "retries exhausted" } else { why });
+                s.c.retryable = true;
+            }
+            (None, _) => {}
+        },
+        "agent_settled" if v.get("aborted").and_then(Value::as_bool) == Some(true) && !s.c.failing() => {
             s.c.fail(sink, "pi aborted the run");
         }
         _ => {}
@@ -663,12 +774,13 @@ mod tests {
         assert!(!plan.args.contains(&"--tools".to_string()));
         req.permission = Tier::ReadOnly;
         let ro = Pi.plan(&p, &req).unwrap();
-        assert!(ro.args.windows(2).any(|w| w == ["--tools", "read"]));
+        assert!(ro.args.windows(2).any(|w| w == ["--tools", "read,grep,find,ls"]));
+        assert!(!ro.args.contains(&req.prompt) && ro.stdin.as_deref() == Some(req.prompt.as_str()));
         // With a mailbox pi runs in RPC mode, and the prompt goes in on stdin instead.
         req.mailbox = Some(hufu_contract::Mailbox::new());
         let live = Pi.plan(&p, &req).unwrap();
         assert!(live.args.windows(2).any(|w| w == ["--mode", "rpc"]));
-        assert!(!live.args.contains(&req.prompt));
+        assert!(!live.args.contains(&req.prompt) && live.stdin.is_none());
         req.permission = Tier::WorkspaceWrite;
         assert!(Pi.plan(&p, &req).is_err());
         assert_eq!(provider_key_var("deepseek"), Some("DEEPSEEK_API_KEY"));
@@ -680,7 +792,71 @@ mod tests {
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].id, "deepseek-v4");
         assert_eq!(parse_models("deepseek-v4\n", None)[0].id, "deepseek-v4");
-        assert_eq!(provider_key_var("zai-coding-cn"), Some("ZAI_CODING_CN_API_KEY"));
+        assert!(parse_models("No models matching \"deepseek\"\n", Some("deepseek")).is_empty());
+    }
+
+    #[test]
+    fn a_key_variable_belongs_to_one_exact_provider() {
+        for (provider, var) in [
+            ("openai", Some("OPENAI_API_KEY")),
+            ("openai-codex", None),
+            ("google", Some("GEMINI_API_KEY")),
+            ("google-ai-ultra", None),
+            ("zai-coding-cn", Some("ZAI_CODING_CN_API_KEY")),
+            ("xiaomi-token-plan-sgp", Some("XIAOMI_TOKEN_PLAN_SGP_API_KEY")),
+            ("my-own-openai", None),
+        ] {
+            assert_eq!(provider_key_var(provider), var, "{provider}");
+        }
+        assert!(
+            login_hint(Some("openai-codex")).contains("/login") && !login_hint(Some("openai-codex")).contains("env")
+        );
+        assert!(login_hint(Some("deepseek")).contains("DEEPSEEK_API_KEY"));
+        assert!(is_before_1("0.74.2") && is_before_1("pi v0.83.0") && !is_before_1("1.10.0") && !is_before_1("pi"));
+    }
+
+    #[test]
+    fn an_error_pi_repairs_is_no_failure() {
+        let sink = Memory::default();
+        let outcome = |lines: &[&str]| {
+            let mut s = State::default();
+            lines.iter().for_each(|l| parse_line(&mut s, &sink, l));
+            s.c.outcome(&sink, ended(0), &request(Tier::FullAccess), true, "")
+        };
+        let bad = r#"{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"Overloaded"}}"#;
+        let good = r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Done."}],"stopReason":"stop"}}"#;
+        let retried = outcome(&[
+            bad,
+            r#"{"type":"auto_retry_start","attempt":1}"#,
+            good,
+            r#"{"type":"auto_retry_end","success":true,"attempt":1}"#,
+        ]);
+        assert_eq!((retried.reason.as_deref(), retried.final_message.as_deref()), (None, Some("Done.")));
+        // After a compaction pi goes on without saying that a retry worked.
+        assert_eq!(outcome(&[bad, good]).reason, None);
+        assert_eq!(outcome(&[bad]).detail.as_deref(), Some("Overloaded"));
+        let gave_up =
+            outcome(&[bad, r#"{"type":"auto_retry_end","success":false,"attempt":3,"finalError":"Overloaded"}"#]);
+        assert!(gave_up.retryable && gave_up.reason.is_some());
+    }
+
+    #[test]
+    fn usage_and_edited_files_are_complete() {
+        let sink = Memory::default();
+        let mut s = State::default();
+        for line in [
+            r#"{"type":"compaction_end","reason":"threshold","result":{"summary":"x","usage":{"input":900,"output":100,"totalTokens":1000}},"aborted":false,"willRetry":false}"#,
+            r#"{"type":"tool_execution_start","toolCallId":"a","toolName":"write","args":{"path":"a.rs","content":"x"}}"#,
+            r#"{"type":"tool_execution_end","toolCallId":"a","toolName":"write","isError":false}"#,
+            r#"{"type":"tool_execution_start","toolCallId":"b","toolName":"edit","args":{"path":"b.rs"}}"#,
+            r#"{"type":"tool_execution_end","toolCallId":"b","toolName":"edit","isError":true}"#,
+            r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Half"}],"stopReason":"length","usage":{"input":10,"output":5,"reasoning":3,"totalTokens":15}}}"#,
+        ] {
+            parse_line(&mut s, &sink, line);
+        }
+        assert_eq!((s.c.usage.total_tokens, s.c.usage.reasoning_tokens), (Some(1015), Some(3)));
+        assert_eq!(s.c.touched, ["a.rs"]);
+        assert_eq!(s.stop.as_deref(), Some("length"));
     }
 
     #[test]

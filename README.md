@@ -22,11 +22,11 @@ act as the advisor that plans and reviews, and so can the agent you are talking 
 cannot start itself, such as Claude Desktop. Any other agent can be dispatched to do the work. One
 task spec, one set of commands and one result format, whichever agents are on either side.
 
-Hufu 1.3 drives Codex, Claude Code, Antigravity, Grok Build (which Cursor's CLI became on 30 November
-2026), Cursor, Kimi Code, pi (and through it OpenRouter, DeepSeek, Z.ai and other model APIs) and
-any agent that speaks the Agent Client Protocol. It runs on Linux, macOS and Windows as one
-self-contained program, every release comes with prebuilt binaries for six platforms, and it is in
-use on the maintainer's own Mac, dispatching to real, logged-in agents.
+Hufu 1.3 drives Codex, Claude Code, Antigravity, Grok Build (the successor of Cursor's CLI since 30
+November 2026), Cursor, Kimi Code, pi (and through it OpenRouter, DeepSeek, Z.ai and other model
+APIs) and any agent that speaks the Agent Client Protocol. It runs on Linux, macOS and Windows as
+one self-contained program, every release comes with prebuilt binaries for six platforms, and it is
+in use on the maintainer's own Mac, dispatching to real, logged-in agents.
 
 ## Why
 
@@ -245,7 +245,7 @@ More samples: [`doc/examples/`](doc/examples/). Every command and setting: [user
 | Codex, through its app server | `codex-app` | `codex app-server`, the protocol of Codex's IDE extension; messages join the running turn | all three | `codex debug models` |
 | Claude Code (Anthropic) | `claude-cli` | `claude -p` with streamed JSON input and output | all three | Claude Code's model page, copied by Hufu |
 | Antigravity (Google) | `agy-cli` | `agy -p --output-format stream-json` | all three | `agy models` |
-| Grok Build (xAI), which runs Cursor's agent since 30 November 2026 | `grok-cli` | `grok -p --output-format json`, in `dontAsk` mode with explicit allow rules and Grok's sandbox | all three (`read-only` and `full-access` on Windows) | `grok models` |
+| Grok Build (xAI), both the classic 1.x and the unified 2.x line | `grok-cli` | `grok -p --output-format streaming-json`, in `dontAsk` mode with explicit allow rules and Grok's sandbox | all three (`read-only` and `full-access` on Windows) | `grok models` |
 | Cursor, while `cursor-agent` is still Cursor's own CLI | `cursor-cli` | `cursor-agent -p --output-format stream-json` | all three | `cursor-agent models` |
 | Kimi Code (Moonshot) | `kimi-cli` | print mode, resumable | `full-access` only | Kimi's `config.toml` |
 | pi, and through it OpenRouter, DeepSeek, Z.ai, Kimi, Qwen, MiniMax and more | `pi` | RPC mode | `read-only`, `full-access` | `pi --list-models` |
@@ -258,40 +258,45 @@ without configuration.
 `hufu agents` shows what your own profiles can do, `hufu agents --probe` checks installation and
 login, and `hufu models <profile>` shows the models and effort levels the agent itself offers.
 
-The adapters follow each agent's documentation and changelog as of 7 December 2026, the listing
-formats were checked against the installed Codex, Claude Code and Antigravity CLIs, and every
-adapter has been verified against the real, logged-in agent on the maintainer's own Mac. What each
-agent supports, and the evidence for it, is recorded in the
-[agent landscape](doc/research/agent-landscape.md).
+The adapters follow each agent's documentation, changelog and public source as of 15 December 2026.
+The changes of that day were tried on real tasks with the installed Codex and Antigravity CLIs; of
+Claude Code and Grok Build 1.x only the flags and the login check were tried, and Kimi Code, pi,
+Cursor and Grok Build 2.x were read, not run. Before these changes every adapter had been verified
+against the real, logged-in agent on the maintainer's own Mac.
+What each agent supports, and the evidence for it, is recorded in the [agent
+landscape](doc/research/agent-landscape.md).
 
-**Cursor became Grok Build.** Since 30 November 2026 an automatic update can point `cursor-agent`
-and `agent` at Grok Build's unified CLI (`grok --version` starts with `2.`). Hufu notices: the
-`cursor` profile then reports that Cursor's CLI is gone and points at the `grok` profile, which
-drives the same program with Grok Build's own flags. To keep Cursor's own CLI, run
+**Cursor and Grok Build.** Grok Build has been the successor of Cursor's CLI since 30 November 2026,
+and an automatic update can point `cursor-agent` and `agent` at it (`grok --version` starts with
+`2.`). Cursor still releases its own CLI. Hufu checks before every run which of the two it finds:
+when it is Grok, the `cursor` profile says so and points at the `grok` profile, which drives the
+same program with Grok Build's own flags. To get Cursor's own CLI back, run
 `cursor-agent update --channel cursor`.
 
 **Runs below `full-access`.** Nobody can approve anything in a headless run, so Hufu works out once
 what a run may do without approval, and each adapter tells its agent in that agent's own terms.
-Every agent that takes rules for one run (Antigravity, Claude Code, verified ACP agents, adapter
-programs that ask for them) may use a few read-only commands (`ls`, `cat`, `grep`, `git status` and
-the like; at `workspace-write` also the profile's `allow_execute` prefixes). Antigravity, for
-example, gets them as `command(...)` rules in a `--settings` file for the run, built from your own
-`~/.gemini/antigravity-cli/settings.json`. An agent that ends its turn at an action that needs
-approval, as Antigravity does, is told first what it may do instead. When it still ends its turn
-without its answer, at a refused action or with a short progress note while its subagents work,
-Hufu continues the same session and tells it to finish, up to three times per job; a turn still
-refused after that fails the job with `permission_denied`. Each refused action in `denied_actions`
-says what would allow it next time, in Hufu's terms whichever agent was refused, for example
-`` `git log` in the profile's `allow_execute` ``. Rules you saved in an agent itself apply on
-top and Hufu cannot narrow them, so `hufu doctor` lists the ones that go beyond `read-only` and
-`workspace-write`, for Codex, Antigravity, Claude Code, Grok Build and Cursor. It does the same for
-Antigravity, Grok Build and Kimi Code as verified ACP agents, because an action that their own rules
-allow never reaches Hufu.
+Every agent that takes rules for one run (Antigravity, Claude Code, Grok Build on macOS and Linux,
+verified ACP agents, adapter programs that ask for them) may use a few read-only commands (`ls`,
+`cat`, `grep`, `git status` and the like; at `workspace-write` also the profile's `allow_execute`
+prefixes), alone or joined with `|` and `&&`. Antigravity, for example, gets them as `command(...)`
+rules in a `--settings` file for the run, built from your own
+`~/.gemini/antigravity-cli/settings.json`. At `workspace-write` Codex and Antigravity also run any
+other command, inside their own sandbox, so builds and tests need no `allow_execute` entry there. An
+agent that ends its turn at an action that needs approval, as Antigravity does, is told first what
+it may do instead. When an agent still ends its turn without its answer, at a refused action (some
+ACP agents do that, too) or with a short progress note while its subagents work, Hufu continues the
+same session and tells it to finish, up to three times per job; a turn still refused after that
+fails the job with `permission_denied`. Each refused action in `denied_actions` says what would
+allow it next time, in Hufu's terms whichever agent was refused, for example `` `git log` in the
+profile's `allow_execute` ``. Rules you saved in an agent itself apply on top and Hufu cannot narrow
+them, so `hufu doctor` lists the ones that go beyond `read-only` and `workspace-write`, for Codex,
+Antigravity, Claude Code, Grok Build and Cursor. It does the same for Antigravity, Grok Build and
+Kimi Code as verified ACP agents, because an action that their own rules allow never reaches Hufu.
 
 **More directories beside the workspace.** `--add-dir <dir>` (`add_dirs` in a task file or on
 `hufu_submit`) lets the agent use another directory under the job's tier, for example a sibling
-repository it has to read. Antigravity, Claude Code, Codex (`codex-cli`) and adapter programs that
-declare `extra_dirs` take it.
+repository it has to read. Antigravity, Claude Code, Codex, Kimi Code, ACP agents that support it
+and adapter programs that declare `extra_dirs` take it.
 
 ## Use it from any agent
 
@@ -400,7 +405,7 @@ through, for example `native:ultra` for Codex (which hands the work to subagents
 | Claude Code | `low` to `max` | `--effort xhigh` | `--model opus` |
 | Antigravity | `low` to `max` | `--effort xhigh` | `--model <slug from agy models>` |
 | Grok Build | `off` (Grok's `none`) to `max` | `--effort xhigh` | `--model grok-4.7` |
-| Kimi Code | `low` to `max`, when the profile defines its model with `KIMI_MODEL_NAME`; otherwise Kimi's own `config.toml` decides | `KIMI_MODEL_THINKING_EFFORT=xhigh` | `-m kimi-code/k3` |
+| Kimi Code | `low` to `max` | `KIMI_MODEL_THINKING_EFFORT=xhigh` | `-m kimi-code/k3` |
 | pi | `off` to `max` | `--thinking xhigh` | `--model <provider model id>` |
 | Cursor (its own CLI) | none | nothing: pick reasoning strength through the model id | `--model <id>` |
 | ACP agents | what the agent offers when the session opens | a session option | a session option |
@@ -411,10 +416,10 @@ Three rules:
   `effort_fallback: nearest` on the profile, and Hufu uses the closest level the agent has and says
   so in the job's warnings. `defaults.effort` is milder: for an agent without that level, the
   agent's own default is used, with a warning.
-- **A model can have fewer levels than its agent.** Codex and Grok Build accept only the levels a
-  model advertises (Grok 4.7: `low` to `xhigh`); Claude Code, Antigravity and pi use the next level
-  the model has. `hufu models` shows each model's
-  levels where the agent lists them.
+- **A model can have fewer levels than its agent.** Codex, Grok Build and Kimi Code accept only the
+  levels a model advertises (Grok 4.7: `low` to `xhigh`; Kimi K3: `low`, `high`, `max`); Claude
+  Code, Antigravity and pi use the next level the model has. `hufu models` shows each model's levels
+  where the agent lists them.
 - **A model id is passed on as it is.** Hufu keeps no model list of its own; the agent decides
   whether the id exists.
 

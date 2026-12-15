@@ -70,7 +70,7 @@ pub fn agents(loaded: &Loaded, adapters: &dyn AdapterRegistry, probe: bool) -> V
             builtin: loaded.builtin.contains(name),
             roles: role_of(name),
             capabilities: adapter.map(|a| a.capabilities(profile)),
-            probe: if probe { adapter.map(|a| a.probe(profile)) } else { None },
+            probe: if probe { adapter.map(|a| a.examine(profile)) } else { None },
             members: Vec::new(),
             strategy: None,
             pools: config.pools.iter().filter(|(_, p)| p.members.contains(name)).map(|(n, _)| n.clone()).collect(),

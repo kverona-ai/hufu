@@ -75,6 +75,7 @@ impl Subject<'_> {
             add_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             scratch_dir: self.scratch.clone(),
+            inactivity: std::time::Duration::from_secs(600),
             mailbox: None,
         }
     }
@@ -151,10 +152,10 @@ pub fn run_all(s: &Subject) -> Vec<(&'static str, Result<(), String>)> {
     // C5: a skipped action is reported.
     out.push(("C5", {
         if caps.reports_denials {
-            let (o, sink) = s.run(&s.request(
-                "deny",
-                tier.min(Tier::WorkspaceWrite).max(caps.permission_tiers.iter().copied().min().unwrap_or(tier)),
-            ));
+            // At the highest tier below full access, if there is one: Grok on Windows has
+            // read-only and full access.
+            let below = caps.permission_tiers.iter().copied().filter(|t| *t < Tier::FullAccess).max();
+            let (o, sink) = s.run(&s.request("deny", below.unwrap_or(tier)));
             let event = sink
                 .events
                 .lock()

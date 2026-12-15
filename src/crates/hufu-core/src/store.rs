@@ -225,6 +225,10 @@ pub struct JobResult {
     pub usage: Option<Usage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionRef>,
+    /// What the agent had counted for that session when the job ended, if it keeps running totals:
+    /// a follow-up takes it off its own figures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_usage: Option<Usage>,
     pub timing: Timing,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tally: Vec<CheckOutcome>,

@@ -562,6 +562,7 @@ fn doctor_reports_the_state_of_the_installation() {
     env.config(json!({"profiles": {
         "logged-out": {"adapter": "codex-cli", "command": [HUFU, "__fake-agent", "codex"], "env_from": {"OPENAI_API_KEY": "HUFU_TEST_KEY_THAT_IS_NOT_SET"}},
         "missing": {"adapter": "agy-cli", "command": ["hufu-no-such-agent-binary"]},
+        "pi-login": {"adapter": "pi", "command": [HUFU, "__fake-agent", "pi"], "provider": "openai-codex", "model": "x"},
         "agy-mine": {"adapter": "agy-cli", "command": [HUFU, "__fake-agent", "agy"]},
         "codex-work": {"adapter": "codex-cli", "command": [HUFU, "__fake-agent", "codex"], "home": user_home.join("codex-work")},
         "kimi-asks": {"adapter": "acp", "command": [kimi, "acp"], "permission_requests": "verified"},
@@ -582,6 +583,10 @@ fn doctor_reports_the_state_of_the_installation() {
     };
     assert_eq!(profile("codex")["installed"], true);
     assert_eq!(profile("missing")["installed"], false);
+    // pi itself says whether it has credentials, and a plan login takes no key.
+    let pi = profile("pi-login");
+    assert_eq!(pi["authenticated"], false, "{pi}");
+    assert!(pi["hint"].as_str().unwrap().contains("log in to `openai-codex` with /login"), "{pi}");
     assert_eq!(strings(&profile("logged-out")["missing_env"]), vec!["HUFU_TEST_KEY_THAT_IS_NOT_SET"]);
     assert_eq!(doc["advisor"], "claude");
     assert!(strings(&doc["hints"]).iter().any(|h| h.contains("HUFU_TEST_KEY_THAT_IS_NOT_SET")), "{doc}");
@@ -718,9 +723,24 @@ fn models_are_asked_from_each_agent() {
 
 #[test]
 fn a_cursor_agent_that_became_grok_build_is_named_as_such() {
-    let mut env = Env::new("cursor-became-grok");
-    // Since 2026-11-30 an update can point `cursor-agent` at Grok Build's unified CLI.
-    env.set("HUFU_FAKE_VERSION", "grok 2.0.5 (d7d7ffad0170, public 1.0.96) [unified]");
+    let env = Env::new("cursor-became-grok");
+    // Since 2026-11-30 an update can point `cursor-agent` at Grok Build's unified CLI, and the
+    // classic Grok CLI installs an `agent` too.
+    let profile = |adapter: &str, flavor: &str, version: &str| json!({"adapter": adapter, "command": crate::common::fake(flavor), "vars": {"HUFU_FAKE_VERSION": version}});
+    let unified = "grok 2.0.5 (d7d7ffad0170, public 1.0.96) [unified]";
+    env.config(json!({"profiles": {
+        "cursor": profile("cursor-cli", "cursor", unified),
+        "cursor-old": profile("cursor-cli", "cursor", "grok 1.0.112 (87734434fd21)"),
+        "grok": profile("grok-cli", "grok", unified),
+    }}));
+    // Grok takes the same arguments, so nothing but the version tells: the job must not start it.
+    for agent in ["cursor", "cursor-old"] {
+        let (code, r) = env.run(&["-a", agent, "[[fake:args]]"]);
+        assert_ne!(code, 0, "{r}");
+        assert_eq!(r["reason"], "agent_unavailable", "{r}");
+        let said = std::fs::read_to_string(env.job_file(r["job"].as_str().unwrap(), "raw/stdout.log"));
+        assert_eq!(said.unwrap_or_default(), "", "{r}");
+    }
     let (_, shown) = env.json(&["profile", "show", "cursor"]);
     let probe = &shown["agent"]["probe"];
     assert_eq!(probe["installed"], false, "{shown}");
@@ -737,7 +757,7 @@ fn a_cursor_agent_that_became_grok_build_is_named_as_such() {
     let args: Vec<String> = serde_json::from_str(r["final_message"].as_str().unwrap()).unwrap();
     let pair = |k: &str, v: &str| args.windows(2).any(|w| w[0] == k && w[1] == v);
     assert!(
-        pair("--permission-mode", "dontAsk") && pair("--allow", "Read") && pair("--output-format", "json"),
+        pair("--permission-mode", "dontAsk") && pair("--allow", "Read") && pair("--output-format", "streaming-json"),
         "{args:?}"
     );
     let session = args.windows(2).find(|w| w[0] == "--session-id").map(|w| w[1].clone()).unwrap();

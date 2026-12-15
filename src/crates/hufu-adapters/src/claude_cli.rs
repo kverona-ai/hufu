@@ -19,7 +19,7 @@ use crate::own_rules::{self, Settings};
 const DEFAULT: &[&str] = &["claude"];
 const MODEL_PAGE: &str = "https://code.claude.com/docs/en/model-config";
 /// Claude Code's model aliases and current model ids, with their default effort, from the model
-/// configuration page as of 2026-12-07. Claude Code has no command that lists models.
+/// configuration page as of 2026-12-15. Claude Code has no command that lists models.
 const MODELS: &[(&str, &str, Option<&str>)] = &[
     (
         "default",
@@ -53,6 +53,10 @@ const FORBIDDEN: &[&str] = &[
     "--settings",
 ];
 
+/// Plan mode may let a classifier approve shell commands where the account has auto mode; a
+/// read-only run must not depend on its verdict.
+const PLAN_SETTINGS: &str = r#"{"useAutoModeDuringPlan":false}"#;
+
 /// Claude Code's settings file, in its configuration directory.
 const SETTINGS: &str = "settings.json";
 
@@ -72,19 +76,18 @@ impl Adapter for ClaudeCli {
     }
 
     fn probe(&self, profile: &Profile) -> ProbeResult {
-        let (mut probe, program) = common::probe_cli(profile, DEFAULT, INSTALL);
+        common::probe_cli(profile, DEFAULT, self.home_var(), INSTALL).0
+    }
+
+    fn examine(&self, profile: &Profile) -> ProbeResult {
+        let (mut probe, program) = common::probe_cli(profile, DEFAULT, self.home_var(), INSTALL);
         if let Some(program) = program {
-            let mut cmd = hufu_contract::proc::command_for(&program.path);
-            cmd.args(&program.prefix).args(["auth", "status"]);
-            if let Some(home) = &profile.home {
-                cmd.env("CLAUDE_CONFIG_DIR", common::expand_tilde(home));
-            }
-            if let Ok(out) = hufu_contract::proc::run_capture(cmd, std::time::Duration::from_secs(15)) {
+            if let Some(out) = program.ask(&["auth", "status"], std::time::Duration::from_secs(15)) {
                 match out.code {
                     Some(0) => probe.authenticated = Some(true),
                     Some(1) => {
                         probe.authenticated = Some(false);
-                        probe.hint = Some("run `claude` and sign in with /login, or pass ANTHROPIC_API_KEY through the profile's `env`".into());
+                        probe.hint = Some(LOGIN.into());
                     }
                     _ => {}
                 }
@@ -114,10 +117,11 @@ impl Adapter for ClaudeCli {
             extra_dirs: true,
             command_rules: true,
             stops_at_approval: false,
+            sandboxed_commands: false,
             provides: Vec::new(),
             notes: vec![
                 "messages sent with `hufu send` go to the running Claude Code process as streamed input (`--input-format stream-json`): a steer message reaches Claude when its current tool calls finish, an interrupt stops the turn the way Esc does, and the session goes on in the same process".into(),
-                "read-only is plan mode; workspace-write is acceptEdits (file edits allowed, other tools need Claude Code's own allow rules); both pass `--permission-prompts none`, which needs Claude Code 2.1.259 or later".into(),
+                "read-only is plan mode; workspace-write is acceptEdits (file edits allowed, other tools need Claude Code's own allow rules; since 2.1.340 `mv` is one of them); every tier passes `--permission-prompts none`, which needs Claude Code 2.1.259 or later".into(),
                 "below full-access the run's allowed commands (Hufu's read-only commands, and at workspace-write the profile's `allow_execute`) become `--allowedTools` rules: `Bash(ls)` and `Bash(ls *)` for `ls`; a refused call does not end the turn".into(),
                 "models: an alias (best, fable, opus, sonnet, haiku, opus[1m], sonnet[1m], opusplan) or a full id such as claude-opus-5-5 or claude-fable-5-2".into(),
                 "a model without a level falls back to the highest level it has below it (Opus 4.6 and Sonnet 4.6 have no xhigh); `native:ultracode` is xhigh with ultracode on".into(),
@@ -141,25 +145,18 @@ impl Adapter for ClaudeCli {
         }
         // The run's allowed commands as Bash rules: `Bash(ls)` is the bare command, `Bash(ls *)` the
         // command with arguments (the space keeps `lsof` out). Claude Code checks each part of a
-        // compound command on its own. Like `--add-dir`, the list ends at the tier's option.
+        // compound command on its own. One value: 2.1.333 refused some lists given as several.
         if !req.allowed_commands.is_empty() {
-            a.push("--allowedTools".into());
-            for command in &req.allowed_commands {
-                a.extend([format!("Bash({command})"), format!("Bash({command} *)")]);
-            }
+            let rules: Vec<String> = req.allowed_commands.iter().map(|c| format!("Bash({c}),Bash({c} *)")).collect();
+            a.extend(["--allowedTools".into(), rules.join(",")]);
         }
         // `--permission-prompts none` (Claude Code 2.1.259 and later): nobody answers a prompt in
         // print mode, so anything that would ask is denied at once, and the mode decides the rest.
+        // At full-access it takes away the tools that ask a person.
+        a.extend(["--permission-prompts".into(), "none".into()]);
         match req.permission {
-            Tier::ReadOnly => {
-                a.extend(["--permission-mode".into(), "plan".into(), "--permission-prompts".into(), "none".into()])
-            }
-            Tier::WorkspaceWrite => a.extend([
-                "--permission-mode".into(),
-                "acceptEdits".into(),
-                "--permission-prompts".into(),
-                "none".into(),
-            ]),
+            Tier::ReadOnly => a.extend(["--permission-mode", "plan", "--settings", PLAN_SETTINGS].map(String::from)),
+            Tier::WorkspaceWrite => a.extend(["--permission-mode", "acceptEdits"].map(String::from)),
             Tier::FullAccess => a.push("--dangerously-skip-permissions".into()),
         }
         if let Some(model) = &req.model {
@@ -206,7 +203,7 @@ impl Adapter for ClaudeCli {
         let efforts: Vec<String> = Effort::LOW_TO_MAX.iter().map(|e| e.to_string()).collect();
         Ok(ModelList {
             source: "documentation".into(),
-            from: format!("{MODEL_PAGE} (checked 2026-12-07)"),
+            from: format!("{MODEL_PAGE} (checked 2026-12-15)"),
             models: MODELS
                 .iter()
                 .map(|(id, about, effort)| ModelInfo {
@@ -220,7 +217,7 @@ impl Adapter for ClaudeCli {
             efforts,
             notes: vec![
                 "Claude Code has no command that lists models; newer models may exist, see the page above".into(),
-                "on Amazon Bedrock, Claude Platform on AWS or Google Cloud, `sonnet` and `haiku` resolve to older models (`opus` is Opus 5.5 everywhere)".into(),
+                "on Amazon Bedrock and Claude Platform on AWS `sonnet` resolves to an older model, and `haiku` does on every cloud platform (`opus` is Opus 5.5 everywhere)".into(),
                 "Opus 4.6 and Sonnet 4.6 have no xhigh; a missing level falls back to the next lower one".into(),
             ],
         })
@@ -244,7 +241,7 @@ impl Adapter for ClaudeCli {
     }
 }
 
-const LOGIN: &str = "run `claude` and sign in with /login, or pass ANTHROPIC_API_KEY through the profile's `env`";
+const LOGIN: &str = "run `claude` and sign in with /login, or pass CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) or ANTHROPIC_API_KEY through the profile's `env`";
 
 /// One user message on Claude Code's streamed input. The uuid comes back in the
 /// `user_message_uuids` of the result that answered it.
@@ -295,7 +292,6 @@ fn run_live(
     let mut interrupted = false;
     let mut input_open = true;
     let mut usage = Usage::default();
-    let mut cost: Option<f64> = None;
     loop {
         if cancel.is_cancelled() && !p.stop_requested() {
             p.request_stop();
@@ -308,10 +304,6 @@ fn run_live(
                 match v.get("type").and_then(Value::as_str) {
                     Some("result") => {
                         usage.add(&result_usage(&v));
-                        if let Some(total) = v.get("total_cost_usd").and_then(Value::as_f64) {
-                            // A running total for the whole process, not per turn.
-                            cost = Some(total);
-                        }
                         let ok = v.get("subtype").and_then(Value::as_str).unwrap_or("success") == "success"
                             && !v.get("is_error").and_then(Value::as_bool).unwrap_or(false);
                         if interrupting.take().is_some() && !ok {
@@ -320,6 +312,7 @@ fn run_live(
                             if let Some(id) = v.get("session_id").and_then(Value::as_str).filter(|x| !x.is_empty()) {
                                 c.session = Some(id.to_string());
                             }
+                            totals_and_denials(c, sink, &v);
                         } else {
                             if ok {
                                 // A later turn that went well supersedes an earlier failure.
@@ -331,6 +324,8 @@ fn run_live(
                             Some(done) => {
                                 outstanding.retain(|s| !done.iter().any(|d| d.as_str() == Some(s.uuid.as_str())))
                             }
+                            // The report on a background task answers no message.
+                            None if from_background(&v) => {}
                             None => outstanding.clear(),
                         }
                         // Claude Code answers what is still outstanding in a turn of its own
@@ -434,7 +429,6 @@ fn run_live(
         }
     }
     let ended = p.finish(cancel);
-    usage.cost_usd = cost.or(usage.cost_usd);
     c.usage = usage;
     ended
 }
@@ -479,6 +473,60 @@ fn result_usage(v: &Value) -> Usage {
     }
 }
 
+/// Reads the kind Claude Code gives an API error (`SDKAssistantMessageError`). Its texts change
+/// with the plan, the provider and the release.
+fn error_kind(c: &mut Collected, kind: &str) {
+    c.auth_required = matches!(
+        kind,
+        "authentication_failed" | "oauth_org_not_allowed" | "account_on_hold" | "cloud_credential_error"
+    );
+    c.rate_limited = matches!(kind, "rate_limit" | "billing_error" | "overloaded");
+}
+
+/// Whether a result ends a turn Claude Code started itself because a background task finished.
+fn from_background(result: &Value) -> bool {
+    result.pointer("/origin/kind").and_then(Value::as_str) == Some("task-notification")
+}
+
+/// What a result says about the run as a whole: the session's cost, and the refused actions.
+fn totals_and_denials(c: &mut Collected, sink: &dyn EventSink, result: &Value) {
+    if let Some(cost) = result.get("total_cost_usd").and_then(Value::as_f64) {
+        // Since 2.1.277 this counts what the session cost before this run too. A run that crashed
+        // reports zero, whatever the session cost.
+        if cost > 0.0 {
+            c.session_usage.cost_usd = Some(cost);
+        }
+    }
+    for denial in result.get("permission_denials").and_then(Value::as_array).into_iter().flatten() {
+        refused(c, sink, denial, denial.get("tool_input").unwrap_or(&Value::Null));
+    }
+}
+
+/// Where a tool call names its command, or its file or directory.
+const TARGETS: &[&str] = &["command", "file_path", "notebook_path", "path"];
+
+/// A tool call's input without what it writes.
+fn named(input: &Value) -> Value {
+    let keep = |(key, _): &(&String, &Value)| TARGETS.contains(&key.as_str()) || *key == "url";
+    let kept = input.as_object().into_iter().flatten().filter(keep);
+    Value::Object(kept.map(|(k, v)| (k.clone(), v.clone())).collect())
+}
+
+/// Records a refused call once: Claude Code reports it when it happens and again in the result.
+fn refused(c: &mut Collected, sink: &dyn EventSink, report: &Value, input: &Value) {
+    if let Some(id) = report.get("tool_use_id").and_then(Value::as_str) {
+        if c.refused.iter().any(|r| r == id) {
+            return;
+        }
+        c.refused.push(id.to_string());
+    }
+    let name = report.get("tool_name").and_then(Value::as_str).unwrap_or("tool");
+    let kind = common::tool_kind(name);
+    let target = TARGETS.iter().find_map(|k| input.get(k).and_then(Value::as_str)).unwrap_or_default();
+    let allow = c.hint(kind, target);
+    c.deny_with(sink, name, kind, &common::title_of(input), allow);
+}
+
 pub(crate) fn parse_line(c: &mut Collected, sink: &dyn EventSink, line: &str) {
     let Ok(v) = serde_json::from_str::<Value>(line) else {
         return;
@@ -490,6 +538,9 @@ pub(crate) fn parse_line(c: &mut Collected, sink: &dyn EventSink, line: &str) {
     let nested = v.get("parent_tool_use_id").map(|p| !p.is_null()).unwrap_or(false);
     match v.get("type").and_then(Value::as_str).unwrap_or("") {
         "assistant" => {
+            if !nested {
+                error_kind(c, v.get("error").and_then(Value::as_str).unwrap_or(""));
+            }
             for block in v.pointer("/message/content").and_then(Value::as_array).into_iter().flatten() {
                 match block.get("type").and_then(Value::as_str).unwrap_or("") {
                     "text" if !nested => c.message(sink, block.get("text").and_then(Value::as_str).unwrap_or("")),
@@ -513,18 +564,14 @@ pub(crate) fn parse_line(c: &mut Collected, sink: &dyn EventSink, line: &str) {
                             _ => name.to_string(),
                         };
                         let kind = common::tool_kind(name);
+                        let id = block.get("id").and_then(Value::as_str).unwrap_or("tool");
+                        c.calls.insert(id.to_string(), named(&input));
                         if kind == "edit"
                             && let Some(p) = input.get("file_path").and_then(Value::as_str)
                         {
                             c.touch(p);
                         }
-                        c.tool(
-                            sink,
-                            block.get("id").and_then(Value::as_str).unwrap_or("tool"),
-                            kind,
-                            &title,
-                            "in_progress",
-                        );
+                        c.tool(sink, id, kind, &title, "in_progress");
                     }
                     _ => {}
                 }
@@ -539,44 +586,75 @@ pub(crate) fn parse_line(c: &mut Collected, sink: &dyn EventSink, line: &str) {
                 }
             }
         }
-        "system" => {
-            if v.get("subtype").and_then(Value::as_str) == Some("api_retry") {
-                let err = v.get("error").and_then(Value::as_str).unwrap_or("");
-                if err == "authentication_failed" {
-                    c.auth_required = true;
+        "system" => match v.get("subtype").and_then(Value::as_str).unwrap_or("") {
+            "api_retry" => error_kind(c, v.get("error").and_then(Value::as_str).unwrap_or("")),
+            "init" => {
+                for server in v.get("mcp_servers").and_then(Value::as_array).into_iter().flatten() {
+                    let name = server.get("name").and_then(Value::as_str).unwrap_or("");
+                    if server.get("status").and_then(Value::as_str) == Some("failed")
+                        && c.servers.iter().any(|s| s == name)
+                    {
+                        sink.emit(EventBody::warning(format!(
+                            "Claude Code could not start the MCP server `{name}`; the run goes on without its tools"
+                        )));
+                    }
                 }
             }
-        }
+            "permission_denied" => {
+                let id = v.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
+                let input = c.calls.get(id).cloned().unwrap_or(Value::Null);
+                refused(c, sink, &v, &input);
+            }
+            "model_refusal_fallback" => {
+                let model = |key| v.get(key).and_then(Value::as_str).unwrap_or("another model");
+                sink.emit(EventBody::warning(format!(
+                    "`{}` refused the request; Claude Code goes on with `{}`",
+                    model("original_model"),
+                    model("fallback_model")
+                )));
+            }
+            _ => {}
+        },
         "result" => {
             if v.get("usage").is_some() {
                 c.usage = result_usage(&v);
             }
-            if let Some(cost) = v.get("total_cost_usd").and_then(Value::as_f64) {
-                c.usage.cost_usd = Some(cost);
-            }
             if let Some(out) = v.get("structured_output").filter(|x| !x.is_null()) {
                 c.structured = Some(out.clone());
             }
-            for denial in v.get("permission_denials").and_then(Value::as_array).into_iter().flatten() {
-                let name = denial.get("tool_name").and_then(Value::as_str).unwrap_or("tool");
-                let input = denial.get("tool_input").map(common::title_of).unwrap_or_default();
-                let kind = common::tool_kind(name);
-                // The command, or the file or directory, the call named.
-                let target = ["command", "file_path", "notebook_path", "path"]
-                    .iter()
-                    .find_map(|k| denial.pointer(&format!("/tool_input/{k}")).and_then(Value::as_str))
-                    .unwrap_or_default();
-                let allow = c.hint(kind, target);
-                c.deny_with(sink, name, kind, &input, allow);
+            totals_and_denials(c, sink, &v);
+            match v.get("api_error_status").and_then(Value::as_u64) {
+                Some(401) => error_kind(c, "authentication_failed"),
+                Some(429 | 529) => error_kind(c, "rate_limit"),
+                _ => {}
             }
             let text = v.get("result").and_then(Value::as_str).unwrap_or("");
             let subtype = v.get("subtype").and_then(Value::as_str).unwrap_or("success");
             if v.get("is_error").and_then(Value::as_bool).unwrap_or(false) || subtype != "success" {
-                let msg =
-                    if text.is_empty() { format!("Claude Code ended with `{subtype}`") } else { text.to_string() };
+                // Only a turn the API ended has a `result`; the others list `errors`.
+                let errors: Vec<&str> = v
+                    .get("errors")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter(|e| !e.trim().is_empty())
+                    .collect();
+                let msg = match (text.is_empty(), errors.is_empty()) {
+                    (false, _) => text.to_string(),
+                    (true, false) => errors.join("\n"),
+                    (true, true) => format!("Claude Code ended with `{subtype}`"),
+                };
                 c.fail(sink, &msg);
             } else {
-                c.set_final(sink, text);
+                // What a background task's end adds comes after the answer, not in its place.
+                let answer = match c.answer.take().filter(|first| from_background(&v) && first != text) {
+                    Some(first) if !text.is_empty() => format!("{first}\n\n{text}"),
+                    Some(first) => first,
+                    None => text.to_string(),
+                };
+                c.set_final(sink, &answer);
+                c.answer = Some(answer);
             }
         }
         _ => {}
@@ -597,15 +675,16 @@ mod tests {
         let ww = ClaudeCli.plan(&p, &request(Tier::WorkspaceWrite)).unwrap();
         assert!(ww.args.windows(2).any(|w| w == ["--permission-mode", "acceptEdits"]));
         assert!(ww.args.windows(2).any(|w| w == ["--permission-prompts", "none"]));
+        // Read-only does not leave commands to a classifier.
+        assert!(ro.args.windows(2).any(|w| w == ["--settings", "{\"useAutoModeDuringPlan\":false}"]));
+        assert!(!ww.args.contains(&"--settings".to_string()));
         // The run's allowed commands become Bash rules, and the tier's option ends the list.
         let mut req = request(Tier::WorkspaceWrite);
         req.allowed_commands = vec!["ls".into(), "npm test".into()];
         let ruled = ClaudeCli.plan(&p, &req).unwrap();
         let at = ruled.args.iter().position(|a| a == "--allowedTools").unwrap();
-        assert_eq!(
-            ruled.args[at + 1..at + 6],
-            ["Bash(ls)", "Bash(ls *)", "Bash(npm test)", "Bash(npm test *)", "--permission-mode"]
-        );
+        assert_eq!(ruled.args[at + 1], "Bash(ls),Bash(ls *),Bash(npm test),Bash(npm test *)");
+        assert!(ruled.args[at + 2].starts_with("--"), "{:?}", ruled.args);
         assert!(!ww.args.contains(&"--allowedTools".to_string()), "no commands, no rules");
         assert!(ClaudeCli.capabilities(&p).command_rules);
         let mut req = request(Tier::FullAccess);
@@ -618,7 +697,7 @@ mod tests {
         }];
         let full = ClaudeCli.plan(&p, &req).unwrap();
         assert!(full.args.contains(&"--dangerously-skip-permissions".to_string()));
-        assert!(!full.args.contains(&"--permission-prompts".to_string()));
+        assert!(full.args.windows(2).any(|w| w == ["--permission-prompts", "none"]));
         assert!(full.args.windows(2).any(|w| w == ["--effort", "max"]));
         let cfg = &full.args[full.args.iter().position(|a| a == "--mcp-config").unwrap() + 1];
         assert_eq!(serde_json::from_str::<Value>(cfg).unwrap()["mcpServers"]["hufu"]["command"], "hufu");
@@ -664,8 +743,93 @@ mod tests {
         assert_eq!(c.denied[0].allow.as_deref(), Some("`rm` in the profile's `allow_execute`"));
         let out = c.outcome(&sink, ended(0), &request(Tier::WorkspaceWrite), true, "");
         assert_eq!(out.final_message.as_deref(), Some("Edited."));
-        assert_eq!(out.usage.unwrap().cost_usd, Some(0.02));
+        // The cost is the session's running total; the runner takes off what earlier runs cost.
+        assert_eq!((out.usage.unwrap().cost_usd, out.session_usage.unwrap().cost_usd), (None, Some(0.02)));
         assert_eq!(out.session.unwrap().id, "sess-1");
+    }
+
+    fn outcome_of(lines: &[&str]) -> (RunOutcome, Vec<String>) {
+        let sink = Memory::default();
+        let req = request(Tier::WorkspaceWrite);
+        let mut c = Collected::for_run(&req, ClaudeCli.capabilities(&profile("claude-cli")));
+        c.servers = vec!["hufu".into()];
+        lines.iter().for_each(|l| parse_line(&mut c, &sink, l));
+        (c.outcome(&sink, ended(0), &req, true, "sign in"), sink.types())
+    }
+
+    #[test]
+    fn a_used_up_account_is_rate_limited_and_a_lost_login_is_not() {
+        use hufu_contract::reason::{AGENT_ERROR, AUTH_REQUIRED, RATE_LIMITED};
+        let failed = |text: &str| {
+            json!({"type": "result", "subtype": "success", "is_error": true, "result": text, "session_id": "s"})
+                .to_string()
+        };
+        let said = |kind: &str, text: &str| {
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}, "parent_tool_use_id": null, "error": kind})
+                .to_string()
+        };
+        let why =
+            |lines: &[String]| outcome_of(&lines.iter().map(String::as_str).collect::<Vec<_>>()).0.reason.unwrap();
+        // By the kind Claude Code names, whatever the text says.
+        assert_eq!(why(&[said("rate_limit", "x"), failed("x")]), RATE_LIMITED);
+        assert_eq!(why(&[said("billing_error", "x"), failed("x")]), RATE_LIMITED);
+        assert_eq!(why(&[said("account_on_hold", "x"), failed("x")]), AUTH_REQUIRED);
+        assert_eq!(why(&[said("invalid_request", "x"), failed("x")]), AGENT_ERROR);
+        // A retry that worked does not explain a later failure.
+        let retry = r#"{"type":"system","subtype":"api_retry","error":"rate_limit"}"#.to_string();
+        assert_eq!(why(&[retry, said("", "Working."), failed("x")]), AGENT_ERROR);
+        // By the documented texts.
+        for (text, reason) in [
+            ("You've hit your session limit · resets 3:45pm", RATE_LIMITED),
+            ("You've hit your team's shared budget · ask your admin to raise it", RATE_LIMITED),
+            ("Credit balance is too low", RATE_LIMITED),
+            ("API Error: Request rejected (429) · this may be a temporary capacity issue", RATE_LIMITED),
+            ("Failed to authenticate: OAuth session expired and could not be refreshed", AUTH_REQUIRED),
+            ("OAuth token revoked · Please run /login", AUTH_REQUIRED),
+            ("Please run /login · API Error: 401 Invalid authentication credentials", AUTH_REQUIRED),
+        ] {
+            assert_eq!(why(&[failed(text)]), reason, "{text}");
+        }
+        let limited = r#"{"type":"result","subtype":"success","is_error":true,"result":"x","api_error_status":429}"#;
+        assert_eq!(outcome_of(&[limited]).0.reason.as_deref(), Some(RATE_LIMITED));
+    }
+
+    #[test]
+    fn a_failed_run_says_why() {
+        let (out, _) = outcome_of(&[
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["No conversation found with session ID: x"],"total_cost_usd":0,"session_id":"s"}"#,
+        ]);
+        assert_eq!(out.detail.as_deref(), Some("No conversation found with session ID: x"));
+        assert!(out.session_usage.is_none(), "a crashed run's zero is not what the session cost");
+        let (out, _) = outcome_of(&[r#"{"type":"result","subtype":"error_max_turns","is_error":true,"errors":[]}"#]);
+        assert_eq!(out.detail.as_deref(), Some("Claude Code ended with `error_max_turns`"));
+    }
+
+    #[test]
+    fn a_background_task_adds_to_the_answer() {
+        let first = r#"{"type":"result","subtype":"success","result":"The report."}"#;
+        let more = r#"{"type":"result","subtype":"success","result":"The build passed.","origin":{"kind":"task-notification"}}"#;
+        let quiet = r#"{"type":"result","subtype":"success","result":"","origin":{"kind":"task-notification"}}"#;
+        let answer = |lines: &[&str]| outcome_of(lines).0.final_message.unwrap();
+        assert_eq!(answer(&[first, more]), "The report.\n\nThe build passed.");
+        assert_eq!(answer(&[first, quiet]), "The report.");
+        // A turn of the task's own has the last word.
+        assert_eq!(answer(&[first, r#"{"type":"result","subtype":"success","result":"Better."}"#]), "Better.");
+    }
+
+    #[test]
+    fn what_claude_code_reports_on_the_way() {
+        let (out, events) = outcome_of(&[
+            r#"{"type":"system","subtype":"init","mcp_servers":[{"name":"own","status":"failed"},{"name":"hufu","status":"failed"}]}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"mv a b"}}]}}"#,
+            r#"{"type":"system","subtype":"permission_denied","tool_name":"Bash","tool_use_id":"t1","message":"no"}"#,
+            r#"{"type":"system","subtype":"model_refusal_fallback","original_model":"a","fallback_model":"b"}"#,
+            r#"{"type":"result","subtype":"success","result":"Done.","permission_denials":[{"tool_name":"Bash","tool_use_id":"t1","tool_input":{"command":"mv a b"}}]}"#,
+        ]);
+        assert_eq!(out.denied_actions.len(), 1, "{:?}", out.denied_actions);
+        assert_eq!(out.denied_actions[0].allow.as_deref(), Some("`mv` in the profile's `allow_execute`"));
+        let count = |kind: &str| events.iter().filter(|e| *e == kind).count();
+        assert_eq!((count("warning"), count("permission.denied")), (2, 1), "{events:?}");
     }
 
     #[test]

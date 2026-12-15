@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented |
-| **Last updated** | 2026-12-15 (a mission's report is written before its final state is saved, and an answered question is not returned again, sections 9.5 and 9.7); 2026-12-14 (an interrupt stays an interrupt when a tool call ends first, section 8.1; taking and withdrawing a message take turns under a lock, section 8.1; `add_dirs` in the task spec; runs below `full-access` the same for every agent: the run request's allowed commands, a note for agents that stop at approvals, unfinished turns continued by the runner, section 8.1, and `allow` on denied actions; `allow_execute` for every adapter with command rules; change lists read the repositories inside a plain directory; shared-workspace warning; daemon log lines; `hufu logs -f` reads only what was added; MCP: every call on its own thread with a gate of eight, a lock for configuration writes, slow calls as tasks, `pollIntervalMs: 1000`); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
+| **Last updated** | 2026-12-15 (which adapters take `add_dirs` and `allow_execute`, `session_usage` in the result, section 7.2); 2026-12-15 (a mission's report is written before its final state is saved, and an answered question is not returned again, sections 9.5 and 9.7); 2026-12-14 (an interrupt stays an interrupt when a tool call ends first, section 8.1; taking and withdrawing a message take turns under a lock, section 8.1; `add_dirs` in the task spec; runs below `full-access` the same for every agent: the run request's allowed commands, a note for agents that stop at approvals, unfinished turns continued by the runner, section 8.1, and `allow` on denied actions; `allow_execute` for every adapter with command rules; change lists read the repositories inside a plain directory; shared-workspace warning; daemon log lines; `hufu logs -f` reads only what was added; MCP: every call on its own thread with a gate of eight, a lock for configuration writes, slow calls as tasks, `pollIntervalMs: 1000`); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
 | **Related** | [Architecture](../architecture/architecture.md), [Adapter contract](adapter-contract.md), [Requirements](../requirements/requirements.md), [User guide](../guide/user-guide.md) |
 
 This document turns the [architecture](../architecture/architecture.md) into concrete formats and
@@ -113,7 +113,7 @@ Profile fields:
 | `vars` | all | Literal variables. A key or value that looks like a secret is refused |
 | `args` | all | Extra arguments appended verbatim. An escape hatch; adapters reject arguments that would change the permission tier |
 | `provides` | all | `{computer_use: {via: native \| lcu \| <name>, check: [argv]}}`. Section 12 |
-| `permission_requests`, `allow_execute`, `auth_method` | `acp`; `allow_execute`: every adapter with command rules (`agy-cli`, `claude-cli`, `acp`, adapter programs that declare `command_rules`) | `unverified` (default) or `verified`; command prefixes allowed at `workspace-write` (`fetch` allows web fetches in ACP agents); the `authenticate` method to call. See [adapter contract, sections 3.1 and 3.3](adapter-contract.md#33-headless-runs-below-full-access) |
+| `permission_requests`, `allow_execute`, `auth_method` | `acp`; `allow_execute`: every adapter with command rules (`agy-cli`, `claude-cli`, `grok-cli` on macOS and Linux, `acp`, adapter programs that declare `command_rules`) | `unverified` (default) or `verified`; command prefixes allowed at `workspace-write` (`fetch` allows web fetches in ACP agents); the `authenticate` method to call. See [adapter contract, sections 3.1 and 3.3](adapter-contract.md#33-headless-runs-below-full-access) |
 
 **Validation** reports every problem at once: unknown adapters, roles and pools naming profiles
 that do not exist, an advisor that is a pool, a computer-use agent that does not declare the
@@ -162,9 +162,9 @@ overriding the file. A test-checked sample is [`doc/examples/task.yaml`](../exam
 | `version` | no | `1` | Spec version |
 | `title` | no | First line of the prompt | Shown in listings |
 | `cwd` | no | Caller's directory | Workspace root for the agent |
-| `add_dirs` | no | | More directories the agent may use under its tier, resolved like `cwd`. Only profiles whose adapter has `extra_dirs` (`agy-cli`, `claude-cli`, `codex-cli`, and adapter programs that declare it) accept them; the CLI adapters pass them as `--add-dir`, an adapter program gets them in its request. The read-only check and the change list cover `cwd` only |
+| `add_dirs` | no | | More directories the agent may use under its tier, resolved like `cwd`. Only profiles whose adapter has `extra_dirs` (`agy-cli`, `claude-cli`, `codex-cli`, `codex-app`, `kimi-cli`, `acp`, and adapter programs that declare it) accept them; how each one passes them on is in the [adapter contract, section 3.3](adapter-contract.md#33-headless-runs-below-full-access). The read-only check and the change list cover `cwd` only |
 | `permission` | no | Profile, then global default | `read-only`, `workspace-write`, `full-access` |
-| `effort` | no | Profile, then global default | `off`, `low`, `medium`, `high`, `max`, `default`, `native:<value>` |
+| `effort` | no | Profile, then global default | `off`, `low`, `medium`, `high`, `xhigh`, `max`, `default`, `native:<value>` |
 | `model` | no | Profile | Overrides the profile's model |
 | `timeout` | no | Global default | Wall-clock limit per attempt, enforced by Hufu |
 | `inactivity_timeout` | no | Global default | Limit on silence from the agent |
@@ -330,7 +330,10 @@ Every adapter emits the same event types. Each line of `events.ndjson` is one ev
 
 A failed job also has `reason` (one of the reason codes in the
 [adapter contract](adapter-contract.md#21-failure-reasons)) and `detail`. A job that handed over
-computer-use steps lists them under `children`; a mission's job carries `mission`.
+computer-use steps lists them under `children`; a mission's job carries `mission`. `usage` is what
+the job itself used. When the agent counts for its whole session, the result also has
+`session_usage`, its running totals at the end of the job, which a follow-up job takes off its own
+figures.
 
 `changes.files` comes from comparing the workspace before and after the job: the git state when
 the workspace is a repository (`git status --porcelain=v1 -z --untracked-files=all`, plus

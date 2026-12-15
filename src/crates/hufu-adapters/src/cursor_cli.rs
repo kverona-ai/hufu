@@ -5,10 +5,11 @@
 //! runs `cursor-agent` when it exists, as Cursor's staff recommend, and otherwise checks that
 //! `agent` really is Cursor's before it calls it installed.
 //!
-//! On 2026-11-30 Cursor became Grok Build, and an automatic update can point `cursor-agent` and
-//! `agent` at Grok Build's unified CLI (`grok 2.x`). Its flags and output differ from Cursor's,
-//! so this adapter then reports Cursor's CLI as not installed and points at the `grok` profile,
-//! or at `cursor-agent update --channel cursor`, which brings Cursor's own CLI back.
+//! Since 2026-11-30 there is also Grok Build, the successor Cursor points its users to. An update
+//! or Grok's unified installer can put Grok (`grok 2.x`) behind `cursor-agent` and `agent`. It even
+//! takes this adapter's arguments, but its tiers are not Cursor's, so Hufu checks the version
+//! before every run and does not start it as Cursor: the `grok` profile is there for that, and
+//! `cursor-agent update --channel cursor` brings Cursor's own CLI back, which is still released.
 //!
 //! Print mode without `--force` is Cursor's own `workspace-write` boundary, unless the user's
 //! `cli-config.json` sets `approvalMode: unrestricted`, which makes print mode run everything as
@@ -88,51 +89,56 @@ impl Adapter for CursorCli {
     }
 
     fn probe(&self, profile: &Profile) -> ProbeResult {
-        let (mut probe, program) = common::probe_cli(profile, default_cmd(), INSTALL);
-        if let Some(version) = probe.version.as_deref().filter(|v| common::grok_unified(v)) {
-            return ProbeResult {
-                installed: false,
-                detail: Some(format!(
-                    "`{}` now runs Grok Build's unified CLI ({version}): Cursor's CLI became Grok Build on 2026-11-30",
-                    probe.path.as_deref().unwrap_or("cursor-agent")
-                )),
-                hint: Some(UNIFIED.into()),
-                ..ProbeResult::default()
-            };
+        let (probe, _) = common::probe_cli(profile, default_cmd(), self.home_var(), INSTALL);
+        let version = probe.version.clone().unwrap_or_default();
+        let path = probe.path.clone().unwrap_or_default();
+        let not_this = |detail: String, hint: String| ProbeResult {
+            installed: false,
+            detail: Some(detail),
+            hint: Some(hint),
+            ..ProbeResult::default()
+        };
+        if common::grok_unified(&version) {
+            return not_this(
+                format!("`{path}` is Grok Build's unified CLI ({version}), which can take over Cursor's command names"),
+                UNIFIED.into(),
+            );
         }
-        if let Some(other) = probe.version.as_deref().and_then(common::foreign_agent) {
-            return ProbeResult {
-                installed: false,
-                detail: Some(format!(
-                    "`{}` is the {other} CLI ({}), not Cursor's agent",
-                    probe.path.as_deref().unwrap_or("agent"),
-                    probe.version.as_deref().unwrap_or("")
-                )),
-                hint: Some(format!("{INSTALL}; it also installs `cursor-agent`, which Hufu prefers")),
-                ..ProbeResult::default()
-            };
+        if let Some(other) = common::foreign_agent(&version) {
+            return not_this(
+                format!("`{path}` is the {other} CLI ({version}), not Cursor's agent"),
+                format!("{INSTALL}; it also installs `cursor-agent`, which Hufu prefers"),
+            );
         }
-        if let Some(program) = program {
-            if common::env_set("CURSOR_API_KEY") {
+        probe
+    }
+
+    fn examine(&self, profile: &Profile) -> ProbeResult {
+        let mut probe = self.probe(profile);
+        let env = hufu_contract::proc::profile_env(profile, self.home_var());
+        let Ok(program) = common::resolve(profile, default_cmd(), &env) else { return probe };
+        if !probe.installed {
+            return probe;
+        }
+        if program.has_env("CURSOR_API_KEY") {
+            probe.authenticated = Some(true);
+            probe.detail = Some("the profile passes CURSOR_API_KEY".into());
+        } else if let Some(line) = common::first_line(&program, &["status"], Duration::from_secs(15)) {
+            let lower = line.to_ascii_lowercase();
+            if lower.contains("not logged in") || lower.contains("not authenticated") {
+                probe.authenticated = Some(false);
+                probe.hint = Some("run `cursor-agent login`".into());
+            } else if lower.contains("logged in") || lower.contains("authenticated") {
                 probe.authenticated = Some(true);
-                probe.detail = Some("CURSOR_API_KEY is set".into());
-            } else if let Some(line) = common::first_line(&program, &["status"], std::time::Duration::from_secs(15)) {
-                let lower = line.to_ascii_lowercase();
-                if lower.contains("not logged in") || lower.contains("not authenticated") {
-                    probe.authenticated = Some(false);
-                    probe.hint = Some("run `cursor-agent login`".into());
-                } else if lower.contains("logged in") || lower.contains("authenticated") {
-                    probe.authenticated = Some(true);
-                }
-                probe.detail = Some(line);
             }
-            if let Some(file) = config_file(profile)
-                && let Ok(text) = std::fs::read_to_string(&file)
-            {
-                let shown = file.display().to_string();
-                let scope = "Cursor's workspace-write runs";
-                probe.warnings.extend(common::grants_warning(&widening(&text), &shown, scope));
-            }
+            probe.detail = Some(line);
+        }
+        if let Some(file) = config_file(profile)
+            && let Ok(text) = std::fs::read_to_string(&file)
+        {
+            let shown = file.display().to_string();
+            let scope = "Cursor's workspace-write runs";
+            probe.warnings.extend(common::grants_warning(&widening(&text), &shown, scope));
         }
         probe
     }
@@ -154,7 +160,7 @@ impl Adapter for CursorCli {
             models: Vec::new(),
             resume: true,
             structured_output: StructuredOutput::Instructed,
-            reports_usage: false,
+            reports_usage: true,
             reports_denials: true,
             accepts_mcp_servers: false,
             live_input: false,
@@ -162,6 +168,7 @@ impl Adapter for CursorCli {
             extra_dirs: false,
             command_rules: false,
             stops_at_approval: false,
+            sandboxed_commands: false,
             provides: Vec::new(),
             notes,
         }
@@ -215,20 +222,10 @@ impl Adapter for CursorCli {
 
     /// `cursor-agent models` lists the models of the logged-in account.
     fn models(&self, profile: &Profile, env: &BTreeMap<String, String>, cwd: &Path) -> Result<ModelList, AdapterError> {
-        if let Ok(program) = common::resolve(profile, default_cmd(), common::env_path(env))
-            && let Some(version) = common::first_line(&program, &["--version"], Duration::from_secs(15))
-            && let Some(other) = common::foreign_agent(&version)
-        {
-            if common::grok_unified(&version) {
-                return Err(AdapterError(format!(
-                    "`{}` now runs Grok Build's unified CLI ({version}); {UNIFIED}",
-                    program.path.display()
-                )));
-            }
-            return Err(AdapterError(format!(
-                "`{}` is the {other} CLI ({version}), not Cursor's agent; {INSTALL}",
-                program.path.display()
-            )));
+        let probe = self.probe(profile);
+        if !probe.installed {
+            let said = [probe.detail, probe.hint].into_iter().flatten().collect::<Vec<_>>();
+            return Err(AdapterError(said.join("; ")));
         }
         let (out, from) = common::run_listing(profile, default_cmd(), env, cwd, &["models"], Duration::from_secs(60))?;
         let models = common::parse_model_lines(&out);

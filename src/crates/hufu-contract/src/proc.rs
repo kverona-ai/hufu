@@ -388,6 +388,25 @@ pub fn agent_env(extra: &[String]) -> BTreeMap<String, String> {
     out
 }
 
+/// The environment an agent process gets for one profile: the small base set, the variables the
+/// profile names, renamed variables, literal variables, and the agent's home directory in
+/// `home_var` (`Adapter::home_var`).
+pub fn profile_env(profile: &crate::Profile, home_var: Option<&str>) -> BTreeMap<String, String> {
+    let mut env = agent_env(&profile.env);
+    for (target, source) in &profile.env_from {
+        if let Ok(value) = std::env::var(source) {
+            env.insert(target.clone(), value);
+        }
+    }
+    for (key, value) in &profile.vars {
+        env.insert(key.clone(), value.clone());
+    }
+    if let (Some(home), Some(var)) = (&profile.home, home_var) {
+        env.insert(var.to_string(), expand_tilde(home).display().to_string());
+    }
+    env
+}
+
 /// The user's home directory.
 pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")

@@ -274,9 +274,11 @@ impl Server<'_> {
                 if self.child_of.is_none() {
                     capabilities["extensions"] = json!({tasks::EXTENSION: {}});
                 }
+                // How long the answer may be kept is required here. Codex, which asks this first
+                // since 0.173, cannot read an answer without it and gives the server up.
                 done(
                     json!({"supportedVersions": supported, "capabilities": capabilities, "serverInfo": self.info(), "instructions": INSTRUCTIONS,
-                        "_meta": {"io.modelcontextprotocol/serverInfo": self.info()}}),
+                        "ttlMs": 0, "cacheScope": "private", "_meta": {"io.modelcontextprotocol/serverInfo": self.info()}}),
                 )
             }
             "ping" => done(json!({})),

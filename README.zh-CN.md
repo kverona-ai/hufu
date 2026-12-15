@@ -21,8 +21,8 @@
 advisor，正在和你对话的 Agent 也可以，哪怕虎符自己启动不了它，比如 Claude Desktop。任意其他 Agent
 都可以被派去执行任务。无论两端是哪些 Agent，用的都是同一份任务规格、同一组命令和同一种结果格式。
 
-虎符 1.3 可以驱动 Codex、Claude Code、Antigravity、Grok Build（Cursor 的 CLI 已于 2026 年 11 月 30 日
-并入它）、Cursor、Kimi Code、pi（以及通过 pi 接入的 OpenRouter、DeepSeek、Z.ai 等模型 API），以及任何
+虎符 1.3 可以驱动 Codex、Claude Code、Antigravity、Grok Build（2026 年 11 月 30 日起接替 Cursor
+的 CLI）、Cursor、Kimi Code、pi（以及通过 pi 接入的 OpenRouter、DeepSeek、Z.ai 等模型 API），以及任何
 支持 Agent Client Protocol 的 Agent。它在 Linux、macOS、Windows 上都是一个自包含的程序，每个版本都
 带有六个平台的预编译程序。维护者已经在自己的 Mac 上实际使用虎符，调度真实登录的 Agent。
 
@@ -235,7 +235,7 @@ capabilities:
 | Codex，经由它的 app server | `codex-app` | `codex app-server`，也就是 Codex IDE 插件用的协议；消息直接并入正在进行的一轮 | 全部三档 | `codex debug models` |
 | Claude Code（Anthropic） | `claude-cli` | `claude -p`，输入和输出都是流式 JSON | 全部三档 | 虎符抄录的 Claude Code 模型文档 |
 | Antigravity（Google） | `agy-cli` | `agy -p --output-format stream-json` | 全部三档 | `agy models` |
-| Grok Build（xAI），2026 年 11 月 30 日起也运行 Cursor 的 Agent | `grok-cli` | `grok -p --output-format json`，`dontAsk` 模式加显式放行规则和 Grok 自己的沙箱 | 全部三档（Windows 上为 `read-only`、`full-access`） | `grok models` |
+| Grok Build（xAI），经典版 1.x 和统一版 2.x 都支持 | `grok-cli` | `grok -p --output-format streaming-json`，`dontAsk` 模式加显式放行规则和 Grok 自己的沙箱 | 全部三档（Windows 上为 `read-only`、`full-access`） | `grok models` |
 | Cursor，`cursor-agent` 仍是 Cursor 自己的 CLI 时 | `cursor-cli` | `cursor-agent -p --output-format stream-json` | 全部三档 | `cursor-agent models` |
 | Kimi Code（Moonshot） | `kimi-cli` | print 模式，可续接会话 | 仅 `full-access` | Kimi 的 `config.toml` |
 | pi，以及通过它接入的 OpenRouter、DeepSeek、Z.ai、Kimi、Qwen、MiniMax 等 | `pi` | RPC 模式 | `read-only`、`full-access` | `pi --list-models` |
@@ -247,31 +247,36 @@ capabilities:
 什么，`hufu agents --probe` 还会检查是否已安装、已登录，`hufu models <profile>` 列出 Agent 自己提供的
 模型和思考强度档位。
 
-各适配器以 2026 年 12 月 7 日各 Agent 的官方文档和更新日志为准，模型列表的格式也在已安装的 Codex、
-Claude Code、Antigravity 上核对过，每个适配器也都已经在维护者自己的 Mac 上用真实登录的 Agent 验证过。
+各适配器以 2026 年 12 月 15 日各 Agent 的官方文档、更新日志和公开源码为准。当天的改动在已安装的 Codex 和
+Antigravity 上用真实任务试过；Claude Code 和 Grok Build 1.x 只试了参数和登录检查；Kimi Code、pi、Cursor 和
+Grok Build 2.x 只读了资料，没有实际运行。在这些改动之前，维护者在自己的 Mac 上用真实登录的 Agent
+把每个适配器都验证过。
 每个 Agent 支持什么、依据是什么，记录在[Agent 调研](doc/research/agent-landscape.md)里。
 
-**Cursor 已经变成 Grok Build。** 2026 年 11 月 30 日起，自动更新可能把 `cursor-agent` 和 `agent` 指向
-Grok Build 的统一版 CLI（`grok --version` 以 `2.` 开头）。虎符能识别出来：这时 `cursor` profile 会报告
-Cursor 的 CLI 已不在，并指向 `grok` profile，后者用 Grok Build 自己的参数驱动同一个程序。想继续用
-Cursor 自己的 CLI，运行 `cursor-agent update --channel cursor`。
+**Cursor 和 Grok Build。** 2026 年 11 月 30 日起，Grok Build 接替了 Cursor 的 CLI，自动更新可能把
+`cursor-agent` 和 `agent` 指向它（`grok --version` 以 `2.` 开头）。不过 Cursor 自己的 CLI 仍在发布新版本。
+虎符每次运行前都会确认找到的是哪一个：如果是 Grok，`cursor` profile 会直接说明，并指向 `grok`
+profile，后者用 Grok Build 自己的参数驱动同一个程序。想换回 Cursor 自己的 CLI，运行
+`cursor-agent update --channel cursor`。
 
 **低于 `full-access` 的运行。** 无头运行时没有人能批准任何操作，所以虎符统一算好一次运行不经批准能做什么，
-再由各个适配器用各自 Agent 的方式告诉它。能接受单次运行规则的 Agent（Antigravity、Claude Code、已核实的 ACP
-Agent、声明了这项能力的适配器程序）都可以用几条只读命令（`ls`、`cat`、`grep`、`git status` 等；`workspace-write`
-时再加上 profile 的 `allow_execute` 前缀）。比如 Antigravity 拿到的是这次运行专用的 `--settings` 文件，由你自己的
-`~/.gemini/antigravity-cli/settings.json` 加上 `command(...)` 放行规则生成。遇到需要批准的操作就结束这一轮的
-Agent（比如 Antigravity），提示词开头会先告诉它可以改做什么。它仍然没给答复就结束这一轮时（停在被拒的操作上，
-或者子代理还没干完时只回了一句进度说明），虎符在同一个会话里续跑并让它把任务做完，每个作业最多三次；之后仍停在
-被拒操作上的，作业以 `permission_denied` 失败。`denied_actions` 里每个被拒的操作都会写明下次怎样放行，不管被拒的是
+再由各个适配器用各自 Agent 的方式告诉它。能接受单次运行规则的 Agent（Antigravity、Claude Code、macOS 和 Linux
+上的 Grok Build、已核实的 ACP Agent、声明了这项能力的适配器程序）都可以用几条只读命令（`ls`、`cat`、`grep`、
+`git status` 等；`workspace-write` 时再加上 profile 的 `allow_execute` 前缀），单独用，或者用 `|`、`&&`
+连起来用。比如 Antigravity 拿到的是这次运行专用的 `--settings` 文件，由你自己的
+`~/.gemini/antigravity-cli/settings.json` 加上 `command(...)` 放行规则生成。在 `workspace-write` 下，Codex 和
+Antigravity 还能在自己的沙箱里运行其他任何命令，所以编译和测试不用写进 `allow_execute`。遇到需要批准的操作就
+结束这一轮的 Agent（比如 Antigravity），提示词开头会先告诉它可以改做什么。如果 Agent 仍然没给答复就结束了这一轮
+（停在被拒的操作上，有些 ACP Agent 也会这样；或者子代理还没干完时只回了一句进度说明），虎符在同一个会话里续跑
+并让它把任务做完，每个作业最多三次；之后仍停在被拒操作上的，作业以 `permission_denied` 失败。`denied_actions` 里每个被拒的操作都会写明下次怎样放行，不管被拒的是
 哪个 Agent，都用虎符自己的说法，比如 `` `git log` in the profile's `allow_execute` ``。你在 Agent
 里自己保存的放行规则会叠加生效，虎符收窄不了，所以 `hufu doctor` 会列出其中超出 `read-only` 和
 `workspace-write` 范围的那些，涵盖 Codex、Antigravity、Claude Code、Grok Build 和 Cursor。Antigravity、Grok
 Build 和 Kimi Code 作为已核实的 ACP Agent 使用时也会检查，因为它们按自己的规则放行的操作不会来问虎符。
 
 **工作区之外的更多目录。** `--add-dir <目录>`（任务文件或 `hufu_submit` 里写 `add_dirs`）让 Agent 在作业的权限
-档位内也能用另一个目录，比如需要读取的同级仓库。Antigravity、Claude Code、Codex（`codex-cli`）和声明了
-`extra_dirs` 的适配器程序支持。
+档位内也能用另一个目录，比如需要读取的同级仓库。Antigravity、Claude Code、Codex、Kimi Code、自身支持这一点的
+ACP Agent，以及声明了 `extra_dirs` 的适配器程序都可以用。
 
 ## 在任何 Agent 里使用
 
@@ -374,7 +379,7 @@ Build 和 Kimi Code 作为已核实的 ACP Agent 使用时也会检查，因为�
 | Claude Code | `low` 到 `max` | `--effort xhigh` | `--model opus` |
 | Antigravity | `low` 到 `max` | `--effort xhigh` | `--model <agy models 列出的 slug>` |
 | Grok Build | `off`（即 Grok 的 `none`）到 `max` | `--effort xhigh` | `--model grok-4.7` |
-| Kimi Code | profile 用 `KIMI_MODEL_NAME` 定义模型时为 `low` 到 `max`；否则由 Kimi 自己的 `config.toml` 决定 | `KIMI_MODEL_THINKING_EFFORT=xhigh` | `-m kimi-code/k3` |
+| Kimi Code | `low` 到 `max` | `KIMI_MODEL_THINKING_EFFORT=xhigh` | `-m kimi-code/k3` |
 | pi | `off` 到 `max` | `--thinking xhigh` | `--model <服务商的模型 id>` |
 | Cursor（它自己的 CLI） | 没有 | 不传；思考强度通过模型 id 来选 | `--model <id>` |
 | ACP Agent | 会话建立时 Agent 自己公布的那些 | 一个会话选项 | 一个会话选项 |
@@ -384,8 +389,9 @@ Build 和 Kimi Code 作为已核实的 ACP Agent 使用时也会检查，因为�
 - **Agent 没有的档位会报错**，而且是在启动任何东西之前。在 profile 上设置
   `effort_fallback: nearest` 后，虎符会改用该 Agent 最接近的一档，并在作业的警告里写明。
   `defaults.effort` 要宽松一些：遇到没有这一档的 Agent，就用 Agent 自己的默认值，并给出警告。
-- **具体模型的档位可能比 Agent 少。** Codex 和 Grok Build 只接受模型公布的档位（Grok 4.7 为 `low`
-  到 `xhigh`）；Claude Code、Antigravity 和 pi 会改用模型有的相邻一档。`hufu models` 会列出 Agent 公布的每个模型的档位。
+- **具体模型的档位可能比 Agent 少。** Codex、Grok Build 和 Kimi Code 只接受模型公布的档位（Grok 4.7 为
+  `low` 到 `xhigh`，Kimi K3 为 `low`、`high`、`max`）；Claude Code、Antigravity 和 pi 会改用模型有的相邻一档。
+  `hufu models` 会列出 Agent 公布的每个模型的档位。
 - **模型 id 原样传给 Agent。** 虎符自己不维护模型列表，这个 id 存不存在由 Agent 判断。
 
 ### 在命令行里

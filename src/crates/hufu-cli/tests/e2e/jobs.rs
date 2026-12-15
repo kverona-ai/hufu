@@ -342,6 +342,79 @@ fn acp_permission_requests_follow_the_tier() {
 }
 
 #[test]
+fn pi_settles_what_it_can_by_itself() {
+    let env = Env::new("pi-settles");
+    let (code, r) = env.run(&["-a", "pi", "-p", "full-access", "[[fake:ask]] go"]);
+    assert_eq!((code, r["final_message"].as_str()), (0, Some("cancelled: true")), "{r}");
+    let told = std::fs::read_to_string(env.job_file(r["job"].as_str().unwrap(), "events.ndjson")).unwrap();
+    assert!(told.contains("an extension of pi asked `Run it?`") && !told.contains("hello"), "{told}");
+}
+
+#[test]
+fn an_acp_agent_is_driven_by_what_it_advertises() {
+    let mut env = Env::new("acp-session");
+    env.set("GEMINI_API_KEY", "a-key");
+    let acp = |extra: Value| {
+        let mut profile = json!({"adapter": "acp", "command": fake("acp"), "permission_requests": "verified"});
+        for (k, v) in extra.as_object().unwrap() {
+            profile[k] = v.clone();
+        }
+        profile
+    };
+    env.config(json!({"profiles": {
+        "acp": acp(json!({})),
+        "tests": acp(json!({"allow_execute": ["npm test"]})),
+        "out": acp(json!({"vars": {"HUFU_FAKE_SCENARIO": "login"}})),
+        "key": acp(json!({"vars": {"HUFU_FAKE_SCENARIO": "login", "HUFU_FAKE_LOGINS": "browser,gemini-api-key"}, "env": ["GEMINI_API_KEY"]})),
+    }}));
+    let args = |list: &[&str]| -> Vec<String> {
+        let (code, r) = env.run(list);
+        assert_eq!(code, 0, "{r}");
+        serde_json::from_str(r["final_message"].as_str().unwrap()).unwrap()
+    };
+    let pair = |args: &[String], k: &str, v: &str| args.windows(2).any(|w| w[0] == k && w[1] == v);
+
+    // The level exists for the large model only: the options are read again after the model is set.
+    let full = args(&["-a", "acp", "-p", "full-access", "-m", "fake-large", "-e", "xhigh", "[[fake:args]]"]);
+    assert!(pair(&full, "--model", "fake-large") && pair(&full, "--effort", "xhigh"), "{full:?}");
+    assert!(!full.contains(&"--mode".to_string()), "{full:?}");
+    let (_, r) = env.run(&["-a", "acp", "-e", "xhigh", "[[fake:args]]"]);
+    assert_eq!(r["reason"], "unsupported", "{r}");
+    // Read-only also plans, and more directories go to the session.
+    let other = env.work.parent().unwrap().display().to_string();
+    let ro = args(&["-a", "acp", "-p", "read-only", "--add-dir", &other, "[[fake:args]]"]);
+    assert!(pair(&ro, "--mode", "plan") && ro.contains(&"--add-dir".to_string()), "{ro:?}");
+
+    // A refusal that ends the turn is a refusal, not a cancelled job: the session goes on.
+    let (_, r) = env.run(&["-a", "acp", "-p", "workspace-write", "[[fake:deny-stop]] test it"]);
+    assert_eq!((r["state"].as_str(), r["turns"].as_u64()), (Some("succeeded"), Some(2)), "{r}");
+    assert!(r["final_message"].as_str().unwrap().contains("resumed"), "{r}");
+    assert_eq!(r["denied_actions"][0]["allow"], "`npm test` in the profile's `allow_execute`", "{r}");
+    // Allowed by the command the agent announced before it asked.
+    let (_, r) = env.run(&["-a", "tests", "-p", "workspace-write", "[[fake:deny-stop]] test it"]);
+    assert_eq!((r["turns"].as_u64(), r["denied_actions"].as_array().map(Vec::len)), (Some(1), Some(0)), "{r}");
+
+    // Nobody is there to choose an answer, at any tier.
+    let (_, r) = env.run(&["-a", "acp", "-p", "full-access", "[[fake:question]] paint it"]);
+    assert_eq!(r["final_message"], "chosen: no", "{r}");
+    assert_eq!(r["denied_actions"][0]["tool"], "AskUserQuestion", "{r}");
+
+    // A busy agent is asked again, and its notices are no part of the answer.
+    let (_, r) = env.run(&["-a", "acp", "[[fake:busy]] hello"]);
+    assert_eq!(r["state"], "succeeded", "{r}");
+    assert!(!r["final_message"].as_str().unwrap().contains("Retrying"), "{r}");
+    let told = std::fs::read_to_string(env.job_file(r["job"].as_str().unwrap(), "events.ndjson")).unwrap();
+    assert!(told.contains("Retrying: attempt 2"), "{told}");
+
+    // A login that could open a browser is the user's to make; one with a key at hand is not.
+    let (_, r) = env.run(&["-a", "out", "hello"]);
+    assert_eq!(r["reason"], "auth_required", "{r}");
+    assert!(r["detail"].as_str().unwrap().contains("the agent offers: browser"), "{r}");
+    let (_, r) = env.run(&["-a", "key", "hello"]);
+    assert_eq!(r["state"], "succeeded", "{r}");
+}
+
+#[test]
 fn an_unverified_acp_agent_is_limited_to_full_access() {
     let env = Env::new("acp-unverified");
     env.config(json!({"profiles": {"raw": {"adapter": "acp", "command": fake("acp")}}}));
@@ -640,6 +713,21 @@ fn a_finished_session_can_be_resumed() {
     let message = second["final_message"].as_str().unwrap();
     assert!(message.contains("resumed fake-session-1") && message.contains("follow-up"), "{message}");
     assert_eq!(second["agent"]["permission"], "workspace-write", "the follow-up keeps the tier");
+    // Codex counts a thread's tokens on; each job shows what it used itself.
+    assert_eq!((&first["usage"]["input_tokens"], &second["usage"]["input_tokens"]), (&json!(120), &json!(120)));
+    let third = env.hufu(&["--json", "resume", second["job"].as_str().unwrap(), "--wait", "more"]).expect(0).json();
+    assert_eq!(third["session_usage"]["input_tokens"], 240, "{third}");
+
+    // Claude Code does the same with the cost, and only with the cost.
+    let (_, first) = env.run(&["-a", "claude", "first"]);
+    let second = env.hufu(&["--json", "resume", first["job"].as_str().unwrap(), "--wait", "more"]).expect(0).json();
+    for r in [&first, &second] {
+        assert!((r["usage"]["cost_usd"].as_f64().unwrap() - 0.02).abs() < 1e-9, "{r}");
+        assert_eq!(r["usage"]["input_tokens"], 50, "{r}");
+    }
+    let (_, first) = env.run(&["-a", "agy", "first"]);
+    let second = env.hufu(&["--json", "resume", first["job"].as_str().unwrap(), "--wait", "more"]).expect(0).json();
+    assert_eq!((&first["usage"], &first["usage"]["total_tokens"]), (&second["usage"], &json!(125)), "{second}");
 
     // Kimi's print mode is resumable through the session id its stream ends with.
     let (_, kimi) = env.run(&["-a", "kimi", "-p", "full-access", "x"]);

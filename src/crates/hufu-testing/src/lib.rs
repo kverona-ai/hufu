@@ -236,6 +236,8 @@ fn perform(script: &Script, voice: &mut dyn Voice) -> i32 {
 
 struct Codex {
     last_message: Option<String>,
+    /// The thread ran before: its usage is a running total, as with the real one.
+    resumed: bool,
 }
 impl Voice for Codex {
     fn start(&mut self, session: &str) {
@@ -261,8 +263,9 @@ impl Voice for Codex {
         if let (Some(path), Some(text)) = (&self.last_message, text) {
             let _ = std::fs::write(path, text);
         }
+        let runs = if self.resumed { 2 } else { 1 };
         emit(
-            json!({"type": "turn.completed", "usage": {"input_tokens": 120, "cached_input_tokens": 20, "output_tokens": 30, "reasoning_output_tokens": 5}}),
+            json!({"type": "turn.completed", "usage": {"input_tokens": 120 * runs, "cached_input_tokens": 20, "output_tokens": 30 * runs, "reasoning_output_tokens": 5}}),
         );
     }
     fn auth_error(&mut self) -> i32 {
@@ -275,12 +278,33 @@ impl Voice for Codex {
 struct Agy {
     session: String,
     step: u32,
+    /// Runs of the conversation, this one included: agy's usage is the conversation's total.
+    runs: u32,
+    /// The approval setting in force, as the real one reports it.
+    mode: String,
+}
+impl Agy {
+    fn new(script: &Script) -> Agy {
+        let set = flag(&script.argv, &["--settings"])
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|s| s["toolPermission"].as_str().map(str::to_string));
+        let mode = match script.argv.iter().any(|a| a == "--dangerously-skip-permissions") {
+            true => "always-proceed".into(),
+            false => set.unwrap_or_else(|| "request-review".into()),
+        };
+        Agy { session: String::new(), step: 0, runs: if script.resumed.is_some() { 2 } else { 1 }, mode }
+    }
+    fn usage(&self) -> Value {
+        let n = self.runs;
+        json!({"input_tokens": 100 * n, "output_tokens": 20 * n, "thinking_tokens": 5 * n, "cache_read_tokens": 0, "total_tokens": 125 * n})
+    }
 }
 impl Voice for Agy {
     fn start(&mut self, session: &str) {
         self.session = session.to_string();
         emit(
-            json!({"event": "init", "conversation_id": session, "init": {"cwd": ".", "tools": ["run_command"], "permission_mode": "request-review"}}),
+            json!({"event": "init", "conversation_id": session, "init": {"cwd": ".", "tools": ["run_command"], "permission_mode": self.mode}}),
         );
     }
     fn tool(&mut self, _id: &str, kind: &str, title: &str, denied: bool) {
@@ -312,8 +336,8 @@ impl Voice for Agy {
     }
     fn finish(&mut self, text: Option<&str>) {
         emit(
-            json!({"event": "result", "result": {"conversation_id": self.session, "status": "SUCCESS", "response": text.unwrap_or(""), "num_turns": 1,
-            "usage": {"input_tokens": 100, "output_tokens": 20, "thinking_tokens": 5, "cache_read_tokens": 0, "total_tokens": 125}}}),
+            json!({"event": "result", "result": {"conversation_id": self.session, "status": "SUCCESS", "response": text.unwrap_or(""), "num_turns": self.runs,
+            "usage": self.usage()}}),
         );
     }
     fn auth_error(&mut self) -> i32 {
@@ -364,7 +388,7 @@ fn agy_on_interrupt(_session: String) {}
 /// empty `SUCCESS` result that lists the denial, a notice on stderr, and exit code 0.
 fn agy_deny_stop(script: &Script) -> i32 {
     let session = script.resumed.clone().unwrap_or_else(|| "fake-session-1".to_string());
-    let mut voice = Agy { session: String::new(), step: 0 };
+    let mut voice = Agy::new(script);
     voice.start(&session);
     voice.tool("t1", "read", "README.md", false);
     let command = "find src -name '*.java'";
@@ -375,7 +399,7 @@ fn agy_deny_stop(script: &Script) -> i32 {
     voice.tool("t2", "execute", command, true);
     emit(
         json!({"event": "result", "result": {"conversation_id": session, "status": "SUCCESS", "response": "", "num_turns": 1,
-        "usage": {"input_tokens": 100, "output_tokens": 20, "thinking_tokens": 5, "cache_read_tokens": 0, "total_tokens": 125},
+        "usage": voice.usage(),
         "denied_actions": [{"action": "command", "display_name": "Bash"}]}}),
     );
     eprintln!(
@@ -388,7 +412,7 @@ fn agy_deny_stop(script: &Script) -> i32 {
 /// turn ends with a short progress note while the subagent would still be working.
 fn agy_subagent_stop(script: &Script) -> i32 {
     let session = script.resumed.clone().unwrap_or_else(|| "fake-session-1".to_string());
-    let mut voice = Agy { session: String::new(), step: 0 };
+    let mut voice = Agy::new(script);
     voice.start(&session);
     voice.tool("t1", "read", "README.md", false);
     emit(
@@ -443,9 +467,7 @@ impl Voice for Cursor {
     }
 }
 
-/// Grok Build with `--output-format json`: nothing while it works, one JSON object at the end.
-/// The real CLI's object is not documented beyond `text`, `sessionId` and `stopReason`; the fake
-/// prints it over several lines, the harder of the two shapes for a reader.
+/// Grok Build with `--output-format streaming-json`, as its shipped guide describes it.
 struct Grok {
     session: String,
 }
@@ -456,15 +478,37 @@ impl Voice for Grok {
             self.session = session.to_string();
         }
     }
-    fn tool(&mut self, _id: &str, _kind: &str, _title: &str, _denied: bool) {}
-    fn say(&mut self, _text: &str) {}
-    fn finish(&mut self, text: Option<&str>) {
-        let object = json!({"text": text.unwrap_or(""), "sessionId": self.session, "stopReason": "end_turn",
-            "usage": {"inputTokens": 40, "outputTokens": 12}});
-        out(&serde_json::to_string_pretty(&object).unwrap_or_default());
+    fn tool(&mut self, id: &str, kind: &str, title: &str, denied: bool) {
+        let name = match kind {
+            "edit" => "search_replace",
+            "execute" => "run_terminal_command",
+            _ => "read_file",
+        };
+        let input = if denied { json!({"command": title}) } else { json!({"path": title}) };
+        emit(
+            json!({"type": "tool_call", "toolCallId": id, "title": title, "kind": kind, "status": "in_progress", "toolName": name, "rawInput": input, "content": [], "locations": []}),
+        );
+        let (status, said) = match denied {
+            true => {
+                ("failed", format!("Tool `{name}` was not executed: denied by prompt policy (tool not pre-approved)"))
+            }
+            false => ("completed", "ok".into()),
+        };
+        emit(
+            json!({"type": "tool_call_update", "toolCallId": id, "status": status, "content": [{"type": "content", "content": {"type": "text", "text": said}}], "locations": [{"path": title}]}),
+        );
+    }
+    fn say(&mut self, text: &str) {
+        emit(json!({"type": "text", "data": text}));
+    }
+    fn finish(&mut self, _text: Option<&str>) {
+        emit(json!({"type": "end", "stopReason": "end_turn", "sessionId": self.session, "requestId": "r-1",
+            "usage": {"input_tokens": 40, "cache_read_input_tokens": 0, "output_tokens": 12, "total_tokens": 52}}));
     }
     fn auth_error(&mut self) -> i32 {
-        eprintln!("Error: not authenticated. Run `grok login` or set XAI_API_KEY.");
+        let said = "Not signed in. To authenticate without a browser, run:\n  grok login --device-code";
+        emit(json!({"type": "error", "message": said}));
+        eprintln!("Error: {said}");
         1
     }
 }
@@ -548,11 +592,19 @@ impl Voice for Pi {
 struct Claude {
     session: String,
     denied: Vec<Value>,
-    /// With streamed input: the user messages this turn answers, and the running cost.
+    /// With streamed input: the user messages this turn answers.
     answered: Option<Vec<String>>,
+    /// What the session cost so far. A resumed session goes on from where it was, as with the
+    /// real one.
     cost: f64,
     /// The turn's `init` line is out.
     started: bool,
+}
+impl Claude {
+    fn new(resumed: bool, answered: Option<Vec<String>>) -> Claude {
+        let cost = if resumed { 0.02 } else { 0.0 };
+        Claude { session: String::new(), denied: Vec::new(), answered, cost, started: false }
+    }
 }
 impl Voice for Claude {
     fn start(&mut self, session: &str) {
@@ -725,8 +777,7 @@ fn control_ok(request_id: &str) {
 fn claude_live(argv: &[String]) -> i32 {
     let lines = Lines::start();
     let resumed = flag(argv, &["--resume"]);
-    let mut voice =
-        Claude { session: String::new(), denied: Vec::new(), answered: Some(Vec::new()), cost: 0.0, started: false };
+    let mut voice = Claude::new(resumed.is_some(), Some(Vec::new()));
     let mut waiting: Vec<(String, String)> = Vec::new();
     let mut closed = false;
     loop {
@@ -1018,6 +1069,31 @@ fn pi_rpc(argv: &[String]) -> i32 {
                     script.scenario = "ok".into();
                 }
             }
+            // An extension asks, and the run goes on once the question is answered. Then a model
+            // call fails, and the next try works.
+            "ask" => {
+                voice.start(&session);
+                emit(json!({"type": "extension_ui_request", "id": "n", "method": "notify", "message": "hello"}));
+                emit(
+                    json!({"type": "extension_ui_request", "id": "q", "method": "confirm", "title": "Run it?", "message": ""}),
+                );
+                let answer = lines.0.iter().find_map(|line| {
+                    let v = serde_json::from_str::<Value>(&line).ok()?;
+                    if v["type"] == "get_state" {
+                        respond(&v, state(true, 0));
+                    }
+                    (v["type"] == "extension_ui_response").then_some(v)
+                });
+                emit(
+                    json!({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Overloaded"}}),
+                );
+                emit(json!({"type": "agent_end", "messages": [], "willRetry": true}));
+                emit(json!({"type": "auto_retry_start", "attempt": 1, "maxAttempts": 3}));
+                voice.say(&format!("cancelled: {}", answer.is_some_and(|a| a["id"] == "q" && a["cancelled"] == true)));
+                emit(json!({"type": "auto_retry_end", "success": true, "attempt": 1}));
+                voice.finish(None);
+                continue;
+            }
             // The run has ended but its `agent_settled` is late, as when pi's extensions take a
             // while: a prompt sent meanwhile starts the next run (`started`) before the old
             // run's `agent_settled` is printed. `get_state` is answered after that.
@@ -1175,6 +1251,7 @@ fn codex_app_server(argv: &[String]) -> i32 {
                     let t = params["threadId"].as_str().unwrap_or("thr_fake").to_string();
                     thread = Some(t.clone());
                     resumed = Some(t.clone());
+                    totals = (120, 30);
                     reply(&id, json!({"thread": {"id": t}}));
                 }
                 "turn/start" if thread.is_some() => waiting.push((id, text_of(params))),
@@ -1269,6 +1346,31 @@ fn codex_app_server(argv: &[String]) -> i32 {
                     script.scenario = "ok".into();
                 }
             }
+            // A subagent's thread, whose turn ends before the main one has said anything.
+            "subagent" => {
+                let child = |mut params: Value| {
+                    params["threadId"] = json!("thr_child");
+                    params
+                };
+                emit(
+                    json!({"method": "turn/started", "params": child(json!({"turn": {"id": "turn_child", "status": "inProgress"}}))}),
+                );
+                emit(
+                    json!({"method": "item/completed", "params": child(json!({"item": {"id": "c", "type": "agentMessage", "text": "the child's note"}, "turnId": "turn_child"}))}),
+                );
+                emit(
+                    json!({"method": "thread/tokenUsage/updated", "params": child(json!({"turnId": "turn_child", "tokenUsage": {"total": {"inputTokens": 9000}}}))}),
+                );
+                emit(
+                    json!({"method": "turn/completed", "params": child(json!({"turn": {"id": "turn_child", "status": "completed"}}))}),
+                );
+                // The server ends at once when its input closes, whatever still runs.
+                let mut none = Vec::new();
+                listen(Duration::from_millis(700), &mut none, &mut waiting);
+                if matches!(lines.0.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)) {
+                    return 0;
+                }
+            }
             // Codex asks for more than the sandbox allows, and an MCP server asks for a form:
             // the answers are reported in the final message.
             "ask" => {
@@ -1351,11 +1453,36 @@ fn acp_turn_usage() -> Value {
     json!({"totalTokens": 1500, "inputTokens": 1200, "outputTokens": 300, "thoughtTokens": 50, "cachedReadTokens": 400})
 }
 
+/// The login methods the fake offers. `HUFU_FAKE_LOGINS` names them; only `browser` without it.
+fn acp_logins() -> Value {
+    let ids = std::env::var("HUFU_FAKE_LOGINS").unwrap_or_else(|_| "browser".into());
+    Value::Array(ids.split(',').map(|id| json!({"id": id, "name": id})).collect())
+}
+
 fn acp(argv: &[String]) -> i32 {
     let mut lines = Lines::start();
+    let mut logged_in = false;
     let mut cwd: Option<String> = None;
     let mut resumed: Option<String> = None;
     let mut next_id = 1000u64;
+    // What the client chose, as arguments, for the `args` scenario.
+    let mut argv = argv.to_vec();
+    let mut busy = true;
+    // The large model has a level more, as with agents whose levels depend on the model.
+    let options = |model: &str| {
+        let mut levels = vec![
+            json!({"value": "low", "name": "Low"}),
+            json!({"value": "medium", "name": "Medium"}),
+            json!({"value": "high", "name": "High"}),
+        ];
+        if model == "fake-large" {
+            levels.push(json!({"value": "xhigh", "name": "Extra"}));
+        }
+        json!([
+            {"id": "model", "category": "model", "currentValue": model, "options": [{"value": "fake-small", "name": "Small"}, {"value": "fake-large", "name": "Large"}]},
+            {"id": "effort", "category": "thought_level", "currentValue": "medium", "options": levels}
+        ])
+    };
     let reply = |id: &Value, result: Value| emit(json!({"jsonrpc": "2.0", "id": id, "result": result}));
     let update = |session: &str, u: Value| {
         emit(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": u}}))
@@ -1369,13 +1496,22 @@ fn acp(argv: &[String]) -> i32 {
         match msg.get("method").and_then(Value::as_str).unwrap_or("") {
             "initialize" => reply(
                 &id,
-                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}}},
-                    "agentInfo": {"name": "fake-acp", "version": "0.0.1"}, "authMethods": []}),
+                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}, "additionalDirectories": {}}},
+                    "agentInfo": {"name": "fake-acp", "version": "0.0.1"}, "authMethods": acp_logins()}),
             ),
-            "authenticate" => reply(&id, json!({})),
+            // A method that would open a browser must never be called.
+            "authenticate" if params["methodId"] == "browser" => {
+                eprintln!("a browser window opened");
+                return 3;
+            }
+            "authenticate" => {
+                logged_in = true;
+                reply(&id, json!({}));
+            }
             "session/new" | "session/load" | "session/resume" => {
                 cwd = params["cwd"].as_str().map(str::to_string);
-                if std::env::var("HUFU_FAKE_SCENARIO").as_deref() == Ok("auth") {
+                let scenario = std::env::var("HUFU_FAKE_SCENARIO").unwrap_or_default();
+                if scenario == "auth" || (scenario == "login" && !logged_in) {
                     emit(
                         json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "Authentication required"}}),
                     );
@@ -1383,17 +1519,25 @@ fn acp(argv: &[String]) -> i32 {
                 }
                 let session = params["sessionId"].as_str().map(str::to_string);
                 resumed = session.clone();
+                for dir in params["additionalDirectories"].as_array().into_iter().flatten() {
+                    argv.extend(["--add-dir".to_string(), dir.as_str().unwrap_or_default().to_string()]);
+                }
                 reply(
                     &id,
                     json!({"sessionId": session.unwrap_or_else(|| "fake-acp-session".into()),
-                        "configOptions": [
-                            {"id": "model", "category": "model", "currentValue": "fake-small", "options": [{"value": "fake-small", "name": "Small"}, {"value": "fake-large", "name": "Large"}]},
-                            {"id": "effort", "category": "thought_level", "currentValue": "medium", "options": [{"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}]}
-                        ],
+                        "configOptions": options("fake-small"),
                         "modes": {"currentModeId": "agent", "availableModes": [{"id": "agent", "name": "Agent"}, {"id": "plan", "name": "Plan"}]}}),
                 );
             }
-            "session/set_config_option" | "session/set_mode" => reply(&id, json!({})),
+            "session/set_config_option" => {
+                let value = params["value"].as_str().unwrap_or_default().to_string();
+                argv.extend([format!("--{}", params["configId"].as_str().unwrap_or("option")), value.clone()]);
+                reply(&id, json!({"configOptions": options(&value)}));
+            }
+            "session/set_mode" => {
+                argv.extend(["--mode".to_string(), params["modeId"].as_str().unwrap_or_default().to_string()]);
+                reply(&id, json!({}));
+            }
             "session/prompt" => {
                 let session = params["sessionId"].as_str().unwrap_or("fake-acp-session").to_string();
                 let prompt: String = params["prompt"]
@@ -1403,8 +1547,19 @@ fn acp(argv: &[String]) -> i32 {
                     .filter_map(|b| b["text"].as_str())
                     .collect::<Vec<_>>()
                     .join("\n");
-                let script = Script::new("acp", prompt, cwd.clone(), resumed.clone(), argv);
+                let script = Script::new("acp", prompt, cwd.clone(), resumed.clone(), &argv);
                 match script.scenario.as_str() {
+                    // A turn the agent started itself is still running (Kimi), and it says so.
+                    "busy" if std::mem::take(&mut busy) => {
+                        update(
+                            &session,
+                            json!({"sessionUpdate": "notice", "severity": "warning", "title": "Retrying", "description": "attempt 2"}),
+                        );
+                        emit(
+                            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32600, "message": "another turn is already in progress", "data": {"code": "turn.agent_busy"}}}),
+                        );
+                        continue;
+                    }
                     "hang" | "silent" => {
                         // Wait for session/cancel, as a well-behaved agent does.
                         for line in lines.by_ref() {
@@ -1486,23 +1641,53 @@ fn acp(argv: &[String]) -> i32 {
                     json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "README.md", "kind": "read", "status": "completed"}),
                 );
                 // Ask before acting, the way a real agent does: once for an edit, once for a command.
-                let mut ask = |call: Value, lines: &mut Lines| -> bool {
+                let mut choose = |call: Value, options: Value, lines: &mut Lines| -> String {
                     next_id += 1;
                     emit(
-                        json!({"jsonrpc": "2.0", "id": next_id, "method": "session/request_permission", "params": {"sessionId": session, "toolCall": call,
-                        "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}, {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}}),
+                        json!({"jsonrpc": "2.0", "id": next_id, "method": "session/request_permission", "params": {"sessionId": session, "toolCall": call, "options": options}}),
                     );
                     for line in lines.by_ref() {
-                        let Ok(line) = line else { return false };
+                        let Ok(line) = line else { break };
                         let Ok(answer) = serde_json::from_str::<Value>(&line) else {
                             continue;
                         };
                         if answer["id"].as_u64() == Some(next_id) {
-                            return answer["result"]["outcome"]["optionId"].as_str() == Some("yes");
+                            return answer["result"]["outcome"]["optionId"].as_str().unwrap_or("none").to_string();
                         }
                     }
-                    false
+                    "none".to_string()
                 };
+                let no = json!({"optionId": "no", "name": "Reject", "kind": "reject_once"});
+                let yes = |id: &str| json!({"optionId": id, "name": id, "kind": "allow_once"});
+                if script.scenario == "question" {
+                    let call = json!({"toolCallId": "q1", "title": "AskUserQuestion", "content": []});
+                    let chosen = choose(call, json!([yes("blue"), yes("red"), no]), &mut lines);
+                    let text = format!("chosen: {chosen}");
+                    update(
+                        &session,
+                        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
+                    );
+                    reply(&id, json!({"stopReason": "end_turn"}));
+                    continue;
+                }
+                let mut ask = |call: Value, lines: &mut Lines| choose(call, json!([yes("yes"), no]), lines) == "yes";
+                // Kimi announces a call with its input as text, and asks without it. OpenCode and
+                // Grok end the turn as cancelled when the answer is no.
+                if script.scenario == "deny-stop" && resumed.is_none() {
+                    update(
+                        &session,
+                        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "I will run the tests."}}),
+                    );
+                    update(
+                        &session,
+                        json!({"sessionUpdate": "tool_call", "toolCallId": "t4", "title": "Bash", "kind": "execute", "status": "pending",
+                        "content": [{"type": "content", "content": {"type": "text", "text": "{\"command\":\"npm test\"}"}}]}),
+                    );
+                    if !ask(json!({"toolCallId": "t4", "title": "Bash"}), &mut lines) {
+                        reply(&id, json!({"stopReason": "cancelled"}));
+                        continue;
+                    }
+                }
                 if matches!(script.scenario.as_str(), "write" | "permission") {
                     let name = script.arg.clone().unwrap_or_else(|| "fake-output.txt".into());
                     let path = script.cwd.join(&name);
@@ -1581,7 +1766,7 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
     if rest.iter().any(|a| a == "--version") {
         // `HUFU_FAKE_VERSION` lets a test pose as another program, such as Grok Build's unified
         // CLI behind `cursor-agent`.
-        out(&std::env::var("HUFU_FAKE_VERSION").unwrap_or_else(|_| format!("fake-{flavor} 0.0.1")));
+        out(&std::env::var("HUFU_FAKE_VERSION").unwrap_or_else(|_| format!("fake-{flavor} 1.0.0")));
         return 0;
     }
     match flavor {
@@ -1616,7 +1801,8 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
             }
             let resumed = rest.iter().position(|a| a == "resume").and_then(|i| rest.get(i + 1)).cloned();
             let script = Script::new("codex", read_stdin(), flag(rest, &["--cd", "-C"]), resumed, rest);
-            perform(&script, &mut Codex { last_message: flag(rest, &["-o", "--output-last-message"]) })
+            let last_message = flag(rest, &["-o", "--output-last-message"]);
+            perform(&script, &mut Codex { last_message, resumed: script.resumed.is_some() })
         }
         "agy" => {
             if rest.first().map(String::as_str) == Some("models") {
@@ -1646,7 +1832,7 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
                 return agy_subagent_stop(&script);
             }
             agy_on_interrupt(script.resumed.clone().unwrap_or_else(|| "fake-session-1".to_string()));
-            perform(&script, &mut Agy { session: String::new(), step: 0 })
+            perform(&script, &mut Agy::new(&script))
         }
         "cursor" => {
             if rest.first().map(String::as_str) == Some("status") {
@@ -1666,11 +1852,12 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
         }
         "grok" => {
             if rest.first().map(String::as_str) == Some("models") {
-                out("grok-4.7");
-                out("fake-grok-fast");
+                out("You are logged in with grok.com.\n\nDefault model: grok-4.7\n\nAvailable models:");
+                out("  * grok-4.7\n  - fake-grok-fast");
                 return 0;
             }
-            let Some(prompt) = flag(rest, &["-p", "--single"]) else {
+            // As the real one, which reads a prompt of its own that starts with `-` as options.
+            let Some(prompt) = rest.iter().find_map(|a| a.strip_prefix("--single=")).map(str::to_string) else {
                 return 0;
             };
             let resumed = flag(rest, &["-r", "--resume"]);
@@ -1687,8 +1874,9 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
             perform(&script, &mut Kimi { session: String::new() })
         }
         "pi" => {
+            // `auth check`: 0 for ready, 1 for not ready.
             if rest.first().map(String::as_str) == Some("auth") {
-                return 0;
+                return if flag(rest, &["--provider"]).as_deref() == Some("openai-codex") { 1 } else { 0 };
             }
             if rest.first().map(String::as_str) == Some("--list-models") {
                 out("provider    model           context  max-out  thinking  images");
@@ -1699,8 +1887,7 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
             if rest.windows(2).any(|w| w[0] == "--mode" && w[1] == "rpc") {
                 return pi_rpc(rest);
             }
-            let prompt = rest.last().cloned().unwrap_or_default();
-            let script = Script::new("pi", prompt, None, flag(rest, &["--session"]), rest);
+            let script = Script::new("pi", read_stdin(), None, flag(rest, &["--session"]), rest);
             perform(&script, &mut Pi { rpc: false })
         }
         "claude" => {
@@ -1714,10 +1901,7 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
                 return claude_live(rest);
             }
             let script = Script::new("claude", read_stdin(), None, flag(rest, &["--resume"]), rest);
-            perform(
-                &script,
-                &mut Claude { session: String::new(), denied: Vec::new(), answered: None, cost: 0.0, started: false },
-            )
+            perform(&script, &mut Claude::new(script.resumed.is_some(), None))
         }
         other => {
             eprintln!("unknown fake agent `{other}`; accepted: {}", FLAVORS.join(", "));

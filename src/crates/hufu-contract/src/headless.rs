@@ -56,17 +56,22 @@ pub fn allowed_commands(profile: &Profile, tier: Tier) -> Vec<String> {
     commands
 }
 
-/// Whether `line` is allowed by one of `commands`: it starts with one of them, as a whole word, and
-/// does not chain, pipe into a command that is not allowed, redirect or substitute. A pipe between
-/// allowed commands is fine.
+/// Whether `line` is allowed by `commands`: it starts with one of them, as a whole word, and does not
+/// redirect, substitute or run anything else. Allowed commands may be joined with `|` and `&&`:
+/// every part must then start with one of them. Splitting without regard to quotes only adds
+/// parts, so it can refuse a line the shell would take as one command, but never lets one through.
 pub fn command_allowed(line: &str, commands: &[String]) -> bool {
     let line = line.trim();
-    if line.is_empty() || line.contains(['>', '<', ';', '&', '`', '\n']) || line.contains("$(") {
+    if line.is_empty() || line.contains(['>', '<', ';', '`', '\n']) || line.contains("$(") {
         return false;
     }
-    line.split('|').all(|part| {
+    line.split("&&").flat_map(|chained| chained.split('|')).all(|part| {
         let part = part.trim();
-        commands.iter().any(|c| part == c || part.strip_prefix(c.as_str()).is_some_and(|rest| rest.starts_with(' ')))
+        // A single `&` starts something in the background.
+        !part.contains('&')
+            && commands
+                .iter()
+                .any(|c| part == c || part.strip_prefix(c.as_str()).is_some_and(|rest| rest.starts_with(' ')))
     })
 }
 
@@ -89,8 +94,9 @@ pub fn command_prefix(line: &str) -> Option<String> {
 }
 
 /// What a run below `full-access` is told first, for agents that end their turn at an action that
-/// needs approval: such an action is refused, and this is what it may do without one.
-pub fn note(tier: Tier, add_dirs: &[PathBuf], commands: &[String]) -> String {
+/// needs approval: such an action is refused, and this is what it may do without one. `sandboxed`
+/// is [`Capabilities::sandboxed_commands`].
+pub fn note(tier: Tier, add_dirs: &[PathBuf], commands: &[String], sandboxed: bool) -> String {
     let files = if tier == Tier::ReadOnly { "read files" } else { "read and edit files" };
     let place = if add_dirs.is_empty() {
         "in the workspace".to_string()
@@ -98,14 +104,24 @@ pub fn note(tier: Tier, add_dirs: &[PathBuf], commands: &[String]) -> String {
         let dirs: Vec<String> = add_dirs.iter().map(|d| d.display().to_string()).collect();
         format!("in the workspace and in {}", dirs.join(", "))
     };
-    let shell = if commands.is_empty() {
-        String::new()
-    } else {
-        format!(
-            ", and run these shell commands alone or piped into each other, without redirection: {}",
-            commands.join(", ")
-        )
-    };
+    let sandboxed = sandboxed && tier == Tier::WorkspaceWrite;
+    let mut shell = String::new();
+    if sandboxed {
+        shell.push_str(
+            ", and run any shell command inside your sandbox, which lets it write there but not elsewhere and \
+             gives it no network. A command that fails because of the sandbox stays failed: do not ask to run it \
+             outside",
+        );
+    }
+    if !commands.is_empty() {
+        shell.push_str(if sandboxed {
+            ". Only these may run outside the sandbox"
+        } else {
+            ", and run these shell commands"
+        });
+        shell.push_str(", alone or piped into each other, without redirection: ");
+        shell.push_str(&commands.join(", "));
+    }
     format!(
         "[Hufu: nobody can approve anything in this headless run, so an action that needs approval is \
          refused and ends your turn. Without approval you can {files} {place}{shell}. Do the task with \
@@ -190,6 +206,7 @@ mod tests {
             extra_dirs,
             command_rules,
             stops_at_approval: false,
+            sandboxed_commands: false,
         }
     }
 
@@ -208,10 +225,25 @@ mod tests {
     #[test]
     fn a_command_line_is_allowed_only_as_a_whole() {
         let allowed: Vec<String> = ["ls", "grep", "git status"].iter().map(|c| c.to_string()).collect();
-        for ok in ["ls", "ls -la src", "ls | grep x", "git status --short"] {
+        for ok in ["ls", "ls -la src", "ls | grep x", "git status --short", "ls -la && git status | grep x"] {
             assert!(command_allowed(ok, &allowed), "{ok}");
         }
-        for refused in ["lsof", "ls > out", "ls; rm x", "ls && rm x", "cat x", "ls $(rm x)", "ls | sh", "git statusx"] {
+        for refused in [
+            "lsof",
+            "ls > out",
+            "ls; rm x",
+            "ls && rm x",
+            "cat x",
+            "ls $(rm x)",
+            "ls | sh",
+            "git statusx",
+            "ls & grep x",
+            "ls &&& ls",
+            "ls &&",
+            "ls || ls",
+            "ls |& sh",
+            "ls && git push",
+        ] {
             assert!(!command_allowed(refused, &allowed), "{refused}");
         }
     }
@@ -239,9 +271,15 @@ mod tests {
     #[test]
     fn the_note_and_the_follow_up_say_what_the_run_may_do() {
         let commands = vec!["ls".to_string()];
-        let note = note(Tier::WorkspaceWrite, &[PathBuf::from("/data/other")], &commands);
-        assert!(note.contains("read and edit files in the workspace and in /data/other") && note.contains(": ls."));
-        assert!(!super::note(Tier::ReadOnly, &[], &[]).contains("shell"));
+        let other = [PathBuf::from("/data/other")];
+        let told = note(Tier::WorkspaceWrite, &other, &commands, false);
+        assert!(told.contains("read and edit files in the workspace and in /data/other") && told.contains(": ls."));
+        assert!(!told.contains("sandbox"));
+        assert!(!note(Tier::ReadOnly, &[], &[], false).contains("shell"));
+        // With a sandbox any command runs, but only at the tier that lets it write.
+        let told = note(Tier::WorkspaceWrite, &[], &commands, true);
+        assert!(told.contains("any shell command inside your sandbox") && told.contains("outside the sandbox, alone"));
+        assert!(!note(Tier::ReadOnly, &[], &commands, true).contains("sandbox"));
         assert!(continue_prompt(&Unfinished::Refused, &["command \"find .\"".into()]).contains("find ."));
         assert!(
             continue_prompt(&Unfinished::Delegated { roles: vec!["Researcher".into()] }, &[]).contains("Researcher")

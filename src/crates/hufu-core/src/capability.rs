@@ -373,6 +373,7 @@ mod tests {
                 extra_dirs: false,
                 command_rules: false,
                 stops_at_approval: false,
+                sandboxed_commands: false,
                 provides: Vec::new(),
                 notes: Vec::new(),
             }
