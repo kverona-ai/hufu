@@ -236,6 +236,8 @@ fn perform(script: &Script, voice: &mut dyn Voice) -> i32 {
 
 struct Codex {
     last_message: Option<String>,
+    /// The thread ran before: its usage is a running total, as with the real one.
+    resumed: bool,
 }
 impl Voice for Codex {
     fn start(&mut self, session: &str) {
@@ -261,8 +263,9 @@ impl Voice for Codex {
         if let (Some(path), Some(text)) = (&self.last_message, text) {
             let _ = std::fs::write(path, text);
         }
+        let runs = if self.resumed { 2 } else { 1 };
         emit(
-            json!({"type": "turn.completed", "usage": {"input_tokens": 120, "cached_input_tokens": 20, "output_tokens": 30, "reasoning_output_tokens": 5}}),
+            json!({"type": "turn.completed", "usage": {"input_tokens": 120 * runs, "cached_input_tokens": 20, "output_tokens": 30 * runs, "reasoning_output_tokens": 5}}),
         );
     }
     fn auth_error(&mut self) -> i32 {
@@ -443,9 +446,7 @@ impl Voice for Cursor {
     }
 }
 
-/// Grok Build with `--output-format json`: nothing while it works, one JSON object at the end.
-/// The real CLI's object is not documented beyond `text`, `sessionId` and `stopReason`; the fake
-/// prints it over several lines, the harder of the two shapes for a reader.
+/// Grok Build with `--output-format streaming-json`, as its shipped guide describes it.
 struct Grok {
     session: String,
 }
@@ -456,15 +457,37 @@ impl Voice for Grok {
             self.session = session.to_string();
         }
     }
-    fn tool(&mut self, _id: &str, _kind: &str, _title: &str, _denied: bool) {}
-    fn say(&mut self, _text: &str) {}
-    fn finish(&mut self, text: Option<&str>) {
-        let object = json!({"text": text.unwrap_or(""), "sessionId": self.session, "stopReason": "end_turn",
-            "usage": {"inputTokens": 40, "outputTokens": 12}});
-        out(&serde_json::to_string_pretty(&object).unwrap_or_default());
+    fn tool(&mut self, id: &str, kind: &str, title: &str, denied: bool) {
+        let name = match kind {
+            "edit" => "search_replace",
+            "execute" => "run_terminal_command",
+            _ => "read_file",
+        };
+        let input = if denied { json!({"command": title}) } else { json!({"path": title}) };
+        emit(
+            json!({"type": "tool_call", "toolCallId": id, "title": title, "kind": kind, "status": "in_progress", "toolName": name, "rawInput": input, "content": [], "locations": []}),
+        );
+        let (status, said) = match denied {
+            true => {
+                ("failed", format!("Tool `{name}` was not executed: denied by prompt policy (tool not pre-approved)"))
+            }
+            false => ("completed", "ok".into()),
+        };
+        emit(
+            json!({"type": "tool_call_update", "toolCallId": id, "status": status, "content": [{"type": "content", "content": {"type": "text", "text": said}}], "locations": [{"path": title}]}),
+        );
+    }
+    fn say(&mut self, text: &str) {
+        emit(json!({"type": "text", "data": text}));
+    }
+    fn finish(&mut self, _text: Option<&str>) {
+        emit(json!({"type": "end", "stopReason": "end_turn", "sessionId": self.session, "requestId": "r-1",
+            "usage": {"input_tokens": 40, "cache_read_input_tokens": 0, "output_tokens": 12, "total_tokens": 52}}));
     }
     fn auth_error(&mut self) -> i32 {
-        eprintln!("Error: not authenticated. Run `grok login` or set XAI_API_KEY.");
+        let said = "Not signed in. To authenticate without a browser, run:\n  grok login --device-code";
+        emit(json!({"type": "error", "message": said}));
+        eprintln!("Error: {said}");
         1
     }
 }
@@ -1175,6 +1198,7 @@ fn codex_app_server(argv: &[String]) -> i32 {
                     let t = params["threadId"].as_str().unwrap_or("thr_fake").to_string();
                     thread = Some(t.clone());
                     resumed = Some(t.clone());
+                    totals = (120, 30);
                     reply(&id, json!({"thread": {"id": t}}));
                 }
                 "turn/start" if thread.is_some() => waiting.push((id, text_of(params))),
@@ -1269,6 +1293,31 @@ fn codex_app_server(argv: &[String]) -> i32 {
                     script.scenario = "ok".into();
                 }
             }
+            // A subagent's thread, whose turn ends before the main one has said anything.
+            "subagent" => {
+                let child = |mut params: Value| {
+                    params["threadId"] = json!("thr_child");
+                    params
+                };
+                emit(
+                    json!({"method": "turn/started", "params": child(json!({"turn": {"id": "turn_child", "status": "inProgress"}}))}),
+                );
+                emit(
+                    json!({"method": "item/completed", "params": child(json!({"item": {"id": "c", "type": "agentMessage", "text": "the child's note"}, "turnId": "turn_child"}))}),
+                );
+                emit(
+                    json!({"method": "thread/tokenUsage/updated", "params": child(json!({"turnId": "turn_child", "tokenUsage": {"total": {"inputTokens": 9000}}}))}),
+                );
+                emit(
+                    json!({"method": "turn/completed", "params": child(json!({"turn": {"id": "turn_child", "status": "completed"}}))}),
+                );
+                // The server ends at once when its input closes, whatever still runs.
+                let mut none = Vec::new();
+                listen(Duration::from_millis(700), &mut none, &mut waiting);
+                if matches!(lines.0.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)) {
+                    return 0;
+                }
+            }
             // Codex asks for more than the sandbox allows, and an MCP server asks for a form:
             // the answers are reported in the final message.
             "ask" => {
@@ -1351,8 +1400,15 @@ fn acp_turn_usage() -> Value {
     json!({"totalTokens": 1500, "inputTokens": 1200, "outputTokens": 300, "thoughtTokens": 50, "cachedReadTokens": 400})
 }
 
+/// The login methods the fake offers. `HUFU_FAKE_LOGINS` names them; only `browser` without it.
+fn acp_logins() -> Value {
+    let ids = std::env::var("HUFU_FAKE_LOGINS").unwrap_or_else(|_| "browser".into());
+    Value::Array(ids.split(',').map(|id| json!({"id": id, "name": id})).collect())
+}
+
 fn acp(argv: &[String]) -> i32 {
     let mut lines = Lines::start();
+    let mut logged_in = false;
     let mut cwd: Option<String> = None;
     let mut resumed: Option<String> = None;
     let mut next_id = 1000u64;
@@ -1370,12 +1426,21 @@ fn acp(argv: &[String]) -> i32 {
             "initialize" => reply(
                 &id,
                 json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}}},
-                    "agentInfo": {"name": "fake-acp", "version": "0.0.1"}, "authMethods": []}),
+                    "agentInfo": {"name": "fake-acp", "version": "0.0.1"}, "authMethods": acp_logins()}),
             ),
-            "authenticate" => reply(&id, json!({})),
+            // A method that would open a browser must never be called.
+            "authenticate" if params["methodId"] == "browser" => {
+                eprintln!("a browser window opened");
+                return 3;
+            }
+            "authenticate" => {
+                logged_in = true;
+                reply(&id, json!({}));
+            }
             "session/new" | "session/load" | "session/resume" => {
                 cwd = params["cwd"].as_str().map(str::to_string);
-                if std::env::var("HUFU_FAKE_SCENARIO").as_deref() == Ok("auth") {
+                let scenario = std::env::var("HUFU_FAKE_SCENARIO").unwrap_or_default();
+                if scenario == "auth" || (scenario == "login" && !logged_in) {
                     emit(
                         json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "Authentication required"}}),
                     );
@@ -1616,7 +1681,8 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
             }
             let resumed = rest.iter().position(|a| a == "resume").and_then(|i| rest.get(i + 1)).cloned();
             let script = Script::new("codex", read_stdin(), flag(rest, &["--cd", "-C"]), resumed, rest);
-            perform(&script, &mut Codex { last_message: flag(rest, &["-o", "--output-last-message"]) })
+            let last_message = flag(rest, &["-o", "--output-last-message"]);
+            perform(&script, &mut Codex { last_message, resumed: script.resumed.is_some() })
         }
         "agy" => {
             if rest.first().map(String::as_str) == Some("models") {
@@ -1666,11 +1732,12 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
         }
         "grok" => {
             if rest.first().map(String::as_str) == Some("models") {
-                out("grok-4.7");
-                out("fake-grok-fast");
+                out("You are logged in with grok.com.\n\nDefault model: grok-4.7\n\nAvailable models:");
+                out("  * grok-4.7\n  - fake-grok-fast");
                 return 0;
             }
-            let Some(prompt) = flag(rest, &["-p", "--single"]) else {
+            // As the real one, which reads a prompt of its own that starts with `-` as options.
+            let Some(prompt) = rest.iter().find_map(|a| a.strip_prefix("--single=")).map(str::to_string) else {
                 return 0;
             };
             let resumed = flag(rest, &["-r", "--resume"]);

@@ -41,7 +41,7 @@ fn profile_json(profile: &Profile) -> Value {
 }
 
 fn ask<T: serde::de::DeserializeOwned>(profile: &Profile, verb: &str) -> Result<T, String> {
-    let program = common::resolve(profile, &[], None)?;
+    let program = common::resolve(profile, &[], &proc::profile_env(profile, None))?;
     let mut cmd = proc::command_for(&program.path);
     cmd.args(&program.prefix).arg(verb);
     let input = json!({"v": 1, "profile": profile_json(profile)}).to_string();

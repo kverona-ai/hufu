@@ -27,7 +27,8 @@ use crate::common::{self, Collected};
 use crate::own_rules::{self, Settings};
 
 const DEFAULT: &[&str] = &["agy"];
-const INSTALL: &str = "install Antigravity CLI: `curl -fsSL https://antigravity.google/cli/install.sh | bash`, then run `agy` once interactively to sign in";
+const INSTALL: &str =
+    "install Antigravity CLI: `curl -fsSL https://antigravity.google/cli/install.sh | bash`, then run `agy login`";
 // `--settings` takes per-run settings, including `permissions.allow` and `agentMode`.
 const FORBIDDEN: &[&str] = &["--dangerously-skip-permissions", "--sandbox", "--mode", "--add-dir", "--settings"];
 
@@ -40,7 +41,7 @@ const SETTINGS_FILE: &str = "agy-settings.json";
 
 pub struct AgyCli;
 
-const LOGIN_HINT: &str = "run `agy` once interactively to sign in";
+const LOGIN_HINT: &str = "run `agy login` (or `agy login --no-browser`)";
 
 /// What the adapter gathers in one run.
 #[derive(Default)]
@@ -208,13 +209,22 @@ impl Adapter for AgyCli {
     }
 
     fn probe(&self, profile: &Profile) -> ProbeResult {
-        let (mut probe, _) = common::probe_cli(profile, DEFAULT, INSTALL);
-        if probe.installed {
-            probe.detail = Some(
-                "login state cannot be read without running the agent; headless runs use the cached interactive login"
-                    .into(),
-            );
-            probe.hint = Some("run `agy` once interactively if jobs fail with auth_required".into());
+        common::probe_cli(profile, DEFAULT, self.home_var(), INSTALL).0
+    }
+
+    fn examine(&self, profile: &Profile) -> ProbeResult {
+        let (mut probe, program) = common::probe_cli(profile, DEFAULT, self.home_var(), INSTALL);
+        if let Some(program) = program {
+            // Since 1.5.28.
+            probe.authenticated = common::logged_in(&program, &["login", "--status"]);
+            match probe.authenticated {
+                Some(true) => probe.detail = Some("logged in".into()),
+                Some(false) => probe.hint = Some(LOGIN_HINT.into()),
+                None => {
+                    probe.detail = Some("`agy login --status` gave no answer (it came with agy 1.5.28)".into());
+                    probe.hint = Some(format!("{LOGIN_HINT} if jobs fail with auth_required"));
+                }
+            }
             probe.warnings = own_warnings();
         }
         probe

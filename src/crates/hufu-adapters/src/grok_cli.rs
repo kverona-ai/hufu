@@ -1,26 +1,30 @@
-//! Grok Build CLI (`grok -p --output-format json`).
+//! Grok Build CLI (`grok -p --output-format streaming-json`).
 //!
-//! On 2026-11-30 Cursor's CLI and the Grok CLI were merged into Grok Build's unified CLI (version
-//! 2.x). The installer points `grok`, `cursor-agent` and `agent` at the same program, so this
-//! adapter runs `grok` by name. Grok's own ACP entry point, `grok agent stdio`, is the `grok-acp`
-//! preset of the generic ACP adapter.
+//! Grok is released in two lines, and Hufu drives both: the classic 1.x line, and since 2026-11-30
+//! the unified 2.x line, whose installer can also point `cursor-agent` and `agent` at Grok. Grok's
+//! own ACP entry point, `grok agent stdio`, is the `grok-acp` preset of the generic ACP adapter.
+//!
+//! The output format is `streaming-json`: ACP's session updates, one JSON object per line. The
+//! plain `json` format prints nothing until the run is over, so a long run would look silent.
 //!
 //! Hufu never relies on Grok's default permission mode. The lower tiers run in `dontAsk` mode,
-//! which silently denies every tool call that no allow rule names, with explicit allow rules for
-//! what the tier permits, and on macOS and Linux inside Grok's own sandbox profile as well. The
-//! sandbox (Seatbelt, Landlock) does not exist on Windows, so there `workspace-write` is not
-//! offered: an `Edit` allow rule alone cannot keep writes inside the workspace.
+//! which denies every tool call that no allow rule names, with explicit allow rules for what the
+//! tier permits, and on macOS and Linux inside Grok's own sandbox profile as well. Grok lets a
+//! fixed list of shell commands through in every mode: ones that read (`ls`, `cat`, `git log`), and
+//! `mkdir` and `touch`. The sandbox (Seatbelt; bubblewrap and Landlock on Linux) does not exist on
+//! Windows, so `workspace-write` is not offered there: an `Edit` allow rule alone cannot keep
+//! writes inside the workspace.
 //!
 //! Hufu names each new session itself (`--session-id <uuid>`), so a job can be resumed with
-//! `--resume <id>` even if the final JSON object leaves the id out.
+//! `--resume <id>` even if the run ends before its last line, which names the session.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
 use hufu_contract::{
-    Adapter, AdapterError, CancelToken, Capabilities, Effort, EventSink, LaunchPlan, ModelList, ProbeResult, Profile,
-    RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Usage, json::instruct_json,
+    Adapter, AdapterError, CancelToken, Capabilities, Effort, EventBody, EventSink, LaunchPlan, ModelList, ProbeResult,
+    Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Usage,
 };
 use serde_json::Value;
 
@@ -31,7 +35,8 @@ const DEFAULT: &[&str] = &["grok"];
 const INSTALL: &str = "install Grok Build: `curl -fsSL https://x.ai/cli/unified/install.sh | bash` (Windows: `irm https://x.ai/cli/unified/install.ps1 | iex`), then run `grok login` (`grok login --device-auth` on a machine without a browser)";
 const LOGIN: &str =
     "run `grok login` (`grok login --device-auth` without a browser), or pass XAI_API_KEY through the profile's `env`";
-/// Flags that would change what a tier allows. `--deny` and `--disallowed-tools` only narrow it.
+/// Flags that would change what a tier allows, or that Hufu sets itself. `--deny` and
+/// `--disallowed-tools` only narrow a tier.
 const FORBIDDEN: &[&str] = &[
     "--always-approve",
     "--yolo",
@@ -41,11 +46,23 @@ const FORBIDDEN: &[&str] = &[
     "--allow",
     "--allowedTools",
     "--allowed-tools",
+    "--force",
+    "-f",
+    "--auto-review",
+    "--mode",
+    "--trust",
+    "--approve-mcps",
+    "--output-format",
+    "--json-schema",
 ];
 /// What each lower tier allows in `dontAsk` mode. `Read` and `Grep` are the read tools.
 const READ_RULES: &[&str] = &["Read", "Grep"];
 
-/// Whether Grok's sandbox exists on this platform (Seatbelt on macOS, Landlock on Linux).
+/// What `read-only` denies on Windows, where no sandbox stops them: the two commands that create
+/// something and that Grok runs without asking in every mode.
+const DENY_WITHOUT_SANDBOX: &[&str] = &["Bash(mkdir *)", "Bash(touch *)"];
+
+/// Whether Grok's sandbox exists on this platform (Seatbelt on macOS, bubblewrap on Linux).
 fn has_sandbox() -> bool {
     cfg!(any(target_os = "macos", target_os = "linux"))
 }
@@ -165,9 +182,13 @@ impl Adapter for GrokCli {
     }
 
     fn probe(&self, profile: &Profile) -> ProbeResult {
-        let (mut probe, program) = common::probe_cli(profile, DEFAULT, INSTALL);
-        if program.is_some() {
-            if common::env_set("XAI_API_KEY") {
+        common::probe_cli(profile, DEFAULT, self.home_var(), INSTALL).0
+    }
+
+    fn examine(&self, profile: &Profile) -> ProbeResult {
+        let (mut probe, program) = common::probe_cli(profile, DEFAULT, self.home_var(), INSTALL);
+        if let Some(program) = program {
+            if program.has_env("XAI_API_KEY") {
                 probe.authenticated = Some(true);
                 probe.detail = Some("XAI_API_KEY is set".into());
             } else {
@@ -177,18 +198,24 @@ impl Adapter for GrokCli {
                 && !common::grok_unified(version)
             {
                 probe.hint = Some(
-                    "this is the Grok CLI from before the merge with Cursor's CLI; Hufu drives Grok Build 2.x, installed with `curl -fsSL https://x.ai/cli/unified/install.sh | bash` (Windows: `irm https://x.ai/cli/unified/install.ps1 | iex`)"
-                        .into(),
+                    "this is Grok's classic 1.x line, which Hufu drives as well; `grok update --channel unified` switches to the unified 2.x line".into(),
                 );
             }
             probe.warnings = warnings_for(profile, Entry::Headless);
+            if cfg!(target_os = "linux") && hufu_contract::proc::which("bwrap").is_none() {
+                probe.warnings.push(
+                    "Grok's sandbox needs bubblewrap (`bwrap`) on Linux, which is not installed: read-only and workspace-write runs end at their start"
+                        .into(),
+                );
+            }
         }
         probe
     }
 
     fn capabilities(&self, _profile: &Profile) -> Capabilities {
         let mut notes = vec![
-            "read-only and workspace-write run in `dontAsk` mode with explicit allow rules (Read, Grep; plus Edit for workspace-write): a shell command or any other tool is denied without a prompt".into(),
+            "read-only and workspace-write run in `dontAsk` mode with explicit allow rules (Read, Grep; plus Edit for workspace-write; plus the run's allowed commands): any other tool call is denied, except the commands Grok itself lets through, which read (`ls`, `git log`) or create an empty file or folder (`mkdir`, `touch`)".into(),
+            "project instructions (`AGENTS.md`), skills, hooks and MCP servers load only in a folder you have trusted in Grok".into(),
             "effort: `off` is Grok's `none`; a model accepts only the levels it advertises (Grok 4.7: low to xhigh); `native:minimal` passes Grok's own value".into(),
             "models: an id from `grok models`, for example grok-4.7 or a third-party model the plan includes".into(),
         ];
@@ -204,14 +231,15 @@ impl Adapter for GrokCli {
             checked_at_runtime: false,
             models: Vec::new(),
             resume: true,
-            structured_output: StructuredOutput::Instructed,
+            structured_output: StructuredOutput::Native,
             reports_usage: true,
-            reports_denials: false,
+            reports_denials: true,
             accepts_mcp_servers: false,
             live_input: false,
             resume_after_stop: true,
             extra_dirs: false,
-            command_rules: false,
+            // Without a sandbox nothing would stop a redirection of an allowed command.
+            command_rules: has_sandbox(),
             stops_at_approval: false,
             provides: Vec::new(),
             notes,
@@ -238,12 +266,13 @@ impl Adapter for GrokCli {
             other => Some(other.to_string()),
         };
         let mut plan = common::plan_start(profile, DEFAULT);
-        let prompt = match &req.output_schema {
-            Some(schema) => instruct_json(&req.prompt, schema),
-            None => req.prompt.clone(),
-        };
         let a = &mut plan.args;
-        a.extend(["-p".into(), prompt, "--output-format".into(), "json".into(), "--no-auto-update".into()]);
+        // In one argument: a prompt of its own that starts with `-` would be read as options.
+        a.push(format!("--single={}", req.prompt));
+        a.extend(["--output-format".into(), "streaming-json".into(), "--no-auto-update".into()]);
+        if let Some(schema) = &req.output_schema {
+            a.extend(["--json-schema".into(), schema.to_string()]);
+        }
         a.extend(["--cwd".into(), req.cwd.display().to_string()]);
         let sandbox = |a: &mut Vec<String>, name: &str| {
             if has_sandbox() {
@@ -255,11 +284,17 @@ impl Adapter for GrokCli {
             for rule in rules {
                 a.extend(["--allow".into(), rule.to_string()]);
             }
+            for rule in req.allowed_commands.iter().flat_map(|c| command_rules(c)) {
+                a.extend(["--allow".into(), rule]);
+            }
         };
         match req.permission {
             Tier::ReadOnly => {
                 allow(a, READ_RULES);
                 sandbox(a, "read-only");
+                for rule in DENY_WITHOUT_SANDBOX.iter().filter(|_| !has_sandbox()) {
+                    a.extend(["--deny".into(), rule.to_string()]);
+                }
             }
             Tier::WorkspaceWrite => {
                 allow(a, &[READ_RULES, &["Edit"]].concat());
@@ -282,7 +317,7 @@ impl Adapter for GrokCli {
         }
         a.extend(profile.args.iter().cloned());
         if req.permission != Tier::FullAccess {
-            plan.notes.push("dontAsk mode: tool calls the tier does not allow are denied silently, so Hufu checks the workspace afterwards".into());
+            plan.notes.push("dontAsk mode: a tool call the tier does not allow is denied without a question".into());
         }
         Ok(plan)
     }
@@ -290,7 +325,7 @@ impl Adapter for GrokCli {
     /// `grok models` lists the models of the logged-in account.
     fn models(&self, profile: &Profile, env: &BTreeMap<String, String>, cwd: &Path) -> Result<ModelList, AdapterError> {
         let (out, from) = common::run_listing(profile, DEFAULT, env, cwd, &["models"], Duration::from_secs(60))?;
-        let models = common::parse_model_lines(&out);
+        let models = parse_models(&out);
         if models.is_empty() {
             return Err(AdapterError(format!("{from} listed no models; {LOGIN}")));
         }
@@ -312,76 +347,189 @@ impl Adapter for GrokCli {
             Err(e) => return RunOutcome::failed(hufu_contract::reason::UNSUPPORTED, e.0),
         };
         let named = plan.args.windows(2).find(|w| w[0] == "--session-id" || w[0] == "--resume").map(|w| w[1].clone());
-        let mut stdout = String::new();
-        let ended = common::run_plan(profile, DEFAULT, req, &plan, sink, cancel, &mut |stream, line| {
-            if stream == RawStream::Stdout {
-                stdout.push_str(line);
-                stdout.push('\n');
+        let mut c = Collected::for_run(req, self.capabilities(profile));
+        c.session = named;
+        let mut stream = Stream::default();
+        let ended = common::run_plan(profile, DEFAULT, req, &plan, sink, cancel, &mut |which, line| {
+            if which == RawStream::Stdout {
+                stream.line(&mut c, sink, line);
             }
         });
-        let mut c = Collected::default();
-        c.session = named;
-        parse_output(&mut c, sink, &stdout);
-        c.outcome(sink, ended, req, true, LOGIN)
+        stream.flush(&mut c, sink);
+        let mut out = c.outcome(sink, ended, req, true, LOGIN);
+        if let Some(stop) = &stream.stop {
+            common::check_stop_reason(&mut out, stop);
+        }
+        out
     }
 }
 
-/// Reads what `--output-format json` printed: one JSON object at the end of the run, with the
-/// answer in `text` and the session in `sessionId`. The object may span several lines, and some
-/// versions print one object per line, so both shapes are accepted. Anything else is not an
-/// answer: a run that printed no object is reported as one without a final message.
-pub(crate) fn parse_output(c: &mut Collected, sink: &dyn EventSink, stdout: &str) {
-    let objects: Vec<Value> = match serde_json::from_str::<Value>(stdout.trim()) {
-        Ok(v) if v.is_object() => vec![v],
-        _ => stdout
-            .lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
-            .filter(Value::is_object)
-            .collect(),
-    };
-    for v in objects {
-        if let Some(id) =
-            ["sessionId", "session_id"].iter().find_map(|k| v.get(*k).and_then(Value::as_str)).filter(|x| !x.is_empty())
-        {
-            c.session = Some(id.to_string());
+/// The rules that allow `command` alone and with arguments, and nothing else. Grok takes a pattern
+/// as a plain prefix or as a glob for the whole command, so `Bash(npm test)` would also allow
+/// `npm testify`. `npm tes[t]` can only be read as a glob, and it matches `npm test`. Grok checks
+/// each part of a chained command on its own. A command with glob characters gets no rule.
+fn command_rules(command: &str) -> Vec<String> {
+    let command = command.trim();
+    let last = command.chars().last().filter(|c| c.is_ascii_alphanumeric());
+    match last {
+        Some(last) if !command.contains(['*', '?', '[', ']', '(', ')']) => {
+            let start = &command[..command.len() - 1];
+            vec![format!("Bash({start}[{last}])"), format!("Bash({command} *)")]
         }
-        if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
-            let pick = |keys: &[&str]| keys.iter().find_map(|k| common::num(u, k));
-            c.usage = Usage {
-                input_tokens: pick(&["inputTokens", "input_tokens", "prompt_tokens"]),
-                output_tokens: pick(&["outputTokens", "output_tokens", "completion_tokens"]),
-                cached_input_tokens: pick(&[
-                    "cachedInputTokens",
-                    "cacheReadTokens",
-                    "cached_input_tokens",
-                    "cache_read_tokens",
-                ]),
-                reasoning_tokens: pick(&["reasoningTokens", "reasoning_tokens"]),
-                total_tokens: pick(&["totalTokens", "total_tokens"]),
-                cost_usd: ["costUsd", "cost_usd", "total_cost_usd"]
-                    .iter()
-                    .find_map(|k| u.get(*k).and_then(Value::as_f64)),
-            };
+        _ => Vec::new(),
+    }
+}
+
+/// The models `grok models` lists. Who is logged in and the default model come first, and the list
+/// starts after `Available models:`.
+fn parse_models(text: &str) -> Vec<hufu_contract::ModelInfo> {
+    let (before, list) = text.split_once("Available models:").unwrap_or(("", text));
+    let mut models = common::parse_model_lines(list);
+    let default = before.lines().find_map(|l| l.trim().strip_prefix("Default model:")).map(str::trim);
+    if let Some(default) = default
+        && !models.iter().any(|m| m.default)
+    {
+        models.iter_mut().for_each(|m| m.default = m.id == default);
+    }
+    models
+}
+
+/// Reads `--output-format streaming-json`: one object per line, switched on `type`. Grok's shipped
+/// guide calls its list of types open, so a type Hufu does not know is passed over.
+#[derive(Default)]
+pub(crate) struct Stream {
+    /// The answer and the reasoning since the last other event; both arrive in pieces.
+    text: String,
+    thought: String,
+    /// Kind and title of each tool call; an update names neither.
+    tools: BTreeMap<String, (String, String)>,
+    /// Why the turn ended, as the last line says.
+    stop: Option<String>,
+}
+
+impl Stream {
+    pub(crate) fn flush(&mut self, c: &mut Collected, sink: &dyn EventSink) {
+        let thought = std::mem::take(&mut self.thought);
+        if !thought.trim().is_empty() {
+            c.flush(sink);
+            sink.emit(EventBody::AgentThought { text: thought.trim().to_string() });
         }
-        let error = v
-            .get("error")
-            .and_then(|e| {
-                e.as_str().map(str::to_string).or_else(|| e.get("message").and_then(Value::as_str).map(str::to_string))
-            })
-            .filter(|e| !e.is_empty());
-        let failed = v.get("is_error").and_then(Value::as_bool).unwrap_or(false)
-            || matches!(
-                v.get("stopReason").or_else(|| v.get("stop_reason")).and_then(Value::as_str),
-                Some("refusal" | "error")
-            );
-        let text =
-            ["text", "result", "response"].iter().find_map(|k| v.get(*k).map(common::text_of)).unwrap_or_default();
-        match error {
-            Some(e) => c.fail(sink, &e),
-            None if failed => c.fail(sink, if text.trim().is_empty() { "Grok reported an error" } else { &text }),
-            None => c.set_final(sink, &text),
+        c.message(sink, &std::mem::take(&mut self.text));
+    }
+
+    pub(crate) fn line(&mut self, c: &mut Collected, sink: &dyn EventSink, line: &str) {
+        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { return };
+        let text = |key: &str| v.get(key).and_then(Value::as_str);
+        let data = || text("data").unwrap_or("");
+        match text("type").unwrap_or("") {
+            "text" => {
+                if !self.thought.is_empty() {
+                    self.flush(c, sink);
+                }
+                self.text.push_str(data());
+            }
+            "thought" => {
+                if !self.text.is_empty() {
+                    self.flush(c, sink);
+                }
+                self.thought.push_str(data());
+            }
+            "tool_call" | "tool_call_update" => {
+                self.flush(c, sink);
+                self.tool(c, sink, &v);
+            }
+            "plan" => {
+                self.flush(c, sink);
+                c.flush(sink);
+                sink.emit(EventBody::Plan { entries: v.get("entries").cloned().unwrap_or(Value::Array(Vec::new())) });
+            }
+            "max_turns_reached" => self.stop = Some("max_turn_requests".into()),
+            "end" => {
+                self.flush(c, sink);
+                self.ended(c, &v);
+                if let Some(why) = text("error").filter(|e| !e.is_empty()) {
+                    c.fail(sink, why);
+                }
+                // With a schema the answer is this value; the text may hold nothing else.
+                if let Some(value) = v.get("structuredOutput").filter(|x| !x.is_null()) {
+                    c.structured = Some(value.clone());
+                    if c.final_message.is_none() {
+                        c.message(sink, &serde_json::to_string_pretty(value).unwrap_or_default());
+                    }
+                }
+            }
+            "error" => {
+                self.flush(c, sink);
+                self.ended(c, &v);
+                c.fail(sink, text("message").filter(|m| !m.is_empty()).unwrap_or("Grok reported an error"));
+            }
+            _ => {}
         }
     }
+
+    fn tool(&mut self, c: &mut Collected, sink: &dyn EventSink, v: &Value) {
+        let text = |key: &str| v.get(key).and_then(Value::as_str);
+        let started = text("type") == Some("tool_call");
+        let id = text("toolCallId").unwrap_or("tool");
+        let known = self.tools.get(id).cloned();
+        let name = text("toolName").unwrap_or("");
+        let kind = text("kind").map(str::to_string).or_else(|| known.as_ref().map(|k| k.0.clone()));
+        let kind = kind.unwrap_or_else(|| common::tool_kind(name).to_string());
+        let target = ["command", "path", "file_path", "target_file", "pattern", "query", "url"]
+            .iter()
+            .find_map(|k| v.get("rawInput").and_then(|i| i.get(*k)))
+            .map(common::title_of);
+        let title = target
+            .or_else(|| text("title").map(str::to_string))
+            .filter(|t| !t.is_empty())
+            .or_else(|| known.map(|k| k.1))
+            .unwrap_or_else(|| if name.is_empty() { kind.clone() } else { name.to_string() });
+        self.tools.insert(id.to_string(), (kind.clone(), title.clone()));
+        let status = text("status").unwrap_or(if started { "pending" } else { "in_progress" });
+        c.tool(sink, id, &kind, &title, status);
+        let path = matches!(kind.as_str(), "edit" | "delete" | "move");
+        if status == "completed" && path {
+            v.get("locations").and_then(Value::as_array).into_iter().flatten().for_each(|l| {
+                c.touch(l.get("path").and_then(Value::as_str).unwrap_or(""));
+            });
+        }
+        // A call `dontAsk` refuses fails with "Tool `...` was not executed: denied by ...".
+        if status == "failed" {
+            let said = content_text(v);
+            if said.contains("was not executed") || said.contains("denied by") {
+                let allow = c.hint(&kind, &title);
+                c.deny_with(sink, if name.is_empty() { &kind } else { name }, &kind, &title, allow);
+            }
+        }
+    }
+
+    /// What the last line says of the whole run: its session, why it ended, and what it used.
+    fn ended(&mut self, c: &mut Collected, v: &Value) {
+        if let Some(id) = v.get("sessionId").and_then(Value::as_str).filter(|x| !x.is_empty()) {
+            c.session = Some(id.to_string());
+        }
+        if let Some(stop) = v.get("stopReason").and_then(Value::as_str) {
+            self.stop = Some(stop.to_string());
+        }
+        if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
+            c.usage = Usage {
+                input_tokens: common::num(u, "input_tokens"),
+                output_tokens: common::num(u, "output_tokens"),
+                cached_input_tokens: common::num(u, "cache_read_input_tokens"),
+                reasoning_tokens: common::num(u, "reasoning_tokens"),
+                total_tokens: common::num(u, "total_tokens"),
+                cost_usd: None,
+            };
+        }
+        // Left out when Grok does not know the whole cost, as for most subscription logins.
+        c.usage.cost_usd = v.get("total_cost_usd").and_then(Value::as_f64);
+    }
+}
+
+/// The text of a tool update's `content`: a list of `{"type": "content", "content": {"text": ...}}`.
+fn content_text(v: &Value) -> String {
+    let items = v.get("content").and_then(Value::as_array).into_iter().flatten();
+    items.filter_map(|i| i.pointer("/content/text").or_else(|| i.get("text"))?.as_str()).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]
@@ -447,8 +595,9 @@ mod tests {
         assert!(ro_pairs.contains(&("--allow".into(), "Read".into())));
         assert!(!ro_pairs.contains(&("--allow".into(), "Edit".into())));
         assert!(!ro.args.contains(&"--always-approve".to_string()));
-        assert!(ro_pairs.contains(&("--output-format".into(), "json".into())));
-        assert!(ro_pairs.contains(&("-p".into(), "do the thing".into())));
+        assert!(ro_pairs.contains(&("--output-format".into(), "streaming-json".into())));
+        assert_eq!(ro.args[0], "--single=do the thing");
+        assert_eq!(ro_pairs.contains(&("--deny".into(), "Bash(touch *)".into())), !has_sandbox());
         let full = GrokCli.plan(&p, &request(Tier::FullAccess)).unwrap();
         assert!(full.args.contains(&"--always-approve".to_string()));
         assert!(!full.args.contains(&"--permission-mode".to_string()));
@@ -487,7 +636,7 @@ mod tests {
         assert!(pairs(&GrokCli.plan(&p, &req).unwrap().args).contains(&("--effort".into(), "xhigh".into())));
         req.effort = Effort::Native("minimal".into());
         assert!(pairs(&GrokCli.plan(&p, &req).unwrap().args).contains(&("--effort".into(), "minimal".into())));
-        for flag in ["--yolo", "--allow", "--sandbox=off"] {
+        for flag in ["--yolo", "--allow", "--sandbox=off", "--force", "-f", "--trust"] {
             let mut bad = profile("grok-cli");
             bad.args = vec![flag.into()];
             assert!(GrokCli.plan(&bad, &request(Tier::ReadOnly)).is_err(), "{flag}");
@@ -495,31 +644,113 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_final_object_in_either_shape() {
-        let sink = Memory::default();
-        let mut c = Collected::default();
-        parse_output(
-            &mut c,
-            &sink,
-            "{\n  \"text\": \"Done.\",\n  \"sessionId\": \"0b6e\",\n  \"stopReason\": \"end_turn\",\n  \"usage\": {\"inputTokens\": 9, \"outputTokens\": 4}\n}\n",
+    fn allowed_commands_become_rules_for_whole_words() {
+        assert_eq!(command_rules("npm test"), ["Bash(npm tes[t])", "Bash(npm test *)"]);
+        assert!(command_rules("ls *").is_empty() && command_rules("").is_empty());
+        let mut req = request(Tier::ReadOnly);
+        req.allowed_commands = vec!["git log".into()];
+        let args = pairs(&GrokCli.plan(&profile("grok-cli"), &req).unwrap().args);
+        assert!(args.contains(&("--allow".into(), "Bash(git lo[g])".into())), "{args:?}");
+        assert!(args.contains(&("--allow".into(), "Bash(git log *)".into())), "{args:?}");
+        // A prompt that looks like an option stays a prompt, and a schema goes to Grok itself.
+        req.prompt = "- fix this".into();
+        req.output_schema = Some(serde_json::json!({"type": "object"}));
+        let plan = GrokCli.plan(&profile("grok-cli"), &req).unwrap();
+        assert_eq!(plan.args[0], "--single=- fix this");
+        assert!(pairs(&plan.args).contains(&("--json-schema".into(), r#"{"type":"object"}"#.into())));
+    }
+
+    #[test]
+    fn the_model_list_starts_after_its_heading() {
+        let said = "You are logged in with grok.com.\n\nDefault model: grok-4.7\n\nAvailable models:\n  - grok-4.7-fast\n  * grok-4.7\n";
+        let models = parse_models(said);
+        let ids: Vec<_> = models.iter().map(|m| (m.id.as_str(), m.default)).collect();
+        assert_eq!(ids, [("grok-4.7-fast", false), ("grok-4.7", true)]);
+        assert!(
+            parse_models("You are not authenticated.\n\nDefault model: grok-4.7\n\nAvailable models:\n").is_empty()
         );
-        assert_eq!(c.session.as_deref(), Some("0b6e"));
-        let out = c.outcome(&sink, ended(0), &request(Tier::ReadOnly), true, "");
-        assert_eq!(out.final_message.as_deref(), Some("Done."));
-        assert_eq!(out.usage.unwrap().input_tokens, Some(9));
+        assert_eq!(parse_models("grok-4.7\n").len(), 1);
+    }
 
-        let mut c = Collected::default();
-        parse_output(&mut c, &sink, "{\"type\":\"progress\"}\n{\"result\":\"Also done\",\"session_id\":\"x\"}\n");
-        assert_eq!((c.final_message.as_deref(), c.session.as_deref()), (Some("Also done"), Some("x")));
+    /// Feeds `lines` to a reader and ends the run with `code`.
+    fn read(lines: &[&str], code: i32, req: &RunRequest) -> (RunOutcome, Memory) {
+        let sink = Memory::default();
+        let mut c = Collected::for_run(req, GrokCli.capabilities(&profile("grok-cli")));
+        let mut stream = Stream::default();
+        lines.iter().for_each(|l| stream.line(&mut c, &sink, l));
+        stream.flush(&mut c, &sink);
+        let mut out = c.outcome(&sink, ended(code), req, true, "login");
+        if let Some(stop) = &stream.stop {
+            common::check_stop_reason(&mut out, stop);
+        }
+        (out, sink)
+    }
 
-        let mut c = Collected::default();
-        parse_output(&mut c, &sink, "this is not json\n{\"unterminated\": \n");
-        let out = c.outcome(&sink, ended(0), &request(Tier::ReadOnly), true, "");
-        assert_eq!(out.reason.as_deref(), Some(hufu_contract::reason::EMPTY_OUTPUT));
+    #[test]
+    fn the_stream_gives_the_answer_the_tools_and_the_cost() {
+        let (out, sink) = read(
+            &[
+                r#"{"type":"available_commands","tools":[],"commands":[]}"#,
+                r#"{"type":"thought","data":"Let me "}"#,
+                r#"{"type":"thought","data":"look."}"#,
+                r#"{"type":"text","data":"Reading."}"#,
+                r#"{"type":"tool_call","toolCallId":"c1","title":"Read","kind":"read","status":"in_progress","toolName":"read_file","rawInput":{"path":"src/main.rs"},"content":[],"locations":[]}"#,
+                r#"{"type":"tool_call_update","toolCallId":"c1","status":"completed","content":[],"rawOutput":{"lines":42},"locations":[]}"#,
+                r#"{"type":"tool_call","toolCallId":"c2","title":"Execute `npm test`","kind":"execute","status":"pending","toolName":"run_terminal_command","rawInput":{"command":"npm test"}}"#,
+                r#"{"type":"tool_call_update","toolCallId":"c2","status":"failed","content":[{"type":"content","content":{"type":"text","text":"Tool `run_terminal_command` was not executed: denied by prompt policy (tool not pre-approved)"}}]}"#,
+                r#"{"type":"text","data":"Here is "}"#,
+                r#"{"type":"text","data":"the answer."}"#,
+                r#"{"type":"usage","messageId":"r1","stopReason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#,
+                r#"{"type":"end","stopReason":"end_turn","sessionId":"0b6e","usage":{"input_tokens":7210,"cache_read_input_tokens":41000,"output_tokens":1893,"reasoning_tokens":412,"total_tokens":50103},"total_cost_usd":0.0127}"#,
+            ],
+            0,
+            &request(Tier::WorkspaceWrite),
+        );
+        assert_eq!(out.status, hufu_contract::RunStatus::Succeeded);
+        assert_eq!(out.final_message.as_deref(), Some("Here is the answer."));
+        assert_eq!(out.session.unwrap().id, "0b6e");
+        let usage = out.usage.unwrap();
+        assert_eq!((usage.input_tokens, usage.cached_input_tokens), (Some(7210), Some(41000)));
+        assert_eq!((usage.total_tokens, usage.cost_usd), (Some(50103), Some(0.0127)));
+        let [denied] = out.denied_actions.as_slice() else { panic!("{:?}", out.denied_actions) };
+        assert_eq!((denied.kind.as_str(), denied.detail.as_str()), ("execute", "npm test"));
+        assert_eq!(denied.allow.is_some(), has_sandbox());
+        let seen: Vec<String> = sink.events.lock().unwrap().iter().map(|e| format!("{e:?}")).collect();
+        assert!(seen.iter().any(|e| e.contains("AgentThought") && e.contains("Let me look.")), "{seen:?}");
+        assert!(seen.iter().any(|e| e.contains("src/main.rs") && e.contains("completed")), "{seen:?}");
+    }
 
-        let mut c = Collected::default();
-        parse_output(&mut c, &sink, "{\"text\":\"\",\"error\":{\"message\":\"Not authenticated. Run grok login\"}}");
-        let out = c.outcome(&sink, ended(1), &request(Tier::ReadOnly), true, "login");
-        assert_eq!(out.reason.as_deref(), Some(hufu_contract::reason::AUTH_REQUIRED));
+    #[test]
+    fn a_turn_that_did_not_end_by_itself_fails_for_its_reason() {
+        use hufu_contract::reason;
+        let req = request(Tier::ReadOnly);
+        let text = r#"{"type":"text","data":"Half an ans"}"#;
+        let why = |last: &str, code: i32| read(&[text, last], code, &req).0.reason;
+        assert_eq!(why(r#"{"type":"end","stopReason":"max_tokens"}"#, 0).as_deref(), Some(reason::MAX_TOKENS));
+        assert_eq!(why(r#"{"type":"end","stopReason":"refusal"}"#, 0).as_deref(), Some(reason::REFUSAL));
+        assert_eq!(why(r#"{"type":"end","stopReason":"something_new"}"#, 0).as_deref(), Some(reason::AGENT_ERROR));
+        let hook = r#"{"type":"end","stopReason":"hook_stopped","error":"rate limit hook"}"#;
+        assert_eq!(why(hook, 1).as_deref(), Some(reason::RATE_LIMITED));
+        let login = r#"{"type":"error","message":"Not signed in. To authenticate without a browser, run: ..."}"#;
+        assert_eq!(why(login, 1).as_deref(), Some(reason::AUTH_REQUIRED));
+        let (out, _) = read(&["this is not json", "{\"unterminated\": "], 0, &req);
+        assert_eq!(out.reason.as_deref(), Some(reason::EMPTY_OUTPUT));
+    }
+
+    #[test]
+    fn a_schema_answer_comes_from_its_own_field() {
+        let mut req = request(Tier::ReadOnly);
+        req.output_schema = Some(serde_json::json!({"type": "object"}));
+        let (out, _) = read(&[r#"{"type":"end","stopReason":"end_turn","structuredOutput":{"ok":true}}"#], 0, &req);
+        assert_eq!(out.structured_output, Some(serde_json::json!({"ok": true})));
+        let (out, _) = read(
+            &[
+                r#"{"type":"text","data":"I could not."}"#,
+                r#"{"type":"end","stopReason":"end_turn","structuredOutput":null,"structuredOutputError":"no match"}"#,
+            ],
+            0,
+            &req,
+        );
+        assert_eq!(out.reason.as_deref(), Some(hufu_contract::reason::INVALID_OUTPUT));
     }
 }

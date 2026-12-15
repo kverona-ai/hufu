@@ -1,7 +1,7 @@
 //! The runner: one process per job. It waits for its turn, starts the agent through an adapter,
 //! watches time limits and cancellation, and writes down what happened.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -370,6 +370,8 @@ struct End {
     primary: bool,
     version: Option<String>,
     usage: Usage,
+    /// The running totals of the sessions this job worked in, by session id.
+    totals: BTreeMap<String, Usage>,
     attempts: u32,
     changes: Changes,
     tally: Vec<CheckOutcome>,
@@ -389,6 +391,7 @@ impl End {
             primary: true,
             version: None,
             usage: Usage::default(),
+            totals: BTreeMap::new(),
             attempts: 0,
             changes: Changes::default(),
             tally: Vec::new(),
@@ -403,6 +406,28 @@ impl End {
         self.reason = Some(why.to_string());
         self.detail = Some(detail.into());
         self
+    }
+
+    /// Adds what one agent run used. Figures the agent counts for its whole session hold what
+    /// earlier runs already reported: earlier ones of this job, or of the job it follows.
+    fn account(&mut self, sink: &JobSink, home: &Home, spec: &JobSpec, outcome: &RunOutcome) {
+        let mut own = outcome.usage.clone().unwrap_or_default();
+        if let Some(session) = &outcome.session {
+            if !self.totals.contains_key(&session.id)
+                && let Some(parent) = &spec.parent
+                && let Ok(Some(previous)) = store::load_result(home, parent)
+                && previous.session.is_some_and(|s| s.id == session.id)
+                && let Some(total) = previous.session_usage
+            {
+                self.totals.insert(session.id.clone(), total);
+            }
+            if let Some(total) = &outcome.session_usage {
+                let before = self.totals.insert(session.id.clone(), total.clone()).unwrap_or_default();
+                own.add(&total.since(&before));
+                sink.emit(EventBody::Usage { usage: own.clone() });
+            }
+        }
+        self.usage.add(&own);
     }
 
     fn cancelled(mut self) -> End {
@@ -593,6 +618,10 @@ fn drive(shared: &Shared, sink: &JobSink, spec: &JobSpec, config: &Config, adapt
                     missing.join(", ")
                 ),
             )
+        } else if !probe.installed {
+            // Not there, or another program under its name: starting that one could do anything.
+            let said = [probe.detail.clone(), probe.hint.clone()].into_iter().flatten().collect::<Vec<_>>().join("; ");
+            RunOutcome::failed(reason::AGENT_UNAVAILABLE, said)
         } else {
             // A fresh start carries every message the requester has sent so far.
             let task = with_messages(shared, sink, spec);
@@ -601,9 +630,7 @@ fn drive(shared: &Shared, sink: &JobSink, spec: &JobSpec, config: &Config, adapt
             shared.update(|s| s.turn = 1);
             run_once(shared, sink, adapters, adapter, &task, profile, member == 0, &run_dir, &token)
         };
-        if let Some(u) = &outcome.usage {
-            end.usage.add(u);
-        }
+        end.account(sink, home, spec, &outcome);
         if token.is_cancelled() || outcome.status != RunStatus::Failed {
             break outcome;
         }
@@ -1045,9 +1072,7 @@ fn converse(
         );
         token = fresh_token(shared);
         outcome = run_once(shared, sink, adapters, adapter, &next, profile, primary, run_dir, &token);
-        if let Some(u) = &outcome.usage {
-            end.usage.add(u);
-        }
+        end.account(sink, home, spec, &outcome);
         // A turn that ended unfinished did continue the session; only a session that could not be
         // continued starts again.
         if resumed && outcome.status == RunStatus::Failed && outcome.unfinished.is_none() && !token.is_cancelled() {
@@ -1064,9 +1089,7 @@ fn converse(
             next.prompt = talk::fresh_prompt(&spec.prompt, &store::claimed_notes(home, shared.id));
             token = fresh_token(shared);
             outcome = run_once(shared, sink, adapters, adapter, &next, profile, primary, run_dir, &token);
-            if let Some(u) = &outcome.usage {
-                end.usage.add(u);
-            }
+            end.account(sink, home, spec, &outcome);
         }
     }
     seen.absorb(&outcome);
@@ -1175,6 +1198,7 @@ fn write_end(shared: &Shared, sink: &JobSink, spec: &JobSpec, mut end: End) -> J
     terminal(&mut state);
     let started_ms = state.started_at.as_deref().and_then(parse_rfc3339);
     let finished_ms = parse_rfc3339(&finished).unwrap_or(0);
+    let session = outcome.as_ref().and_then(|o| o.session.clone());
     let result = JobResult {
         v: FORMAT_VERSION,
         job: spec.id.clone(),
@@ -1198,7 +1222,8 @@ fn write_end(shared: &Shared, sink: &JobSink, spec: &JobSpec, mut end: End) -> J
         denied_actions: outcome.as_ref().map(|o| o.denied_actions.clone()).unwrap_or_default(),
         warnings: end.warnings,
         usage: (!end.usage.is_empty()).then_some(end.usage),
-        session: outcome.as_ref().and_then(|o| o.session.clone()),
+        session_usage: session.as_ref().and_then(|s| end.totals.get(&s.id).cloned()),
+        session,
         timing: Timing {
             queued_at: state.created_at.clone(),
             started_at: state.started_at.clone(),
@@ -1307,6 +1332,7 @@ fn synthesize(spec: &JobSpec, state: &JobState) -> JobResult {
         denied_actions: Vec::new(),
         warnings: spec.warnings.clone(),
         usage: None,
+        session_usage: None,
         session: None,
         timing: Timing {
             queued_at: state.created_at.clone(),

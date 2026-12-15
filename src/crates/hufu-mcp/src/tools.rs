@@ -366,11 +366,31 @@ pub fn names(child: bool) -> Vec<&'static str> {
     table(child).iter().map(|t| t.name).collect()
 }
 
+/// The tools that only look. Hosts run a tool marked `readOnlyHint` without asking, and beside
+/// others; the rest say nothing and leave it to the host whether to ask.
+const READ_ONLY: &[&str] = &[
+    "hufu_agents",
+    "hufu_models",
+    "hufu_status",
+    "hufu_wait",
+    "hufu_result",
+    "hufu_logs",
+    "hufu_mission_status",
+    "hufu_mission_wait",
+    "hufu_doctor",
+    "hufu_config_get",
+];
+
 pub fn list(child: bool) -> Vec<Value> {
-    table(child)
-        .iter()
-        .map(|t| json!({"name": t.name, "title": t.title, "description": t.description, "inputSchema": (t.schema)()}))
-        .collect()
+    let entry = |t: &Tool| {
+        let mut tool =
+            json!({"name": t.name, "title": t.title, "description": t.description, "inputSchema": (t.schema)()});
+        if READ_ONLY.contains(&t.name) {
+            tool["annotations"] = json!({"readOnlyHint": true});
+        }
+        tool
+    };
+    table(child).iter().map(entry).collect()
 }
 
 // ---------------------------------------------------------------------------------------------

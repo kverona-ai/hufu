@@ -117,7 +117,11 @@ impl Adapter for Pi {
     }
 
     fn probe(&self, profile: &Profile) -> ProbeResult {
-        let (mut probe, _) = common::probe_cli(profile, DEFAULT, INSTALL);
+        common::probe_cli(profile, DEFAULT, self.home_var(), INSTALL).0
+    }
+
+    fn examine(&self, profile: &Profile) -> ProbeResult {
+        let (mut probe, _) = common::probe_cli(profile, DEFAULT, self.home_var(), INSTALL);
         if !probe.installed {
             return probe;
         }

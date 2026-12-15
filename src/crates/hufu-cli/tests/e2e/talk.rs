@@ -455,6 +455,12 @@ fn codex_through_its_app_server_takes_messages_into_the_running_turn() {
     // Usage is the thread's running total.
     assert_eq!(r["usage"]["input_tokens"], 120, "{r}");
 
+    // The server reports a subagent's thread too; its end is not the end of the job's own turn.
+    let (_, r) = env.run(&["-a", "codex-app", "[[fake:subagent]] survey the code"]);
+    assert_eq!(r["state"], "succeeded", "{r}");
+    assert!(r["final_message"].as_str().unwrap().starts_with("fake codex ok"), "{r}");
+    assert_eq!(r["usage"]["input_tokens"], 120, "{r}");
+
     // A request for more than the sandbox allows gets nothing below full-access and counts as
     // a denied action; an MCP server's form is declined, since nobody is there to fill it in.
     let (_, r) = env.run(&["-a", "codex-app", "-p", "workspace-write", "[[fake:ask]] fix /etc/hosts"]);

@@ -20,7 +20,8 @@ use serde_json::{Value, json};
 use crate::codex_cli::{self, CodexCli, DEFAULT};
 use crate::common::{self, Collected};
 
-const LOGIN: &str = "run `codex login`, or pass CODEX_API_KEY through the profile's `env`";
+/// Only `codex exec` reads CODEX_API_KEY.
+const LOGIN: &str = "run `codex login` (or `codex login --with-api-key`); the app server does not read CODEX_API_KEY";
 /// How long the server may take to answer the requests before the first turn.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -52,12 +53,13 @@ impl Adapter for CodexApp {
         CodexCli.probe(profile)
     }
 
+    fn examine(&self, profile: &Profile) -> ProbeResult {
+        codex_cli::examine(profile, false)
+    }
+
     fn capabilities(&self, profile: &Profile) -> Capabilities {
         let mut caps = CodexCli.capabilities(profile);
         caps.live_input = profile.wants_live_input();
-        // The app server takes its workspace from the thread; Hufu does not pass more directories.
-        caps.extra_dirs = false;
-        caps.notes.retain(|n| !n.contains("codex exec"));
         caps.notes.insert(
             0,
             "runs `codex app-server`: a message sent with `hufu send` joins the running turn (`turn/steer`), an interrupt stops it (`turn/interrupt`), and the thread goes on in the same process".into(),
@@ -73,16 +75,11 @@ impl Adapter for CodexApp {
         let mut plan = common::plan_start(profile, DEFAULT);
         let a = &mut plan.args;
         // Configuration overrides are global flags, so they come before the subcommand.
-        for server in &req.mcp_servers {
-            let args = server.args.iter().map(|x| codex_cli::toml_string(x)).collect::<Vec<_>>().join(", ");
-            a.extend([
-                "-c".into(),
-                format!("mcp_servers.{}.command={}", server.name, codex_cli::toml_string(&server.command)),
-            ]);
-            a.extend(["-c".into(), format!("mcp_servers.{}.args=[{args}]", server.name)]);
-            for (k, v) in &server.env {
-                a.extend(["-c".into(), format!("mcp_servers.{}.env.{k}={}", server.name, codex_cli::toml_string(v))]);
-            }
+        a.extend(codex_cli::server_overrides(&req.mcp_servers));
+        if req.permission == Tier::WorkspaceWrite && !req.add_dirs.is_empty() {
+            let roots: Vec<String> =
+                req.add_dirs.iter().map(|d| codex_cli::toml_string(&d.display().to_string())).collect();
+            a.extend(["-c".into(), format!("sandbox_workspace_write.writable_roots=[{}]", roots.join(", "))]);
         }
         // The tier is also the server's default, so a thread is never looser than the job even if
         // the per-thread settings below were ignored.
@@ -123,7 +120,7 @@ impl Adapter for CodexApp {
         {
             return RunOutcome::failed(reason::PROTOCOL_ERROR, why);
         }
-        s.c.usage = s.usage.clone();
+        s.c.session_usage = s.usage.clone();
         s.c.outcome(sink, ended, req, true, LOGIN)
     }
 }
@@ -308,10 +305,12 @@ impl<'a> Session<'a> {
         self.phase = if self.request(p, "turn/start", params).is_some() { Phase::Busy } else { Phase::Closing };
     }
 
-    /// The thread's settings: the workspace, the model, and the tier as sandbox and approvals.
+    /// The thread's settings: the model, and the tier as sandbox and approvals. The workspace is
+    /// the directory the server runs in. Naming it in `thread/start` would make Codex note the
+    /// repository as trusted in the user's config.toml, for good, and let the project's own MCP
+    /// servers run outside the sandbox.
     fn thread_params(&self) -> Value {
-        let mut params =
-            json!({"cwd": self.req.cwd, "approvalPolicy": "never", "sandbox": sandbox(self.req.permission)});
+        let mut params = json!({"approvalPolicy": "never", "sandbox": sandbox(self.req.permission)});
         if let Some(model) = &self.req.model {
             params["model"] = json!(model);
         }
@@ -383,6 +382,9 @@ impl<'a> Session<'a> {
                 let method = match &self.req.resume_session {
                     Some(thread) => {
                         params["threadId"] = json!(thread);
+                        params["cwd"] = json!(self.req.cwd);
+                        // Without the thread's whole history in the answer.
+                        params["excludeTurns"] = json!(true);
                         "thread/resume"
                     }
                     None => "thread/start",
@@ -432,6 +434,11 @@ impl<'a> Session<'a> {
     }
 
     fn notification(&mut self, method: &str, params: &Value) {
+        // The server also reports the threads of subagents: their turns and answers are not ours.
+        let of = params.get("threadId").and_then(Value::as_str);
+        if of.is_some() && self.thread.is_some() && of != self.thread.as_deref() {
+            return;
+        }
         match method {
             "turn/started" => {
                 if let Some(turn) = params.pointer("/turn/id").and_then(Value::as_str) {
@@ -443,18 +450,7 @@ impl<'a> Session<'a> {
                 match status {
                     "interrupted" if self.interrupting.take().is_some() => self.interrupted = true,
                     "failed" => {
-                        let msg = params
-                            .pointer("/turn/error/message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("the turn failed")
-                            .to_string();
-                        if common::looks_like_auth_error(&msg) {
-                            self.c.auth_required = true;
-                        }
-                        if common::looks_like_rate_limit(&msg) {
-                            self.c.retryable = true;
-                        }
-                        self.c.fail(self.sink, &msg);
+                        self.failed(params.pointer("/turn/error").unwrap_or(&Value::Null), "the turn failed");
                     }
                     "interrupted" => self.c.fail(self.sink, "the turn was interrupted"),
                     _ => {}
@@ -483,12 +479,57 @@ impl<'a> Session<'a> {
                     };
                 }
             }
-            "error" if params.get("willRetry").and_then(Value::as_bool) != Some(true) => {
-                let msg = params.pointer("/error/message").and_then(Value::as_str).unwrap_or("Codex reported an error");
-                self.c.fail(self.sink, msg);
+            "error" => {
+                let error = params.get("error").unwrap_or(&Value::Null);
+                if params.get("willRetry").and_then(Value::as_bool) == Some(true) {
+                    let msg = error.get("message").and_then(Value::as_str).unwrap_or("Codex tries again");
+                    self.sink.emit(EventBody::warning(msg));
+                } else {
+                    self.failed(error, "Codex reported an error");
+                }
+            }
+            "turn/plan/updated" => {
+                self.c.flush(self.sink);
+                let steps = params.get("plan").and_then(Value::as_array).into_iter().flatten().map(|s| {
+                    let status = match s.get("status").and_then(Value::as_str) {
+                        Some("inProgress") => "in_progress",
+                        Some(other) => other,
+                        None => "pending",
+                    };
+                    json!({"content": s.get("step").cloned().unwrap_or(Value::Null), "status": status})
+                });
+                self.sink.emit(EventBody::Plan { entries: Value::Array(steps.collect()) });
+            }
+            "warning" | "configWarning" => {
+                let text = |key: &str| params.get(key).and_then(Value::as_str).filter(|t| !t.is_empty());
+                if let Some(said) = text("message").or_else(|| text("summary")) {
+                    self.sink.emit(EventBody::warning(said));
+                }
             }
             _ => {}
         }
+    }
+
+    /// Records the error that ended a turn. Codex names the kind of most of them.
+    fn failed(&mut self, error: &Value, otherwise: &str) {
+        let text = |key: &str| error.get(key).and_then(Value::as_str).filter(|t| !t.is_empty());
+        let mut said = text("message").unwrap_or(otherwise).to_string();
+        if let Some(more) = text("additionalDetails").filter(|m| !said.contains(*m)) {
+            said = format!("{said}: {more}");
+        }
+        // A name, or an object with the name as its only key.
+        let info = error.get("codexErrorInfo");
+        let kind = info.and_then(|i| i.as_str().or_else(|| i.as_object()?.keys().next().map(String::as_str)));
+        match kind.unwrap_or("") {
+            "unauthorized" => self.c.auth_required = true,
+            "usageLimitExceeded" | "rateLimitExceeded" | "serverOverloaded"
+                if !common::looks_like_rate_limit(&said) =>
+            {
+                said = format!("{said} (rate limit: Codex reported `{}`)", kind.unwrap_or(""));
+            }
+            _ => {}
+        }
+        self.c.fail(self.sink, &said);
     }
 }
 
@@ -505,6 +546,7 @@ fn exec_item(item: &Value) -> Value {
         "fileChange" => "file_change",
         "mcpToolCall" => "mcp_tool_call",
         "webSearch" => "web_search",
+        "collabAgentToolCall" => "collab_tool_call",
         "reasoning" => "reasoning",
         "error" => "error",
         other => other,
@@ -558,6 +600,41 @@ mod tests {
         req.effort = Effort::Off;
         assert!(CodexApp.plan(&p, &req).is_err());
         assert!(CodexApp.capabilities(&p).live_input);
+    }
+
+    #[test]
+    fn a_new_thread_names_no_directory() {
+        // With `cwd` Codex 0.177 writes `trust_level = "trusted"` for the repository into the
+        // user's config.toml.
+        let (sink, req) = (Memory::default(), request(Tier::WorkspaceWrite));
+        let params = Session::new(&req, &sink).thread_params();
+        assert!(params.get("cwd").is_none(), "{params}");
+        assert_eq!(params["sandbox"], "workspace-write");
+    }
+
+    #[test]
+    fn more_directories_become_writable_roots() {
+        let mut req = request(Tier::WorkspaceWrite);
+        req.add_dirs = vec!["/data/out".into()];
+        let root = "sandbox_workspace_write.writable_roots=[\"/data/out\"]".to_string();
+        assert!(CodexApp.plan(&profile("codex-app"), &req).unwrap().args.contains(&root));
+        req.permission = Tier::ReadOnly;
+        assert!(!CodexApp.plan(&profile("codex-app"), &req).unwrap().args.contains(&root));
+    }
+
+    #[test]
+    fn errors_are_sorted_by_the_kind_codex_names() {
+        let (sink, req) = (Memory::default(), request(Tier::ReadOnly));
+        let why = |error: Value| {
+            let mut s = Session::new(&req, &sink);
+            s.notification("turn/completed", &json!({"turn": {"id": "t", "status": "failed", "error": error}}));
+            s.c.outcome(&sink, ended(0), &req, true, LOGIN).reason.unwrap()
+        };
+        let said = "Come back on Friday.";
+        assert_eq!(why(json!({"message": said, "codexErrorInfo": "usageLimitExceeded"})), reason::RATE_LIMITED);
+        assert_eq!(why(json!({"message": said, "codexErrorInfo": "unauthorized"})), reason::AUTH_REQUIRED);
+        let other = json!({"message": said, "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": null}}});
+        assert_eq!(why(other), reason::AGENT_ERROR);
     }
 
     #[test]

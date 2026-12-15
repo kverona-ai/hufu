@@ -36,6 +36,30 @@ fn own_warnings(profile: &Profile, program: &Path) -> Vec<String> {
     }
 }
 
+/// Whether an ACP login method can be called with nobody there: one that takes a key from the
+/// variables it names (`type: env_var`), all of which the agent has, or one whose id says that it
+/// uses a key or a saved token. ACP marks only logins in a terminal; one that opens a browser looks
+/// like any other.
+fn needs_nobody(method: &Value, env: &std::collections::BTreeMap<String, String>) -> bool {
+    let id = method.get("id").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+    match method.get("type").and_then(Value::as_str) {
+        Some("terminal") => false,
+        Some("env_var") => {
+            let vars = method.get("vars").and_then(Value::as_array).into_iter().flatten();
+            let mut needed = vars.filter(|v| v.get("optional").and_then(Value::as_bool) != Some(true));
+            needed.all(|v| v.get("name").and_then(Value::as_str).is_some_and(|name| env.contains_key(name)))
+        }
+        _ => ["api_key", "api-key", "apikey", "cached"].iter().any(|word| id.contains(word)),
+    }
+}
+
+/// What to say when only the user can log in: the methods the agent offers.
+fn wants_login(offered: &[Value]) -> String {
+    let names: Vec<&str> = offered.iter().filter_map(|m| m.get("id").and_then(Value::as_str)).collect();
+    let offers = if names.is_empty() { String::new() } else { format!("; the agent offers: {}", names.join(", ")) };
+    format!("authentication required: log in with the agent itself first{offers}")
+}
+
 pub struct Acp;
 
 const HANDSHAKE: Duration = Duration::from_secs(120);
@@ -59,15 +83,15 @@ impl Adapter for Acp {
             };
         }
         let name = profile.command[0].clone();
-        match proc::which(&name) {
-            None => ProbeResult {
+        match common::resolve(profile, &[], &proc::profile_env(profile, None)) {
+            Err(detail) => ProbeResult {
                 installed: false,
-                detail: Some(format!("`{name}` was not found on PATH")),
+                detail: Some(detail),
                 hint: Some(format!("install the agent that provides `{name}`")),
                 ..ProbeResult::default()
             },
-            Some(path) => {
-                let program = common::Program { path: path.clone(), prefix: Vec::new() };
+            Ok(found) => {
+                let program = common::Program { prefix: Vec::new(), ..found };
                 let version = common::first_line(&program, &["--version"], Duration::from_secs(10));
                 // Since 2026-11-30 `cursor-agent` can be Grok Build's unified CLI, whose ACP
                 // entry point is `grok agent stdio`.
@@ -75,17 +99,25 @@ impl Adapter for Acp {
                     && profile.command.get(1).map(String::as_str) != Some("agent");
                 ProbeResult {
                     installed: true,
-                    path: Some(path.display().to_string()),
+                    path: Some(program.path.display().to_string()),
                     version,
                     authenticated: None,
                     detail: Some("login state is reported by the agent when a session opens".into()),
                     hint: unified.then(|| {
                         format!("`{name}` is Grok Build's unified CLI; its ACP entry point is `grok agent stdio` (the `grok-acp` preset)")
                     }),
-                    warnings: own_warnings(profile, &path),
+                    warnings: Vec::new(),
                 }
             }
         }
+    }
+
+    fn examine(&self, profile: &Profile) -> ProbeResult {
+        let mut probe = self.probe(profile);
+        if let Some(path) = &probe.path {
+            probe.warnings = own_warnings(profile, Path::new(path));
+        }
+        probe
     }
 
     fn capabilities(&self, profile: &Profile) -> Capabilities {
@@ -665,15 +697,7 @@ impl Client<'_> {
             );
         }
         let caps = init.get("agentCapabilities").cloned().unwrap_or(Value::Null);
-        let methods: Vec<(String, bool)> = init
-            .get("authMethods")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|m| {
-                Some((m.get("id")?.as_str()?.to_string(), m.get("type").and_then(Value::as_str) == Some("terminal")))
-            })
-            .collect();
+        let offered = init.get("authMethods").and_then(Value::as_array).cloned().unwrap_or_default();
 
         // A profile that names an auth method wants it called up front (Cursor's documented flow).
         if let Some(method) = self.profile.auth_method.clone()
@@ -727,23 +751,21 @@ impl Client<'_> {
         };
         let opened = match open(self) {
             Err(Rpc::Error { code: -32000, .. }) if self.profile.auth_method.is_none() => {
-                // Not logged in. Try the agent's non-interactive methods in the order it lists
-                // them (Grok offers `xai.api_key`, then `cached_token`) until one is accepted;
-                // Hufu never performs an interactive login.
-                let mut last = None;
-                for (method, _) in methods.iter().filter(|(_, terminal)| !terminal) {
-                    match self.call("authenticate", json!({"methodId": method}), Some(HANDSHAKE)) {
-                        Ok(_) => {
-                            last = None;
-                            break;
-                        }
-                        Err(e) => last = Some(e),
+                // Not logged in. Try the methods that need nobody, in the order the agent lists them
+                // (Grok offers `xai.api_key`, then `cached_token`), until one is accepted. Any
+                // other method may open a browser or replace a saved login, so Hufu leaves those
+                // to the user, or to a profile that names one.
+                let mut tried = Err(Rpc::Error { code: -32000, message: wants_login(&offered) });
+                for method in offered.iter().filter(|m| needs_nobody(m, &self.req.env)) {
+                    let id = method.get("id").and_then(Value::as_str).unwrap_or("");
+                    tried = self.call("authenticate", json!({"methodId": id}), Some(HANDSHAKE)).map(|_| ());
+                    if tried.is_ok() {
+                        break;
                     }
                 }
-                match last {
-                    Some(e) => return Err(self.rpc_failure("authenticate", e)),
-                    None if methods.iter().any(|(_, terminal)| !terminal) => open(self),
-                    None => Err(Rpc::Error { code: -32000, message: "authentication required".into() }),
+                match tried {
+                    Ok(()) => open(self),
+                    Err(e) => return Err(self.rpc_failure("authenticate", e)),
                 }
             }
             other => other,
@@ -799,12 +821,14 @@ impl Client<'_> {
             ) {
                 Ok(r) => {
                     // The tokens this prompt turn used (ACP's end-turn usage); a job adds its turns.
-                    if let Some(u) = r.get("usage").filter(|u| u.is_object()) {
+                    // Grok Build puts them in `_meta`, under the same names.
+                    let usage = r.get("usage").or_else(|| r.pointer("/_meta/usage"));
+                    if let Some(u) = usage.filter(|u| u.is_object()) {
                         self.c.usage.add(&Usage {
                             input_tokens: common::num(u, "inputTokens"),
                             output_tokens: common::num(u, "outputTokens"),
                             cached_input_tokens: common::num(u, "cachedReadTokens"),
-                            reasoning_tokens: common::num(u, "thoughtTokens"),
+                            reasoning_tokens: common::num(u, "thoughtTokens").or(common::num(u, "reasoningTokens")),
                             total_tokens: common::num(u, "totalTokens"),
                             cost_usd: None,
                         });
@@ -1018,16 +1042,8 @@ impl Client<'_> {
                 }
                 other => {
                     ended.cancelled = false;
-                    let why = match other {
-                        "refusal" => reason::REFUSAL,
-                        "max_tokens" => reason::MAX_TOKENS,
-                        "max_turn_requests" => reason::MAX_TURNS,
-                        _ => reason::AGENT_ERROR,
-                    };
                     let mut out = self.c.outcome(self.sink, ended, self.req, true, login_hint);
-                    out.status = hufu_contract::RunStatus::Failed;
-                    out.reason = Some(why.to_string());
-                    out.detail = Some(format!("the agent stopped with `{other}`"));
+                    common::check_stop_reason(&mut out, other);
                     out
                 }
             },

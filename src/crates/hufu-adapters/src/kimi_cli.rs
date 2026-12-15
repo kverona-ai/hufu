@@ -108,7 +108,11 @@ impl Adapter for KimiCli {
     }
 
     fn probe(&self, profile: &Profile) -> ProbeResult {
-        let (mut probe, _) = common::probe_cli(profile, DEFAULT, INSTALL);
+        common::probe_cli(profile, DEFAULT, self.home_var(), INSTALL).0
+    }
+
+    fn examine(&self, profile: &Profile) -> ProbeResult {
+        let (mut probe, _) = common::probe_cli(profile, DEFAULT, self.home_var(), INSTALL);
         if probe.installed {
             probe.detail = Some("login state cannot be read without running the agent".into());
             probe.hint = Some("run `kimi login` if jobs fail with auth_required".into());

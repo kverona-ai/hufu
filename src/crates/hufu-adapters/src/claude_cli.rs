@@ -72,14 +72,13 @@ impl Adapter for ClaudeCli {
     }
 
     fn probe(&self, profile: &Profile) -> ProbeResult {
-        let (mut probe, program) = common::probe_cli(profile, DEFAULT, INSTALL);
+        common::probe_cli(profile, DEFAULT, self.home_var(), INSTALL).0
+    }
+
+    fn examine(&self, profile: &Profile) -> ProbeResult {
+        let (mut probe, program) = common::probe_cli(profile, DEFAULT, self.home_var(), INSTALL);
         if let Some(program) = program {
-            let mut cmd = hufu_contract::proc::command_for(&program.path);
-            cmd.args(&program.prefix).args(["auth", "status"]);
-            if let Some(home) = &profile.home {
-                cmd.env("CLAUDE_CONFIG_DIR", common::expand_tilde(home));
-            }
-            if let Ok(out) = hufu_contract::proc::run_capture(cmd, std::time::Duration::from_secs(15)) {
+            if let Some(out) = program.ask(&["auth", "status"], std::time::Duration::from_secs(15)) {
                 match out.code {
                     Some(0) => probe.authenticated = Some(true),
                     Some(1) => {

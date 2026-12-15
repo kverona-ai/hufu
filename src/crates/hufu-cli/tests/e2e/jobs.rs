@@ -640,6 +640,10 @@ fn a_finished_session_can_be_resumed() {
     let message = second["final_message"].as_str().unwrap();
     assert!(message.contains("resumed fake-session-1") && message.contains("follow-up"), "{message}");
     assert_eq!(second["agent"]["permission"], "workspace-write", "the follow-up keeps the tier");
+    // Codex counts a thread's tokens on; each job shows what it used itself.
+    assert_eq!((&first["usage"]["input_tokens"], &second["usage"]["input_tokens"]), (&json!(120), &json!(120)));
+    let third = env.hufu(&["--json", "resume", second["job"].as_str().unwrap(), "--wait", "more"]).expect(0).json();
+    assert_eq!(third["session_usage"]["input_tokens"], 240, "{third}");
 
     // Kimi's print mode is resumable through the session id its stream ends with.
     let (_, kimi) = env.run(&["-a", "kimi", "-p", "full-access", "x"]);

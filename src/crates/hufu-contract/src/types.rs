@@ -498,6 +498,31 @@ impl Usage {
         self.total_tokens.unwrap_or_else(|| self.input_tokens.unwrap_or(0) + self.output_tokens.unwrap_or(0))
     }
 
+    /// What these running totals add to `before`. A total that went down means the agent started
+    /// counting again, so all of it is new.
+    pub fn since(&self, before: &Usage) -> Usage {
+        let pairs = [
+            (self.input_tokens, before.input_tokens),
+            (self.output_tokens, before.output_tokens),
+            (self.cached_input_tokens, before.cached_input_tokens),
+            (self.reasoning_tokens, before.reasoning_tokens),
+            (self.total_tokens, before.total_tokens),
+        ];
+        let cost_fell = matches!((self.cost_usd, before.cost_usd), (Some(now), Some(then)) if now < then);
+        if cost_fell || pairs.iter().any(|(now, then)| matches!((now, then), (Some(n), Some(t)) if n < t)) {
+            return self.clone();
+        }
+        let new = |i: usize| pairs[i].0.map(|now| now - pairs[i].1.unwrap_or(0));
+        Usage {
+            input_tokens: new(0),
+            output_tokens: new(1),
+            cached_input_tokens: new(2),
+            reasoning_tokens: new(3),
+            total_tokens: new(4),
+            cost_usd: self.cost_usd.map(|now| now - before.cost_usd.unwrap_or(0.0)),
+        }
+    }
+
     /// Adds another usage record to this one.
     pub fn add(&mut self, other: &Usage) {
         fn sum(a: &mut Option<u64>, b: Option<u64>) {
@@ -544,8 +569,13 @@ pub struct RunOutcome {
     pub denied_actions: Vec<DeniedAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionRef>,
+    /// What this run used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Figures the agent counts for its whole session, earlier runs included. The runner takes
+    /// what earlier runs already reported off them and adds the rest to `usage`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_usage: Option<Usage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
     /// The failure is transient (rate limit, server error) and may be retried.
@@ -570,6 +600,7 @@ impl RunOutcome {
             denied_actions: Vec::new(),
             session: None,
             usage: None,
+            session_usage: None,
             exit_code: None,
             retryable: false,
             touched_paths: Vec::new(),
@@ -687,8 +718,15 @@ pub trait Adapter: Send + Sync {
         None
     }
 
-    /// Checks whether the agent is installed and, where possible, logged in. Must not prompt.
+    /// Checks whether the agent is installed, and whether the program of that name is this agent.
+    /// Every run starts with it, so it must be quick. Must not prompt.
     fn probe(&self, profile: &Profile) -> ProbeResult;
+
+    /// The same for `hufu doctor`, which also wants to know whether the agent is logged in and what
+    /// the user's own settings let it do. May take a few seconds. Must not prompt.
+    fn examine(&self, profile: &Profile) -> ProbeResult {
+        self.probe(profile)
+    }
 
     /// What this profile can do. Static: must not start the agent.
     fn capabilities(&self, profile: &Profile) -> Capabilities;
@@ -757,6 +795,17 @@ pub trait AdapterRegistry: Send + Sync {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn running_totals_give_what_is_new() {
+        use super::Usage;
+        let total = |input, cost| Usage { input_tokens: Some(input), cost_usd: Some(cost), ..Usage::default() };
+        let new = total(150, 0.75).since(&total(100, 0.5));
+        assert_eq!((new.input_tokens, new.cost_usd, new.output_tokens), (Some(50), Some(0.25), None));
+        assert_eq!(total(150, 0.75).since(&Usage::default()), total(150, 0.75));
+        // The agent started counting again.
+        assert_eq!(total(20, 0.1).since(&total(100, 0.5)), total(20, 0.1));
+    }
+
     use super::*;
 
     #[test]

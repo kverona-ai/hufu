@@ -645,22 +645,9 @@ pub fn start_created(home: &Home, spec: &JobSpec) -> Result<JobState> {
     Ok(state)
 }
 
-/// The environment an agent process gets for one profile: the small base set, the variables the
-/// profile names, renamed variables, literal variables, and the agent's home directory.
+/// The environment an agent process gets for one profile.
 pub fn env_for(adapters: &dyn AdapterRegistry, profile: &Profile) -> std::collections::BTreeMap<String, String> {
-    let mut env = proc::agent_env(&profile.env);
-    for (target, source) in &profile.env_from {
-        if let Ok(value) = std::env::var(source) {
-            env.insert(target.clone(), value);
-        }
-    }
-    for (key, value) in &profile.vars {
-        env.insert(key.clone(), value.clone());
-    }
-    if let (Some(home), Some(var)) = (&profile.home, adapters.get(&profile.adapter).and_then(|a| a.home_var())) {
-        env.insert(var.to_string(), proc::expand_tilde(home).display().to_string());
-    }
-    env
+    proc::profile_env(profile, adapters.get(&profile.adapter).and_then(|a| a.home_var()))
 }
 
 /// Variables a profile names that are not set, so that a missing key is reported before launch.

@@ -574,7 +574,7 @@ pub fn presets() -> BTreeMap<String, Profile> {
         &|_| {},
     );
     add("agy", "agy-cli", "Antigravity CLI with its default model", &|_| {});
-    add("cursor", "cursor-cli", "Cursor agent, headless CLI (Cursor's own CLI, before Grok Build)", &|_| {});
+    add("cursor", "cursor-cli", "Cursor agent, headless CLI (Cursor's own CLI, not Grok Build)", &|_| {});
     add("grok", "grok-cli", "Grok Build CLI (`grok`), which also runs Cursor's agent since 2026-11-30", &|_| {});
     add("claude", "claude-cli", "Claude Code, headless CLI", &|_| {});
     add("kimi", "kimi-cli", "Kimi Code print mode (full-access only)", &|_| {});
@@ -592,6 +592,8 @@ pub fn presets() -> BTreeMap<String, Profile> {
         &|p| {
             p.command = vec!["grok".into(), "agent".into(), "stdio".into()];
             p.env = vec!["XAI_API_KEY".into()];
+            // The `grok` adapter passes `--no-auto-update`; this entry point has no such flag.
+            p.vars.insert("GROK_DISABLE_AUTOUPDATER".into(), "1".into());
         },
     );
     add("cursor-acp", "acp", "Cursor agent over ACP", &|p| {
