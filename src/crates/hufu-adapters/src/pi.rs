@@ -1,5 +1,5 @@
-//! pi (`pi --mode json`): Hufu's route to open-API models such as OpenRouter, DeepSeek, Z.ai and
-//! Kimi's coding plan.
+//! pi (`pi --mode rpc`, or `--mode json` without live input): Hufu's route to open-API models
+//! such as OpenRouter, DeepSeek, Z.ai and Kimi's coding plan.
 //!
 //! pi has no permission system. `full-access` is its natural tier; `read-only` is offered by
 //! restricting pi to its tools that only read with `--tools`.
