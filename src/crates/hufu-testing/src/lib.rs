@@ -1069,6 +1069,31 @@ fn pi_rpc(argv: &[String]) -> i32 {
                     script.scenario = "ok".into();
                 }
             }
+            // An extension asks, and the run goes on once the question is answered. Then a model
+            // call fails, and the next try works.
+            "ask" => {
+                voice.start(&session);
+                emit(json!({"type": "extension_ui_request", "id": "n", "method": "notify", "message": "hello"}));
+                emit(
+                    json!({"type": "extension_ui_request", "id": "q", "method": "confirm", "title": "Run it?", "message": ""}),
+                );
+                let answer = lines.0.iter().find_map(|line| {
+                    let v = serde_json::from_str::<Value>(&line).ok()?;
+                    if v["type"] == "get_state" {
+                        respond(&v, state(true, 0));
+                    }
+                    (v["type"] == "extension_ui_response").then_some(v)
+                });
+                emit(
+                    json!({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Overloaded"}}),
+                );
+                emit(json!({"type": "agent_end", "messages": [], "willRetry": true}));
+                emit(json!({"type": "auto_retry_start", "attempt": 1, "maxAttempts": 3}));
+                voice.say(&format!("cancelled: {}", answer.is_some_and(|a| a["id"] == "q" && a["cancelled"] == true)));
+                emit(json!({"type": "auto_retry_end", "success": true, "attempt": 1}));
+                voice.finish(None);
+                continue;
+            }
             // The run has ended but its `agent_settled` is late, as when pi's extensions take a
             // while: a prompt sent meanwhile starts the next run (`started`) before the old
             // run's `agent_settled` is printed. `get_state` is answered after that.
@@ -1440,6 +1465,24 @@ fn acp(argv: &[String]) -> i32 {
     let mut cwd: Option<String> = None;
     let mut resumed: Option<String> = None;
     let mut next_id = 1000u64;
+    // What the client chose, as arguments, for the `args` scenario.
+    let mut argv = argv.to_vec();
+    let mut busy = true;
+    // The large model has a level more, as with agents whose levels depend on the model.
+    let options = |model: &str| {
+        let mut levels = vec![
+            json!({"value": "low", "name": "Low"}),
+            json!({"value": "medium", "name": "Medium"}),
+            json!({"value": "high", "name": "High"}),
+        ];
+        if model == "fake-large" {
+            levels.push(json!({"value": "xhigh", "name": "Extra"}));
+        }
+        json!([
+            {"id": "model", "category": "model", "currentValue": model, "options": [{"value": "fake-small", "name": "Small"}, {"value": "fake-large", "name": "Large"}]},
+            {"id": "effort", "category": "thought_level", "currentValue": "medium", "options": levels}
+        ])
+    };
     let reply = |id: &Value, result: Value| emit(json!({"jsonrpc": "2.0", "id": id, "result": result}));
     let update = |session: &str, u: Value| {
         emit(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": u}}))
@@ -1453,7 +1496,7 @@ fn acp(argv: &[String]) -> i32 {
         match msg.get("method").and_then(Value::as_str).unwrap_or("") {
             "initialize" => reply(
                 &id,
-                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}}},
+                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}, "additionalDirectories": {}}},
                     "agentInfo": {"name": "fake-acp", "version": "0.0.1"}, "authMethods": acp_logins()}),
             ),
             // A method that would open a browser must never be called.
@@ -1476,17 +1519,25 @@ fn acp(argv: &[String]) -> i32 {
                 }
                 let session = params["sessionId"].as_str().map(str::to_string);
                 resumed = session.clone();
+                for dir in params["additionalDirectories"].as_array().into_iter().flatten() {
+                    argv.extend(["--add-dir".to_string(), dir.as_str().unwrap_or_default().to_string()]);
+                }
                 reply(
                     &id,
                     json!({"sessionId": session.unwrap_or_else(|| "fake-acp-session".into()),
-                        "configOptions": [
-                            {"id": "model", "category": "model", "currentValue": "fake-small", "options": [{"value": "fake-small", "name": "Small"}, {"value": "fake-large", "name": "Large"}]},
-                            {"id": "effort", "category": "thought_level", "currentValue": "medium", "options": [{"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}]}
-                        ],
+                        "configOptions": options("fake-small"),
                         "modes": {"currentModeId": "agent", "availableModes": [{"id": "agent", "name": "Agent"}, {"id": "plan", "name": "Plan"}]}}),
                 );
             }
-            "session/set_config_option" | "session/set_mode" => reply(&id, json!({})),
+            "session/set_config_option" => {
+                let value = params["value"].as_str().unwrap_or_default().to_string();
+                argv.extend([format!("--{}", params["configId"].as_str().unwrap_or("option")), value.clone()]);
+                reply(&id, json!({"configOptions": options(&value)}));
+            }
+            "session/set_mode" => {
+                argv.extend(["--mode".to_string(), params["modeId"].as_str().unwrap_or_default().to_string()]);
+                reply(&id, json!({}));
+            }
             "session/prompt" => {
                 let session = params["sessionId"].as_str().unwrap_or("fake-acp-session").to_string();
                 let prompt: String = params["prompt"]
@@ -1496,8 +1547,19 @@ fn acp(argv: &[String]) -> i32 {
                     .filter_map(|b| b["text"].as_str())
                     .collect::<Vec<_>>()
                     .join("\n");
-                let script = Script::new("acp", prompt, cwd.clone(), resumed.clone(), argv);
+                let script = Script::new("acp", prompt, cwd.clone(), resumed.clone(), &argv);
                 match script.scenario.as_str() {
+                    // A turn the agent started itself is still running (Kimi), and it says so.
+                    "busy" if std::mem::take(&mut busy) => {
+                        update(
+                            &session,
+                            json!({"sessionUpdate": "notice", "severity": "warning", "title": "Retrying", "description": "attempt 2"}),
+                        );
+                        emit(
+                            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32600, "message": "another turn is already in progress", "data": {"code": "turn.agent_busy"}}}),
+                        );
+                        continue;
+                    }
                     "hang" | "silent" => {
                         // Wait for session/cancel, as a well-behaved agent does.
                         for line in lines.by_ref() {
@@ -1579,23 +1641,53 @@ fn acp(argv: &[String]) -> i32 {
                     json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "README.md", "kind": "read", "status": "completed"}),
                 );
                 // Ask before acting, the way a real agent does: once for an edit, once for a command.
-                let mut ask = |call: Value, lines: &mut Lines| -> bool {
+                let mut choose = |call: Value, options: Value, lines: &mut Lines| -> String {
                     next_id += 1;
                     emit(
-                        json!({"jsonrpc": "2.0", "id": next_id, "method": "session/request_permission", "params": {"sessionId": session, "toolCall": call,
-                        "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}, {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}}),
+                        json!({"jsonrpc": "2.0", "id": next_id, "method": "session/request_permission", "params": {"sessionId": session, "toolCall": call, "options": options}}),
                     );
                     for line in lines.by_ref() {
-                        let Ok(line) = line else { return false };
+                        let Ok(line) = line else { break };
                         let Ok(answer) = serde_json::from_str::<Value>(&line) else {
                             continue;
                         };
                         if answer["id"].as_u64() == Some(next_id) {
-                            return answer["result"]["outcome"]["optionId"].as_str() == Some("yes");
+                            return answer["result"]["outcome"]["optionId"].as_str().unwrap_or("none").to_string();
                         }
                     }
-                    false
+                    "none".to_string()
                 };
+                let no = json!({"optionId": "no", "name": "Reject", "kind": "reject_once"});
+                let yes = |id: &str| json!({"optionId": id, "name": id, "kind": "allow_once"});
+                if script.scenario == "question" {
+                    let call = json!({"toolCallId": "q1", "title": "AskUserQuestion", "content": []});
+                    let chosen = choose(call, json!([yes("blue"), yes("red"), no]), &mut lines);
+                    let text = format!("chosen: {chosen}");
+                    update(
+                        &session,
+                        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
+                    );
+                    reply(&id, json!({"stopReason": "end_turn"}));
+                    continue;
+                }
+                let mut ask = |call: Value, lines: &mut Lines| choose(call, json!([yes("yes"), no]), lines) == "yes";
+                // Kimi announces a call with its input as text, and asks without it. OpenCode and
+                // Grok end the turn as cancelled when the answer is no.
+                if script.scenario == "deny-stop" && resumed.is_none() {
+                    update(
+                        &session,
+                        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "I will run the tests."}}),
+                    );
+                    update(
+                        &session,
+                        json!({"sessionUpdate": "tool_call", "toolCallId": "t4", "title": "Bash", "kind": "execute", "status": "pending",
+                        "content": [{"type": "content", "content": {"type": "text", "text": "{\"command\":\"npm test\"}"}}]}),
+                    );
+                    if !ask(json!({"toolCallId": "t4", "title": "Bash"}), &mut lines) {
+                        reply(&id, json!({"stopReason": "cancelled"}));
+                        continue;
+                    }
+                }
                 if matches!(script.scenario.as_str(), "write" | "permission") {
                     let name = script.arg.clone().unwrap_or_else(|| "fake-output.txt".into());
                     let path = script.cwd.join(&name);
@@ -1782,8 +1874,9 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
             perform(&script, &mut Kimi { session: String::new() })
         }
         "pi" => {
+            // `auth check`: 0 for ready, 1 for not ready.
             if rest.first().map(String::as_str) == Some("auth") {
-                return 0;
+                return if flag(rest, &["--provider"]).as_deref() == Some("openai-codex") { 1 } else { 0 };
             }
             if rest.first().map(String::as_str) == Some("--list-models") {
                 out("provider    model           context  max-out  thinking  images");
@@ -1794,8 +1887,7 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
             if rest.windows(2).any(|w| w[0] == "--mode" && w[1] == "rpc") {
                 return pi_rpc(rest);
             }
-            let prompt = rest.last().cloned().unwrap_or_default();
-            let script = Script::new("pi", prompt, None, flag(rest, &["--session"]), rest);
+            let script = Script::new("pi", read_stdin(), None, flag(rest, &["--session"]), rest);
             perform(&script, &mut Pi { rpc: false })
         }
         "claude" => {

@@ -12,7 +12,7 @@ use hufu_contract::proc::{self, Step, Streamed};
 use hufu_contract::{
     Adapter, AdapterError, CancelToken, Capabilities, Delivery, Effort, EffortFallback, EventBody, EventSink,
     LaunchPlan, ModelInfo, ModelList, PermissionRequests, ProbeResult, Profile, RawStream, RunOutcome, RunRequest,
-    StructuredOutput, Tier, Usage, headless, json::instruct_json, mailbox, reason,
+    StructuredOutput, Tier, Unfinished, Usage, headless, json::instruct_json, mailbox, reason,
 };
 use serde_json::{Value, json};
 
@@ -29,17 +29,18 @@ fn own_warnings(profile: &Profile, program: &Path) -> Vec<String> {
         return Vec::new();
     }
     match program.file_stem().and_then(|s| s.to_str()) {
-        Some("agy") => agy_cli::own_warnings(),
+        Some("agy") => agy_cli::acp_warnings(),
         Some("grok") => grok_cli::warnings_for(profile, grok_cli::Entry::Acp),
         Some("kimi") => kimi_cli::own_warnings(&Settings::of(profile, "KIMI_CODE_HOME", ".kimi-code")),
         _ => Vec::new(),
     }
 }
 
-/// Whether an ACP login method can be called with nobody there: one that takes a key from the
-/// variables it names (`type: env_var`), all of which the agent has, or one whose id says that it
-/// uses a key or a saved token. ACP marks only logins in a terminal; one that opens a browser looks
-/// like any other.
+/// Whether an ACP login method can be called with nobody there: one that takes a key from variables
+/// the agent has, those it names (`type: env_var`) or the one its id spells (`gemini-api-key` and
+/// GEMINI_API_KEY), or one of the two Grok lists only when it has what they need. ACP marks only
+/// logins in a terminal; one that opens a browser, or that replaces the saved login of the user,
+/// looks like any other.
 fn needs_nobody(method: &Value, env: &std::collections::BTreeMap<String, String>) -> bool {
     let id = method.get("id").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
     match method.get("type").and_then(Value::as_str) {
@@ -49,7 +50,11 @@ fn needs_nobody(method: &Value, env: &std::collections::BTreeMap<String, String>
             let mut needed = vars.filter(|v| v.get("optional").and_then(Value::as_bool) != Some(true));
             needed.all(|v| v.get("name").and_then(Value::as_str).is_some_and(|name| env.contains_key(name)))
         }
-        _ => ["api_key", "api-key", "apikey", "cached"].iter().any(|word| id.contains(word)),
+        _ if matches!(id.as_str(), "xai.api_key" | "cached_token") => true,
+        _ => {
+            let var = id.to_ascii_uppercase().replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+            var.ends_with("_API_KEY") && env.contains_key(&var)
+        }
     }
 }
 
@@ -130,6 +135,11 @@ impl Adapter for Acp {
                 "only full-access is offered: set `permission_requests: verified` once you have checked that this agent asks before it edits or runs commands".into(),
             );
         }
+        if profile.command.first().is_some_and(|c| Path::new(c).file_stem().is_some_and(|s| s == "kimi")) {
+            notes.push(
+                "Kimi Code asks about its main agent's edits and commands only: its subagents do not follow plan mode and edit files in a git repository without a question, and it never asks before a web request. A read-only job that changed files fails, but the changes stay".into(),
+            );
+        }
         Capabilities {
             permission_tiers: if verified { Tier::ALL.to_vec() } else { vec![Tier::FullAccess] },
             efforts: Effort::SCALE.to_vec(),
@@ -143,7 +153,8 @@ impl Adapter for Acp {
             accepts_mcp_servers: true,
             live_input: profile.wants_live_input(),
             resume_after_stop: false,
-            extra_dirs: false,
+            // As far as the agent advertises it when the session opens.
+            extra_dirs: true,
             command_rules: true,
             stops_at_approval: false,
             sandboxed_commands: false,
@@ -200,10 +211,13 @@ impl Adapter for Acp {
             text: String::new(),
             thought: String::new(),
             tools: HashMap::new(),
+            inputs: HashMap::new(),
             rejected: Vec::new(),
+            answered_since: true,
             replaying: false,
             session_id: None,
             cancel_sent_at: None,
+            stopped_turn: false,
             open_tools: HashSet::new(),
             boundary: false,
             redirect_at: None,
@@ -231,6 +245,7 @@ impl Adapter for Acp {
             add_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             scratch_dir: cwd.to_path_buf(),
+            inactivity: std::time::Duration::from_secs(600),
             mailbox: None,
         };
         let plan = self.plan(profile, &req)?;
@@ -251,10 +266,13 @@ impl Adapter for Acp {
             text: String::new(),
             thought: String::new(),
             tools: HashMap::new(),
+            inputs: HashMap::new(),
             rejected: Vec::new(),
+            answered_since: true,
             replaying: false,
             session_id: None,
             cancel_sent_at: None,
+            stopped_turn: false,
             open_tools: HashSet::new(),
             boundary: false,
             redirect_at: None,
@@ -345,7 +363,7 @@ pub(crate) fn models_of(opened: &Value, from: String) -> ModelList {
 /// Why a JSON-RPC exchange did not produce a result.
 #[derive(Debug)]
 enum Rpc {
-    Error { code: i64, message: String },
+    Error { code: i64, message: String, kind: Option<String> },
     Closed,
     Timeout,
     Cancelled,
@@ -369,10 +387,17 @@ struct Client<'a> {
     thought: String,
     /// Tool call id -> (kind, title), so later updates and permission requests can be described.
     tools: HashMap<String, (String, String)>,
+    /// Tool call id -> its input, for agents whose permission request leaves it out.
+    inputs: HashMap<String, Value>,
+    /// The actions refused in this turn, by title.
     rejected: Vec<String>,
+    /// The agent wrote something after the last refusal.
+    answered_since: bool,
     replaying: bool,
     session_id: Option<String>,
     cancel_sent_at: Option<Instant>,
+    /// Hufu asked the agent to end this turn.
+    stopped_turn: bool,
     /// Tool calls of this turn that have not finished.
     open_tools: HashSet<String>,
     /// The agent's tool calls just finished: the point where a steer message is handed over.
@@ -404,6 +429,7 @@ impl Client<'_> {
                 match self.cancel_sent_at {
                     None => {
                         self.cancel_sent_at = Some(Instant::now());
+                        self.stopped_turn = true;
                         if let Some(sid) = self.session_id.clone() {
                             self.send(
                                 &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}}),
@@ -460,6 +486,7 @@ impl Client<'_> {
         if now && let Some(sid) = self.session_id.clone() {
             self.interrupted = mailbox.most_urgent() == Some(Delivery::Interrupt);
             self.redirect_at = Some(Instant::now());
+            self.stopped_turn = true;
             self.send(&json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}}));
         }
     }
@@ -493,10 +520,7 @@ impl Client<'_> {
             }
             (None, Some(id)) if id.as_u64() == Some(waiting_for) => {
                 if let Some(err) = msg.get("error") {
-                    Some(Err(Rpc::Error {
-                        code: err.get("code").and_then(Value::as_i64).unwrap_or(-32603),
-                        message: err.get("message").and_then(Value::as_str).unwrap_or("unknown error").to_string(),
-                    }))
+                    Some(Err(rpc_error(err)))
                 } else {
                     Some(Ok(msg.get("result").cloned().unwrap_or(Value::Null)))
                 }
@@ -515,7 +539,7 @@ impl Client<'_> {
     // --- permission policy -------------------------------------------------------------------
 
     fn permission(&mut self, params: &Value) -> Value {
-        let call = params.get("toolCall").cloned().unwrap_or(Value::Null);
+        let mut call = params.get("toolCall").cloned().unwrap_or(Value::Null);
         let id = call.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string();
         let known = self.tools.get(&id).cloned();
         let kind = call
@@ -523,6 +547,7 @@ impl Client<'_> {
             .and_then(Value::as_str)
             .map(str::to_string)
             .or_else(|| known.as_ref().map(|k| k.0.clone()))
+            .or_else(|| call.get("title").and_then(Value::as_str).and_then(acting_kind).map(str::to_string))
             .unwrap_or_else(|| "other".to_string());
         let title = call
             .get("title")
@@ -530,6 +555,13 @@ impl Client<'_> {
             .map(str::to_string)
             .or_else(|| known.map(|k| k.1))
             .unwrap_or_else(|| kind.clone());
+        // The request describes a call by what changed since the last update; what it leaves out
+        // is what that said.
+        if call.get("rawInput").is_none_or(Value::is_null)
+            && let (Some(input), Some(call)) = (self.inputs.get(&id), call.as_object_mut())
+        {
+            call.insert("rawInput".into(), input.clone());
+        }
         self.tools.insert(id.clone(), (kind.clone(), title.clone()));
         let options: Vec<(String, String)> = params
             .get("options")
@@ -546,11 +578,18 @@ impl Client<'_> {
         let pick = |wanted: &str| options.iter().find(|(_, k)| k == wanted).map(|(id, _)| id.clone());
 
         self.flush_text();
-        if self.cancel.is_cancelled() {
+        if self.cancel.is_cancelled() || self.stopped_turn {
             return json!({"outcome": {"outcome": "cancelled"}});
         }
         let tier = self.req.permission;
-        let (mut allow, mut why) = decide(tier, self.profile, &self.req.allowed_commands, &self.req.cwd, &kind, &call);
+        let (mut allow, mut why) = decide(self.req, self.profile, &kind, &call);
+        let question = options.iter().filter(|(_, k)| k == "allow_once").count() > 1;
+        if question {
+            // Several ways to say yes are a question with answers to choose from. Taking one would
+            // tell the agent that the user chose it.
+            allow = false;
+            why = "the agent asks a person to choose, and nobody is there".to_string();
+        }
         let mut chosen = None;
         if allow {
             chosen = pick("allow_once");
@@ -572,9 +611,11 @@ impl Client<'_> {
             why: Some(why.clone()),
         });
         if !allow {
-            self.rejected.push(id);
+            self.rejected.push(title.clone());
+            self.answered_since = false;
             // What would let it through next time, in the same words as for every agent.
             let hint = match kind.as_str() {
+                _ if question => None,
                 "fetch" if tier == Tier::WorkspaceWrite => Some("`fetch` in the profile's `allow_execute`".to_string()),
                 "fetch" if tier == Tier::ReadOnly => {
                     Some("permission `workspace-write` with `fetch` in the profile's `allow_execute`".to_string())
@@ -603,6 +644,7 @@ impl Client<'_> {
         if !self.text.trim().is_empty() {
             let text = std::mem::take(&mut self.text);
             self.c.message(self.sink, &text);
+            self.answered_since = true;
         }
         self.text.clear();
     }
@@ -642,6 +684,9 @@ impl Client<'_> {
                     "in_progress"
                 });
                 self.tools.insert(id.clone(), (kind.clone(), title.clone()));
+                if let Some(input) = input_of(u) {
+                    self.inputs.insert(id.clone(), input);
+                }
                 if matches!(status, "pending" | "in_progress") {
                     self.open_tools.insert(id.clone());
                 } else {
@@ -663,8 +708,19 @@ impl Client<'_> {
             // How full the context window is (`used` of `size`), not tokens spent, and the
             // session's running cost. The tokens come with each prompt's result.
             "usage_update" => {
-                if let Some(cost) = u.pointer("/cost/amount").and_then(Value::as_f64) {
-                    self.c.usage.cost_usd = Some(cost);
+                let currency = u.pointer("/cost/currency").and_then(Value::as_str).unwrap_or("USD");
+                if let Some(cost) = u.pointer("/cost/amount").and_then(Value::as_f64)
+                    && currency.eq_ignore_ascii_case("USD")
+                {
+                    self.c.session_usage.cost_usd = Some(cost);
+                }
+            }
+            // Something for the user beside the answer, such as a model request that is tried again.
+            "notice" => {
+                self.flush_text();
+                let said = [text("title"), text("description")].into_iter().flatten().collect::<Vec<_>>().join(": ");
+                if !said.is_empty() {
+                    self.sink.emit(EventBody::warning(said));
                 }
             }
             _ => {}
@@ -681,7 +737,7 @@ impl Client<'_> {
             "initialize",
             json!({
                 "protocolVersion": 1,
-                "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+                "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false, "session": {"notices": {}}},
                 "clientInfo": {"name": "hufu", "title": "Hufu", "version": env!("CARGO_PKG_VERSION")}
             }),
             Some(HANDSHAKE),
@@ -719,15 +775,32 @@ impl Client<'_> {
             })
             .collect();
         let cwd = self.req.cwd.display().to_string();
+        let extra = caps.pointer("/sessionCapabilities/additionalDirectories").is_some_and(|v| !v.is_null());
+        if !self.req.add_dirs.is_empty() && !extra {
+            return fail(
+                reason::UNSUPPORTED,
+                "the agent does not take directories beside its workspace (`add_dirs`): it does not advertise \
+                 `additionalDirectories`"
+                    .into(),
+            );
+        }
+        let dirs: Vec<String> = self.req.add_dirs.iter().map(|d| d.display().to_string()).collect();
+        let place = |mut params: Value| {
+            if !dirs.is_empty() {
+                params["additionalDirectories"] = json!(dirs);
+            }
+            params
+        };
         let open = |me: &mut Self| -> Result<(String, Value), Rpc> {
             match &me.req.resume_session {
                 None => {
-                    let r = me.call("session/new", json!({"cwd": cwd, "mcpServers": servers}), Some(HANDSHAKE))?;
+                    let r =
+                        me.call("session/new", place(json!({"cwd": cwd, "mcpServers": servers})), Some(HANDSHAKE))?;
                     let id = r.get("sessionId").and_then(Value::as_str).unwrap_or("").to_string();
                     Ok((id, r))
                 }
                 Some(id) => {
-                    let params = json!({"sessionId": id, "cwd": cwd, "mcpServers": servers});
+                    let params = place(json!({"sessionId": id, "cwd": cwd, "mcpServers": servers}));
                     let can_resume = caps
                         .pointer("/sessionCapabilities/resume")
                         .map(|v| !v.is_null() && v != &Value::Bool(false))
@@ -745,6 +818,7 @@ impl Client<'_> {
                         Err(Rpc::Error {
                             code: -32601,
                             message: "the agent can neither resume nor load sessions".into(),
+                            kind: None,
                         })
                     }
                 }
@@ -756,7 +830,7 @@ impl Client<'_> {
                 // (Grok offers `xai.api_key`, then `cached_token`), until one is accepted. Any
                 // other method may open a browser or replace a saved login, so Hufu leaves those
                 // to the user, or to a profile that names one.
-                let mut tried = Err(Rpc::Error { code: -32000, message: wants_login(&offered) });
+                let mut tried = Err(Rpc::Error { code: -32000, message: wants_login(&offered), kind: None });
                 for method in offered.iter().filter(|m| needs_nobody(m, &self.req.env)) {
                     let id = method.get("id").and_then(Value::as_str).unwrap_or("");
                     tried = self.call("authenticate", json!({"methodId": id}), Some(HANDSHAKE)).map(|_| ());
@@ -788,26 +862,22 @@ impl Client<'_> {
             Ok(v) => v,
             Err(e) => return e,
         };
-        let options = opened.get("configOptions").cloned().unwrap_or(Value::Null);
-        if let Some(model) = self.req.model.clone()
-            && let Err(e) = self.set_option(
-                &session_id,
-                &options,
-                "model",
-                std::slice::from_ref(&model),
-                &format!("model `{model}`"),
-            )
-        {
-            return e;
+        let mut options = opened.get("configOptions").cloned().unwrap_or(Value::Null);
+        if let Some(model) = self.req.model.clone() {
+            let what = format!("model `{model}`");
+            match self.set_option(&session_id, &options, "model", std::slice::from_ref(&model), &what) {
+                // The other options can depend on the model, such as the effort levels it has.
+                Ok(Some(changed)) => options = changed,
+                Ok(None) => {}
+                Err(e) => return e,
+            }
         }
         if self.req.effort != Effort::Default
             && let Err(e) = self.set_effort(&session_id, &options)
         {
             return e;
         }
-        if self.req.permission == Tier::ReadOnly {
-            self.select_read_only_mode(&session_id, &opened);
-        }
+        self.select_mode(&session_id, &options, &opened);
 
         let mut text = self.req.prompt.clone();
         loop {
@@ -815,11 +885,22 @@ impl Client<'_> {
                 Some(schema) => instruct_json(&text, schema),
                 None => text.clone(),
             };
-            let end = match self.call(
-                "session/prompt",
-                json!({"sessionId": session_id, "prompt": [{"type": "text", "text": prompt}]}),
-                None,
-            ) {
+            self.rejected.clear();
+            self.answered_since = true;
+            self.stopped_turn = false;
+            let params = json!({"sessionId": session_id, "prompt": [{"type": "text", "text": prompt}]});
+            let mut answer = self.call("session/prompt", params.clone(), None);
+            // Kimi starts a turn of its own when a background task ends, and takes no prompt until
+            // it is over.
+            while matches!(&answer, Err(Rpc::Error { kind: Some(kind), .. }) if kind == "turn.agent_busy") {
+                if let Err(e) = self.wait(Duration::from_secs(1)) {
+                    answer = Err(e);
+                    break;
+                }
+                self.flush_text();
+                answer = self.call("session/prompt", params.clone(), None);
+            }
+            let end = match answer {
                 Ok(r) => {
                     // The tokens this prompt turn used (ACP's end-turn usage); a job adds its turns.
                     // Grok Build puts them in `_meta`, under the same names.
@@ -884,24 +965,44 @@ impl Client<'_> {
             Rpc::Cancelled => End::Stop("cancelled".into()),
             Rpc::Timeout => End::Fail(reason::PROTOCOL_ERROR, format!("the agent did not answer `{method}` in time")),
             Rpc::Closed => End::Fail(reason::PROTOCOL_ERROR, format!("the agent exited before answering `{method}`")),
-            Rpc::Error { code: -32000, message } => {
+            Rpc::Error { code: -32000, message, .. } => {
                 End::Fail(reason::AUTH_REQUIRED, format!("{message} (log in with the agent's own login command first)"))
             }
-            Rpc::Error { code, message } if common::looks_like_auth_error(&message) => End::Fail(
+            Rpc::Error { code, message, .. } if common::looks_like_auth_error(&message) => End::Fail(
                 reason::AUTH_REQUIRED,
                 format!("{message} (code {code}; log in with the agent's own login command first)"),
             ),
-            Rpc::Error { code, message } if common::looks_like_rate_limit(&message) => {
+            Rpc::Error { code, message, .. } if common::looks_like_rate_limit(&message) => {
                 self.c.retryable = true;
                 End::Fail(reason::RATE_LIMITED, format!("`{method}` failed: {message} (code {code})"))
             }
-            Rpc::Error { code, message } => {
+            Rpc::Error { code, message, .. } => {
                 End::Fail(reason::AGENT_ERROR, format!("`{method}` failed: {message} (code {code})"))
             }
         }
     }
 
-    /// Sets the config option of `category` to the first of `wanted` the agent offers.
+    /// Reads what the agent says while Hufu has nothing to ask of it.
+    fn wait(&mut self, pause: Duration) -> Result<(), Rpc> {
+        let until = Instant::now() + pause;
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            if self.cancel.is_cancelled() {
+                return Err(Rpc::Cancelled);
+            }
+            match self.proc.next(self.sink, left.min(Duration::from_millis(100))) {
+                Step::Line(RawStream::Stdout, line) => {
+                    // Request ids start at 1, so this waits for no answer.
+                    self.incoming(&line, 0);
+                }
+                Step::Line(RawStream::Stderr, _) | Step::Idle => {}
+                Step::Done => return Err(Rpc::Closed),
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the config option of `category` to the first of `wanted` the agent offers. Returns the
+    /// agent's options after that, when it says them.
     fn set_option(
         &mut self,
         session: &str,
@@ -909,7 +1010,7 @@ impl Client<'_> {
         category: &str,
         wanted: &[String],
         what: &str,
-    ) -> Result<String, End> {
+    ) -> Result<Option<Value>, End> {
         let option = find_option(options, category);
         let Some(option) = option else {
             return Err(End::Fail(
@@ -936,7 +1037,7 @@ impl Client<'_> {
             json!({"sessionId": session, "configId": config_id, "value": value}),
             Some(HANDSHAKE),
         ) {
-            Ok(_) => Ok(value.clone()),
+            Ok(r) => Ok(r.get("configOptions").filter(|o| o.is_array()).cloned()),
             Err(e) => Err(self.rpc_failure("session/set_config_option", e)),
         }
     }
@@ -946,7 +1047,7 @@ impl Client<'_> {
             match e {
                 Effort::Off => vec!["off".into(), "none".into(), "disabled".into()],
                 Effort::XHigh => {
-                    vec!["xhigh".into(), "extra-high".into(), "extra_high".into(), "extra high".into(), "x-high".into()]
+                    ["xhigh", "extra-high", "extra_high", "extra high", "x-high", "extra"].map(String::from).to_vec()
                 }
                 Effort::Max => vec!["max".into(), "maximum".into()],
                 Effort::Native(v) => vec![v.clone()],
@@ -977,28 +1078,31 @@ impl Client<'_> {
         }
     }
 
-    /// For read-only jobs, also select a plan-like mode when the agent has one: a second control
-    /// on top of the permission answers.
-    fn select_read_only_mode(&mut self, session: &str, opened: &Value) {
-        let modes: Vec<String> = opened
-            .pointer("/modes/availableModes")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string))
-            .collect();
-        let pick = ["plan", "read-only", "readonly", "ask"]
-            .iter()
-            .find_map(|want| modes.iter().find(|m| m.to_ascii_lowercase().contains(want)).cloned());
-        if let Some(mode) = pick {
-            if opened.pointer("/modes/currentModeId").and_then(Value::as_str) == Some(mode.as_str()) {
-                return;
+    /// Puts the session into the mode that fits the tier ([`mode_for`]), whatever mode the user's
+    /// own configuration starts it in. The mode is the `mode` config option, or the older `modes`
+    /// field of agents without one.
+    fn select_mode(&mut self, session: &str, options: &Value, opened: &Value) {
+        let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_string);
+        let option = find_option(options, "mode");
+        let (current, modes): (Option<String>, Vec<String>) = match option {
+            Some(o) => (text(o, "currentValue"), option_values(o).into_iter().map(|(value, _)| value).collect()),
+            None => {
+                let modes = opened.get("modes").unwrap_or(&Value::Null);
+                let all = modes.get("availableModes").and_then(Value::as_array).into_iter().flatten();
+                (text(modes, "currentModeId"), all.filter_map(|m| text(m, "id")).collect())
             }
-            if self.call("session/set_mode", json!({"sessionId": session, "modeId": mode}), Some(HANDSHAKE)).is_err() {
-                self.sink.emit(EventBody::warning(format!(
-                    "could not switch the agent to its `{mode}` mode; relying on permission answers"
-                )));
-            }
+        };
+        let Some(mode) = mode_for(self.req.permission, current.as_deref().unwrap_or(""), &modes) else {
+            return;
+        };
+        let (method, params) = match option.and_then(|o| text(o, "id")) {
+            Some(id) => ("session/set_config_option", json!({"sessionId": session, "configId": id, "value": mode})),
+            None => ("session/set_mode", json!({"sessionId": session, "modeId": mode})),
+        };
+        if self.call(method, params, Some(HANDSHAKE)).is_err() {
+            self.sink.emit(EventBody::warning(format!(
+                "could not switch the agent to its `{mode}` mode; relying on permission answers"
+            )));
         }
     }
 
@@ -1031,13 +1135,31 @@ impl Client<'_> {
         ended.stderr_tail = proc::tail(&ended.stderr_tail, 1500);
         let stderr = ended.stderr_tail.clone();
         let login_hint = "log in with the agent's own login command first";
+        let ours = self.stopped_turn || self.cancel.is_cancelled();
         match end {
+            // OpenCode and Grok end the turn as cancelled when an action is refused, Qwen Code
+            // without another word.
+            End::Stop(stop)
+                if !ours
+                    && !self.rejected.is_empty()
+                    && (stop == "cancelled" || stop == "end_turn" && !self.answered_since) =>
+            {
+                ended.cancelled = false;
+                let refused = self.rejected.join("; ");
+                let mut out = self.c.outcome(self.sink, ended, self.req, true, login_hint);
+                out.status = hufu_contract::RunStatus::Failed;
+                out.reason = Some(reason::PERMISSION_DENIED.to_string());
+                out.detail = Some(format!("the agent ended its turn because an action was refused ({refused})"));
+                out.structured_output = None;
+                out.unfinished = Some(Unfinished::Refused);
+                out
+            }
             End::Stop(stop) => match stop.as_str() {
                 "end_turn" => {
                     ended.cancelled = false;
                     self.c.outcome(self.sink, ended, self.req, true, login_hint)
                 }
-                "cancelled" => {
+                "cancelled" if ours => {
                     ended.cancelled = true;
                     self.c.outcome(self.sink, ended, self.req, true, login_hint)
                 }
@@ -1065,6 +1187,57 @@ impl Client<'_> {
             }
         }
     }
+}
+
+/// What a JSON-RPC error says. The message can be as little as "Internal error", with the reason in
+/// `data`: a text, or an object with `details` or `message`, and a `code` that names the kind.
+fn rpc_error(err: &Value) -> Rpc {
+    let mut message = err.get("message").and_then(Value::as_str).unwrap_or("unknown error").to_string();
+    let data = err.get("data").unwrap_or(&Value::Null);
+    let text = |key: &str| data.get(key).and_then(Value::as_str);
+    let kind = text("code").map(str::to_string);
+    for more in [data.as_str(), text("details"), text("message"), text("errorName"), kind.as_deref()] {
+        let more = common::title_of(&json!(more.unwrap_or("").trim()));
+        if !more.is_empty() && !message.contains(&more) {
+            message = format!("{message}: {more}");
+        }
+    }
+    Rpc::Error { code: err.get("code").and_then(Value::as_i64).unwrap_or(-32603), message, kind }
+}
+
+/// The kind of a call that came without one, from its title, which is the tool's name for a call of
+/// a subagent in Kimi. Only kinds that are checked further: a name is no proof that a tool only reads.
+fn acting_kind(title: &str) -> Option<&'static str> {
+    Some(common::tool_kind(title)).filter(|k| matches!(*k, "edit" | "delete" | "move" | "execute" | "fetch"))
+}
+
+/// What a tool call is about to do: its `rawInput`, or for an agent that streams the input as
+/// text first (Kimi), that text once it is a whole JSON object.
+fn input_of(call: &Value) -> Option<Value> {
+    if let Some(raw) = call.get("rawInput").filter(|r| r.as_object().is_some_and(|o| !o.is_empty())) {
+        return Some(raw.clone());
+    }
+    let first = call.get("content").and_then(Value::as_array)?.first()?;
+    let text = first.pointer("/content/text").and_then(Value::as_str)?;
+    serde_json::from_str::<Value>(text).ok().filter(Value::is_object)
+}
+
+/// The mode to put a session into, if it needs another than `current`: a planning mode at
+/// read-only, a second control on top of the permission answers. Above that, out of a planning
+/// mode, and at workspace-write into the one that asks (`default` in most agents, `approve` in
+/// Goose), so that Hufu decides and not the agent.
+fn mode_for(tier: Tier, current: &str, modes: &[String]) -> Option<String> {
+    const PLANNING: &[&str] = &["plan", "read-only", "readonly", "ask"];
+    let exact = |wanted: &[&str]| wanted.iter().find_map(|w| modes.iter().find(|m| m.eq_ignore_ascii_case(w)));
+    let planning = |m: &str| PLANNING.iter().any(|p| m.to_ascii_lowercase().contains(p));
+    let wanted = match tier {
+        Tier::ReadOnly => PLANNING.iter().find_map(|want| modes.iter().find(|m| m.to_ascii_lowercase().contains(want))),
+        Tier::WorkspaceWrite => exact(&["default", "approve"])
+            .or_else(|| if planning(current) { exact(&["agent", "build", "code"]) } else { None }),
+        Tier::FullAccess if planning(current) => exact(&["default", "agent", "build", "code", "approve"]),
+        Tier::FullAccess => None,
+    };
+    wanted.filter(|m| m.as_str() != current).cloned()
 }
 
 /// The config option for a reserved category. Agents that leave out `category` are matched by a
@@ -1144,16 +1317,20 @@ fn normalize(path: &Path, base: &Path) -> PathBuf {
     out
 }
 
-fn inside(path: &str, workspace: &Path) -> bool {
-    let root = normalize(workspace, workspace);
+/// Whether `path`, relative to the workspace if it is relative, lies in the directory `root`.
+fn inside(path: &str, workspace: &Path, root: &Path) -> bool {
+    let root = normalize(root, workspace);
     let target = normalize(Path::new(path), workspace);
     let root_real = std::fs::canonicalize(&root).unwrap_or(root.clone());
     target.starts_with(&root) || target.starts_with(&root_real)
 }
 
+/// The command line of an `execute` call. Agents name the field as they like; Antigravity writes
+/// `CommandLine`.
 fn command_text(call: &Value) -> Option<String> {
-    let raw = call.get("rawInput")?;
-    let cmd = raw.get("command").or_else(|| raw.get("cmd")).or_else(|| raw.get("commandLine"))?;
+    let raw = call.get("rawInput")?.as_object()?;
+    let field = |name: &str| raw.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value);
+    let cmd = field("command").or_else(|| field("cmd")).or_else(|| field("commandLine"))?;
     match cmd {
         Value::String(s) => Some(s.clone()),
         Value::Array(parts) => Some(parts.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")),
@@ -1161,17 +1338,11 @@ fn command_text(call: &Value) -> Option<String> {
     }
 }
 
-/// The tier policy: should this tool call be allowed, and why. `commands` are the run's allowed
-/// commands (`RunRequest::allowed_commands`): Hufu's read-only ones, and at workspace-write also the
+/// The tier policy: should this tool call be allowed, and why. The run's allowed commands
+/// (`RunRequest::allowed_commands`) are Hufu's read-only ones, and at workspace-write also the
 /// profile's `allow_execute` prefixes.
-pub(crate) fn decide(
-    tier: Tier,
-    profile: &Profile,
-    commands: &[String],
-    workspace: &Path,
-    kind: &str,
-    call: &Value,
-) -> (bool, String) {
+pub(crate) fn decide(req: &RunRequest, profile: &Profile, kind: &str, call: &Value) -> (bool, String) {
+    let tier = req.permission;
     if tier == Tier::FullAccess {
         return (true, "full-access allows every request".into());
     }
@@ -1186,7 +1357,7 @@ pub(crate) fn decide(
             );
         };
         let trimmed = command.trim();
-        if headless::command_allowed(trimmed, commands) {
+        if headless::command_allowed(trimmed, &req.allowed_commands) {
             return (true, "every part of the command is among the run's allowed commands".into());
         }
         let chained = ["&&", "||", ";", "|", "`", "$(", ">", "<", "\n"].iter().any(|op| trimmed.contains(op));
@@ -1208,7 +1379,8 @@ pub(crate) fn decide(
             if paths.is_empty() {
                 return (false, format!("`{kind}` gave no path, so it cannot be confined to the workspace"));
             }
-            match paths.iter().find(|p| !inside(p, workspace)) {
+            let dirs = || std::iter::once(&req.cwd).chain(&req.add_dirs);
+            match paths.iter().find(|p| !dirs().any(|d| inside(p, &req.cwd, d))) {
                 Some(outside) => (false, format!("`{outside}` is outside the workspace")),
                 None => (true, "all paths are inside the workspace".into()),
             }
@@ -1249,7 +1421,11 @@ mod tests {
         let mut p = profile("acp");
         let none = Value::Null;
         let decide = |tier: Tier, p: &Profile, ws: &Path, kind: &str, call: &Value| {
-            decide(tier, p, &headless::allowed_commands(p, tier), ws, kind, call)
+            let mut req = request(tier);
+            req.cwd = ws.to_path_buf();
+            req.add_dirs = vec![ws.join("../shared")];
+            req.allowed_commands = headless::allowed_commands(p, tier);
+            super::decide(&req, p, kind, call)
         };
         assert!(decide(Tier::FullAccess, &p, &ws, "execute", &none).0);
         assert!(decide(Tier::ReadOnly, &p, &ws, "read", &none).0);
@@ -1266,12 +1442,16 @@ mod tests {
         let outside_edit = json!({"locations": [{"path": ws.join("../elsewhere/a.rs")}]});
         assert!(decide(Tier::WorkspaceWrite, &p, &ws, "edit", &inside_edit).0);
         assert!(!decide(Tier::WorkspaceWrite, &p, &ws, "edit", &outside_edit).0);
+        let shared_edit = json!({"locations": [{"path": ws.join("../shared/a.rs")}]});
+        assert!(decide(Tier::WorkspaceWrite, &p, &ws, "edit", &shared_edit).0, "an extra directory of the job");
         assert!(!decide(Tier::WorkspaceWrite, &p, &ws, "edit", &none).0, "an edit with no path cannot be confined");
 
         let test_cmd = json!({"rawInput": {"command": "npm test -- auth"}});
         assert!(!decide(Tier::WorkspaceWrite, &p, &ws, "execute", &test_cmd).0);
         p.allow_execute = vec!["npm test".into()];
         assert!(decide(Tier::WorkspaceWrite, &p, &ws, "execute", &test_cmd).0);
+        let agy = json!({"rawInput": {"CommandLine": "ls -la && npm test", "WaitMsBeforeAsync": 5000}});
+        assert!(decide(Tier::WorkspaceWrite, &p, &ws, "execute", &agy).0, "every part is allowed");
         let sneaky = json!({"rawInput": {"command": "npm test && rm -rf ~"}});
         assert!(!decide(Tier::WorkspaceWrite, &p, &ws, "execute", &sneaky).0);
         let lookalike = json!({"rawInput": {"command": "npm testify"}});
@@ -1279,6 +1459,76 @@ mod tests {
         assert!(!decide(Tier::WorkspaceWrite, &p, &ws, "fetch", &none).0);
         p.allow_execute.push("fetch".into());
         assert!(decide(Tier::WorkspaceWrite, &p, &ws, "fetch", &none).0);
+    }
+
+    #[test]
+    fn only_logins_that_need_nobody_are_called() {
+        let env: std::collections::BTreeMap<String, String> = [("GEMINI_API_KEY".to_string(), "k".to_string())].into();
+        let none = Default::default();
+        let method = |id: &str| json!({"id": id, "name": id});
+        // What `agy acp` 1.5.31 and Gemini CLI list, whatever is set up.
+        assert!(needs_nobody(&method("gemini-api-key"), &env) && !needs_nobody(&method("gemini-api-key"), &none));
+        for browser in ["oauth-personal", "agent-platform", "grok.com", "oidc", "chat-gpt", "api-key"] {
+            assert!(!needs_nobody(&method(browser), &env), "{browser}");
+        }
+        // Grok lists these only when it has the key or the token.
+        assert!(needs_nobody(&method("xai.api_key"), &none) && needs_nobody(&method("cached_token"), &none));
+        let named = json!({"id": "x", "type": "env_var", "vars": [{"name": "GEMINI_API_KEY"}, {"name": "Y", "optional": true}]});
+        assert!(needs_nobody(&named, &env) && !needs_nobody(&named, &none));
+        assert!(!needs_nobody(&json!({"id": "t", "type": "terminal"}), &env));
+        assert!(wants_login(&[method("oauth-personal")]).ends_with("the agent offers: oauth-personal"));
+    }
+
+    #[test]
+    fn errors_carry_the_reason_the_agent_puts_beside_the_message() {
+        let message = |err: Value| match rpc_error(&err) {
+            Rpc::Error { message, .. } => message,
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            message(json!({"message": "Internal error", "data": "no such model"})),
+            "Internal error: no such model"
+        );
+        assert_eq!(message(json!({"message": "Internal error", "data": {"details": "boom"}})), "Internal error: boom");
+        let limited = message(json!({"message": "Failed", "data": {"code": "provider.rate_limit"}}));
+        assert!(common::looks_like_rate_limit(&limited), "{limited}");
+        assert_eq!(message(json!({"message": "boom", "data": {"message": "boom", "stack": ["x"]}})), "boom");
+    }
+
+    #[test]
+    fn the_mode_fits_the_tier() {
+        let pick = |tier, current: &str, modes: &[&str]| {
+            mode_for(tier, current, &modes.iter().map(|m| m.to_string()).collect::<Vec<_>>())
+        };
+        // agy, Kimi and Claude Code; Goose; Cursor; OpenCode.
+        let agy = ["default", "accept-edits", "auto", "plan"];
+        let goose = ["auto", "approve", "smart_approve", "chat"];
+        assert_eq!(pick(Tier::ReadOnly, "default", &agy).as_deref(), Some("plan"));
+        assert_eq!(pick(Tier::WorkspaceWrite, "auto", &agy).as_deref(), Some("default"));
+        assert_eq!(pick(Tier::WorkspaceWrite, "default", &agy), None);
+        assert_eq!(pick(Tier::WorkspaceWrite, "auto", &goose).as_deref(), Some("approve"));
+        assert_eq!(pick(Tier::WorkspaceWrite, "plan", &["agent", "plan", "ask"]).as_deref(), Some("agent"));
+        assert_eq!(pick(Tier::FullAccess, "plan", &["build", "plan"]).as_deref(), Some("build"));
+        assert_eq!(pick(Tier::FullAccess, "auto", &agy), None, "only a planning mode keeps a job from working");
+        assert_eq!(pick(Tier::ReadOnly, "", &[]), None);
+    }
+
+    #[test]
+    fn a_name_never_makes_a_call_harmless() {
+        assert_eq!((acting_kind("Bash"), acting_kind("Write")), (Some("execute"), Some("edit")));
+        for name in ["open_door", "deploy_plan", "TaskStop", "list_and_go", "AskUserQuestion"] {
+            assert_eq!(acting_kind(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_streamed_input_counts_once_it_is_whole() {
+        let streamed =
+            |text: &str| json!({"content": [{"type": "content", "content": {"type": "text", "text": text}}]});
+        assert_eq!(input_of(&streamed("{\"command\": \"npm te")), None);
+        assert_eq!(input_of(&streamed("{\"command\": \"npm test\"}")).unwrap()["command"], "npm test");
+        assert_eq!(input_of(&json!({"rawInput": {"command": "ls"}})).unwrap()["command"], "ls");
+        assert_eq!(input_of(&json!({"rawInput": {}})), None);
     }
 
     #[test]

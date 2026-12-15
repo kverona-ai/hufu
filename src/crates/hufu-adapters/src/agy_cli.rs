@@ -189,6 +189,28 @@ pub(crate) fn own_warnings() -> Vec<String> {
     files.into_iter().filter_map(warning).collect()
 }
 
+/// The same for `agy acp`, which has no `--settings`: what the user set for approvals also decides
+/// what a session below `full-access` does without asking Hufu.
+pub(crate) fn acp_warnings() -> Vec<String> {
+    let settings = Settings::in_home(".gemini/antigravity-cli");
+    let set: Value = serde_json::from_str(&settings.read("settings.json")).unwrap_or(Value::Null);
+    let scope = "Antigravity's ACP sessions below full-access, which then do not ask Hufu";
+    let wide = unasked(&set);
+    own_warnings().into_iter().chain(common::grants_warning(&wide, &settings.shown("settings.json"), scope)).collect()
+}
+
+/// The settings that let agy act without a question.
+fn unasked(set: &Value) -> Vec<String> {
+    let mut wide = Vec::new();
+    if let Some(mode @ ("always-proceed" | "proceed-in-sandbox")) = set.get("toolPermission").and_then(Value::as_str) {
+        wide.push(format!("toolPermission {mode}"));
+    }
+    if set.get("allowNonWorkspaceAccess").and_then(Value::as_bool) == Some(true) {
+        wide.push("allowNonWorkspaceAccess".to_string());
+    }
+    wide
+}
+
 /// The user's agy CLI settings file.
 fn user_settings_path() -> Option<PathBuf> {
     common::home_dir().map(|h| h.join(".gemini").join("antigravity-cli").join("settings.json"))

@@ -709,6 +709,11 @@ impl Collected {
         self.retrying = None;
     }
 
+    /// Whether the run would fail if the agent stopped here.
+    pub fn failing(&self) -> bool {
+        self.error.is_some() || self.retrying.is_some()
+    }
+
     pub fn touch(&mut self, path: &str) {
         if !path.is_empty() && !self.touched.iter().any(|p| p == path) {
             self.touched.push(path.to_string());
@@ -922,6 +927,7 @@ pub mod testing {
             add_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             scratch_dir: std::env::temp_dir(),
+            inactivity: std::time::Duration::from_secs(600),
             mailbox: None,
         }
     }

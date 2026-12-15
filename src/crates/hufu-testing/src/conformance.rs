@@ -75,6 +75,7 @@ impl Subject<'_> {
             add_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             scratch_dir: self.scratch.clone(),
+            inactivity: std::time::Duration::from_secs(600),
             mailbox: None,
         }
     }

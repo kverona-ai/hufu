@@ -412,6 +412,9 @@ pub struct RunRequest {
     pub allowed_commands: Vec<String>,
     /// A directory the adapter may write helper files into (the job directory).
     pub scratch_dir: PathBuf,
+    /// How long the agent may print nothing before Hufu stops the run. For agents with a wait of
+    /// their own that must end before that.
+    pub inactivity: std::time::Duration,
     /// Messages from the requester while the job runs. Only for adapters with
     /// `Capabilities::live_input`; the others get `None`.
     pub mailbox: Option<crate::mailbox::Mailbox>,

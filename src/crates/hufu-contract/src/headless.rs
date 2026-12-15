@@ -56,17 +56,22 @@ pub fn allowed_commands(profile: &Profile, tier: Tier) -> Vec<String> {
     commands
 }
 
-/// Whether `line` is allowed by one of `commands`: it starts with one of them, as a whole word, and
-/// does not chain, pipe into a command that is not allowed, redirect or substitute. A pipe between
-/// allowed commands is fine.
+/// Whether `line` is allowed by `commands`: it starts with one of them, as a whole word, and does not
+/// redirect, substitute or run anything else. Allowed commands may be joined with `|` and `&&`:
+/// every part must then start with one of them. Splitting without regard to quotes only adds
+/// parts, so it can refuse a line the shell would take as one command, but never lets one through.
 pub fn command_allowed(line: &str, commands: &[String]) -> bool {
     let line = line.trim();
-    if line.is_empty() || line.contains(['>', '<', ';', '&', '`', '\n']) || line.contains("$(") {
+    if line.is_empty() || line.contains(['>', '<', ';', '`', '\n']) || line.contains("$(") {
         return false;
     }
-    line.split('|').all(|part| {
+    line.split("&&").flat_map(|chained| chained.split('|')).all(|part| {
         let part = part.trim();
-        commands.iter().any(|c| part == c || part.strip_prefix(c.as_str()).is_some_and(|rest| rest.starts_with(' ')))
+        // A single `&` starts something in the background.
+        !part.contains('&')
+            && commands
+                .iter()
+                .any(|c| part == c || part.strip_prefix(c.as_str()).is_some_and(|rest| rest.starts_with(' ')))
     })
 }
 
@@ -220,10 +225,25 @@ mod tests {
     #[test]
     fn a_command_line_is_allowed_only_as_a_whole() {
         let allowed: Vec<String> = ["ls", "grep", "git status"].iter().map(|c| c.to_string()).collect();
-        for ok in ["ls", "ls -la src", "ls | grep x", "git status --short"] {
+        for ok in ["ls", "ls -la src", "ls | grep x", "git status --short", "ls -la && git status | grep x"] {
             assert!(command_allowed(ok, &allowed), "{ok}");
         }
-        for refused in ["lsof", "ls > out", "ls; rm x", "ls && rm x", "cat x", "ls $(rm x)", "ls | sh", "git statusx"] {
+        for refused in [
+            "lsof",
+            "ls > out",
+            "ls; rm x",
+            "ls && rm x",
+            "cat x",
+            "ls $(rm x)",
+            "ls | sh",
+            "git statusx",
+            "ls & grep x",
+            "ls &&& ls",
+            "ls &&",
+            "ls || ls",
+            "ls |& sh",
+            "ls && git push",
+        ] {
             assert!(!command_allowed(refused, &allowed), "{refused}");
         }
     }

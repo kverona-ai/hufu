@@ -106,7 +106,7 @@ fn fit(ctx: &Context, profile: &Profile, task: &TaskSpec, opts: &Options) -> Res
     }
     if !task.add_dirs.is_empty() && !caps.extra_dirs {
         return Err(HufuError::usage(format!(
-            "profile `{name}` (adapter `{}`) cannot be given more directories beside its workspace; the agy-cli, claude-cli and codex-cli adapters can, and adapter programs that declare `extra_dirs`",
+            "profile `{name}` (adapter `{}`) cannot be given more directories beside its workspace; the agy-cli, claude-cli, codex-cli, codex-app, kimi-cli and acp adapters can, and adapter programs that declare `extra_dirs`",
             profile.adapter
         )));
     }
@@ -716,6 +716,7 @@ pub fn run_request(
         add_dirs: spec.add_dirs.clone(),
         allowed_commands,
         scratch_dir: home.job(&spec.id),
+        inactivity: std::time::Duration::from_secs(spec.inactivity_timeout_s),
         mailbox: None,
     })
 }
