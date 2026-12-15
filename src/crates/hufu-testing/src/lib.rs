@@ -1766,7 +1766,7 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
     if rest.iter().any(|a| a == "--version") {
         // `HUFU_FAKE_VERSION` lets a test pose as another program, such as Grok Build's unified
         // CLI behind `cursor-agent`.
-        out(&std::env::var("HUFU_FAKE_VERSION").unwrap_or_else(|_| format!("fake-{flavor} 0.0.1")));
+        out(&std::env::var("HUFU_FAKE_VERSION").unwrap_or_else(|_| format!("fake-{flavor} 1.0.0")));
         return 0;
     }
     match flavor {

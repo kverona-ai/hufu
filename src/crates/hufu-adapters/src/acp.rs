@@ -1229,9 +1229,14 @@ fn input_of(call: &Value) -> Option<Value> {
 fn mode_for(tier: Tier, current: &str, modes: &[String]) -> Option<String> {
     const PLANNING: &[&str] = &["plan", "read-only", "readonly", "ask"];
     let exact = |wanted: &[&str]| wanted.iter().find_map(|w| modes.iter().find(|m| m.eq_ignore_ascii_case(w)));
-    let planning = |m: &str| PLANNING.iter().any(|p| m.to_ascii_lowercase().contains(p));
+    // `plan` in `plan_mode` or `architect-plan`, but not `ask` in `task`.
+    let is = |mode: &str, want: &str| {
+        let mode = mode.to_ascii_lowercase().replace([' ', '_', ':', '/', '#', '.'], "-");
+        format!("-{mode}-").contains(&format!("-{want}-"))
+    };
+    let planning = |mode: &str| PLANNING.iter().any(|want| is(mode, want));
     let wanted = match tier {
-        Tier::ReadOnly => PLANNING.iter().find_map(|want| modes.iter().find(|m| m.to_ascii_lowercase().contains(want))),
+        Tier::ReadOnly => PLANNING.iter().find_map(|want| modes.iter().find(|m| is(m, want))),
         Tier::WorkspaceWrite => exact(&["default", "approve"])
             .or_else(|| if planning(current) { exact(&["agent", "build", "code"]) } else { None }),
         Tier::FullAccess if planning(current) => exact(&["default", "agent", "build", "code", "approve"]),
@@ -1511,6 +1516,15 @@ mod tests {
         assert_eq!(pick(Tier::FullAccess, "plan", &["build", "plan"]).as_deref(), Some("build"));
         assert_eq!(pick(Tier::FullAccess, "auto", &agy), None, "only a planning mode keeps a job from working");
         assert_eq!(pick(Tier::ReadOnly, "", &[]), None);
+        // Some agents use URIs as ids. A mode named `task` asks nothing.
+        assert_eq!(
+            pick(Tier::ReadOnly, "x#agent", &["x#agent", "https://x.dev/modes#plan"]).as_deref(),
+            Some("https://x.dev/modes#plan")
+        );
+        assert_eq!(
+            (pick(Tier::ReadOnly, "task", &["task"]), pick(Tier::FullAccess, "task", &["task", "default"])),
+            (None, None)
+        );
     }
 
     #[test]

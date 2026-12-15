@@ -562,6 +562,7 @@ fn doctor_reports_the_state_of_the_installation() {
     env.config(json!({"profiles": {
         "logged-out": {"adapter": "codex-cli", "command": [HUFU, "__fake-agent", "codex"], "env_from": {"OPENAI_API_KEY": "HUFU_TEST_KEY_THAT_IS_NOT_SET"}},
         "missing": {"adapter": "agy-cli", "command": ["hufu-no-such-agent-binary"]},
+        "pi-login": {"adapter": "pi", "command": [HUFU, "__fake-agent", "pi"], "provider": "openai-codex", "model": "x"},
         "agy-mine": {"adapter": "agy-cli", "command": [HUFU, "__fake-agent", "agy"]},
         "codex-work": {"adapter": "codex-cli", "command": [HUFU, "__fake-agent", "codex"], "home": user_home.join("codex-work")},
         "kimi-asks": {"adapter": "acp", "command": [kimi, "acp"], "permission_requests": "verified"},
@@ -582,6 +583,10 @@ fn doctor_reports_the_state_of_the_installation() {
     };
     assert_eq!(profile("codex")["installed"], true);
     assert_eq!(profile("missing")["installed"], false);
+    // pi itself says whether it has credentials, and a plan login takes no key.
+    let pi = profile("pi-login");
+    assert_eq!(pi["authenticated"], false, "{pi}");
+    assert!(pi["hint"].as_str().unwrap().contains("log in to `openai-codex` with /login"), "{pi}");
     assert_eq!(strings(&profile("logged-out")["missing_env"]), vec!["HUFU_TEST_KEY_THAT_IS_NOT_SET"]);
     assert_eq!(doc["advisor"], "claude");
     assert!(strings(&doc["hints"]).iter().any(|h| h.contains("HUFU_TEST_KEY_THAT_IS_NOT_SET")), "{doc}");

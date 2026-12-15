@@ -124,6 +124,12 @@ pub fn provider_key_var(provider: &str) -> Option<&'static str> {
     KEYS.iter().find(|(id, _)| id.eq_ignore_ascii_case(provider)).map(|(_, var)| *var)
 }
 
+fn is_before_1(version: &str) -> bool {
+    let number =
+        version.split_whitespace().find(|w| w.trim_start_matches('v').starts_with(|c: char| c.is_ascii_digit()));
+    number.is_some_and(|n| n.trim_start_matches('v').starts_with("0."))
+}
+
 /// What to do when pi has no credentials for the profile's provider.
 fn login_hint(provider: Option<&str>) -> String {
     match provider.map(|p| (p, provider_key_var(p))) {
@@ -166,9 +172,12 @@ impl Adapter for Pi {
             return probe;
         };
         // pi knows best: a key in the environment, one it stored, or a login. `--no-refresh` keeps
-        // it off the network, and nothing here asks for the credential itself.
+        // it off the network, and nothing here asks for the credential itself. A pi from before
+        // 0.84 would take the words for a prompt and run it.
         let check = ["auth", "check", "--provider", provider.as_str(), "--json", "--no-refresh"];
-        probe.authenticated = common::logged_in(&program, &check);
+        if !probe.version.as_deref().is_some_and(is_before_1) {
+            probe.authenticated = common::logged_in(&program, &check);
+        }
         match probe.authenticated {
             Some(true) => {
                 probe.detail = Some(format!("pi has credentials for `{provider}`"));
@@ -803,6 +812,7 @@ mod tests {
             login_hint(Some("openai-codex")).contains("/login") && !login_hint(Some("openai-codex")).contains("env")
         );
         assert!(login_hint(Some("deepseek")).contains("DEEPSEEK_API_KEY"));
+        assert!(is_before_1("0.74.2") && is_before_1("pi v0.83.0") && !is_before_1("1.10.0") && !is_before_1("pi"));
     }
 
     #[test]
