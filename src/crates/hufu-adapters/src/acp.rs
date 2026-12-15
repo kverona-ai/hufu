@@ -64,6 +64,7 @@ impl Adapter for Acp {
                     hint: unified.then(|| {
                         format!("`{name}` is Grok Build's unified CLI; its ACP entry point is `grok agent stdio` (the `grok-acp` preset)")
                     }),
+                    warnings: Vec::new(),
                 }
             }
         }

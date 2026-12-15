@@ -270,6 +270,102 @@ pub fn in_git_repo(dir: &Path) -> bool {
     dir.ancestors().any(|d| d.join(".git").exists())
 }
 
+/// A doctor warning about grants in an agent's own settings that Hufu cannot narrow: `wide`, the
+/// grants that can change things, found in `file`, which apply to `scope`. `None` when there are none.
+pub fn grants_warning(wide: &[String], file: &str, scope: &str) -> Option<String> {
+    const SHOWN: usize = 8;
+    if wide.is_empty() {
+        return None;
+    }
+    let mut list = wide.iter().take(SHOWN).map(|g| shown_grant(g)).collect::<Vec<_>>().join(", ");
+    if wide.len() > SHOWN {
+        list.push_str(&format!(" and {} more", wide.len() - SHOWN));
+    }
+    Some(format!(
+        "{} grant(s) in {file} can change things and apply to {scope}; Hufu cannot narrow them: {list}",
+        wide.len()
+    ))
+}
+
+/// A grant as a report may show it. Agents save whole command lines as grants, with whatever
+/// password or token was typed on them, so of a command only the program is shown, and for tools
+/// that take one the subcommand; nothing of a line that starts with a variable or a quote.
+fn shown_grant(grant: &str) -> String {
+    const LONGEST: usize = 100;
+    let cut = |text: &str| match text.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    };
+    let Some((kind, rest)) = grant.split_once('(').filter(|(kind, _)| matches!(*kind, "command" | "Bash")) else {
+        return cut(grant);
+    };
+    let line = rest.strip_suffix(')').unwrap_or(rest).trim();
+    let first = line.split_whitespace().next().unwrap_or("");
+    let shown = headless::command_prefix(line).unwrap_or_else(|| first.to_string());
+    if shown.contains(['=', '"', '\'', '$', '@']) {
+        return format!("{kind}(…)");
+    }
+    let more = if shown == line { "" } else { " …" };
+    format!("{kind}({}{more})", cut(&shown))
+}
+
+/// Whether an MCP tool's name says it changes something: one of its words (split at `_`, `-`,
+/// `.` and lower-to-upper case changes) is a verb that writes, deletes or runs.
+pub fn changes_data(tool: &str) -> bool {
+    const VERBS: &[&str] = &[
+        "execute",
+        "exec",
+        "run",
+        "write",
+        "delete",
+        "del",
+        "remove",
+        "rm",
+        "drop",
+        "truncate",
+        "update",
+        "insert",
+        "upsert",
+        "create",
+        "set",
+        "put",
+        "post",
+        "push",
+        "apply",
+        "modify",
+        "edit",
+        "kill",
+        "restart",
+        "send",
+        "save",
+        "move",
+        "rename",
+        "install",
+        "uninstall",
+        "reload",
+        "patch",
+        "merge",
+        "deploy",
+    ];
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut last_lower = false;
+    for ch in tool.chars() {
+        if !ch.is_alphanumeric() {
+            words.push(std::mem::take(&mut word));
+            last_lower = false;
+            continue;
+        }
+        if ch.is_uppercase() && last_lower {
+            words.push(std::mem::take(&mut word));
+        }
+        last_lower = ch.is_lowercase();
+        word.extend(ch.to_lowercase());
+    }
+    words.push(word);
+    words.iter().any(|w| VERBS.contains(&w.as_str()))
+}
+
 #[cfg(test)]
 mod listing_tests {
     #[test]
@@ -729,6 +825,32 @@ mod tests {
     use super::testing::*;
     use super::*;
     use hufu_contract::Tier;
+
+    #[test]
+    fn a_grant_is_shown_without_what_was_typed_after_the_program() {
+        for (grant, shown) in [
+            ("command(git push)", "command(git push)"),
+            ("Bash(git push:*)", "Bash(git push:*)"),
+            ("Bash(npm run build *)", "Bash(npm run …)"),
+            ("Bash(curl -H 'Authorization: Bearer s3cret' https://x)", "Bash(curl …)"),
+            ("command(PGPASSWORD='s3 cret' psql -h db)", "command(…)"),
+            ("Bash(mysql -ps3cret -e 'drop table t' && ls)", "Bash(mysql …)"),
+            ("Bash(make TOKEN=s3cret deploy)", "Bash(…)"),
+            ("Bash(git -c http.extraHeader=s3cret push)", "Bash(git …)"),
+            ("Bash", "Bash"),
+            ("write_file(/Users/me/.zshrc)", "write_file(/Users/me/.zshrc)"),
+            ("mcp(db/execute_sql)", "mcp(db/execute_sql)"),
+        ] {
+            assert_eq!(shown_grant(grant), shown, "{grant}");
+        }
+        let many: Vec<String> = (0..10).map(|i| format!("command(tool{i} s3cret)")).collect();
+        let warning = grants_warning(&many, "f.json", "every run").unwrap();
+        assert!(
+            warning.starts_with("10 grant(s) in f.json") && warning.ends_with("command(tool7 …) and 2 more"),
+            "{warning}"
+        );
+        assert!(!warning.contains("s3cret") && grants_warning(&[], "f.json", "every run").is_none());
+    }
 
     #[test]
     fn exit_zero_without_a_message_is_not_success() {

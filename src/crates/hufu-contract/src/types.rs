@@ -365,6 +365,10 @@ pub struct ProbeResult {
     /// What the user should do next, for example an install or login command.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    /// What in the agent's own setup weakens Hufu's tiers and cannot be narrowed by Hufu, for
+    /// example grants that apply to every run at every tier. `hufu doctor` shows them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------------------------

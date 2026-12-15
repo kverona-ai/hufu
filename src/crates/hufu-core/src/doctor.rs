@@ -31,6 +31,9 @@ pub struct ProfileCheck {
     pub detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    /// What in the agent's own setup weakens Hufu's tiers.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// Variables the profile reads from the environment that are not set.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub missing_env: Vec<String>,
@@ -93,6 +96,7 @@ pub fn doctor(home: &Home, loaded: &Loaded, adapters: &dyn AdapterRegistry, vers
                         authenticated: probe.authenticated,
                         detail: probe.detail,
                         hint: probe.hint,
+                        warnings: probe.warnings,
                         missing_env: submit::missing_env(profile),
                     }
                 })
@@ -151,6 +155,20 @@ pub fn doctor(home: &Home, loaded: &Loaded, adapters: &dyn AdapterRegistry, vers
         if !p.missing_env.is_empty() {
             hints.push(format!("profile `{}`: set {} in the shell that runs hufu", p.name, p.missing_env.join(", ")));
         }
+    }
+    // A warning about the agent's own setup, once for all the profiles that share it.
+    let mut warned: Vec<(&str, Vec<&str>)> = Vec::new();
+    for p in profiles.iter().filter(|p| p.installed && (!p.builtin || !p.roles.is_empty())) {
+        for w in &p.warnings {
+            match warned.iter_mut().find(|(text, _)| text == w) {
+                Some((_, names)) => names.push(&p.name),
+                None => warned.push((w, vec![&p.name])),
+            }
+        }
+    }
+    for (text, names) in warned {
+        let names: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+        hints.push(format!("{} {}: {text}", if names.len() == 1 { "profile" } else { "profiles" }, names.join(", ")));
     }
     // Last, because nothing is broken: one profile that is the advisor and the only executor.
     if let (Some(advisor), [only]) = (&config.roles.advisor, config.roles.executors.as_slice())
