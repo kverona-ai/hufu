@@ -163,7 +163,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "hufu_send",
         title: "Talk to a running job",
-        description: "Sends a message to a job, as you would type into Claude Code while it works: to correct or add to a task you already handed off, instead of starting another job. `steer` (default): the agent gets it as soon as its current tool calls finish, in the same turn and session; if the turn ends first, it is the next turn. `interrupt` (Esc): the agent stops now, keeps its session and work, and gets the message. `queue`: it waits until the agent finishes its current turn. A job that has not started takes the message into its prompt. A job that has ended, or is ending, answers with `continued_as`: a new job that goes on in its session and workspace with the message; wait on that one. The model, effort, permission and directory stay as they are. Returns `how`: when the message reaches the agent.",
+        description: "Sends a message to a job, as you would type into Claude Code while it works: to correct or add to a task you already handed off, instead of starting another job. `steer` (default): the agent gets it as soon as its current tool calls finish, in the same turn and session; if the turn ends first, it is the next turn. `interrupt` (Esc): the agent stops now, keeps its session and work, and gets the message. `queue`: it waits until the agent finishes its current turn. A job that has not started takes the message into its prompt. A job that has ended, or is ending, answers with `continued_as`: a new job that goes on in its session and workspace with the message; wait on that one. The model, effort, permission and directory stay as they are. An agent whose capabilities in hufu_agents say `live_input: false` is started again in its session for each message (stopped first, or after its turn), so put everything into one message instead of several in a row. Returns `how`: when the message reaches the agent.",
         schema: || {
             obj(
                 json!({
@@ -496,6 +496,9 @@ pub fn describe(server: &Server, name: &str, args: &Value) -> Option<String> {
             let m = mission::load(home, &mission::resolve(home, text(args, "mission")?).ok()?).ok()?;
             format!("mission {} {}", m.id, m.state.as_str())
         }
+        "hufu_doctor" => "checking the configuration and the agents".to_string(),
+        "hufu_models" => format!("asking `{}` for its models", text(args, "agent").unwrap_or("the agent")),
+        "hufu_prune" => "freeing disk space".to_string(),
         _ => return None,
     };
     Some(text.chars().take(600).collect())
