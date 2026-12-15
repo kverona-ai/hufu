@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented |
-| **Last updated** | 2026-12-14 (taking and withdrawing a message take turns under a lock, section 8.1; `add_dirs` in the task spec; runs below `full-access` the same for every agent: the run request's allowed commands, a note for agents that stop at approvals, unfinished turns continued by the runner, section 8.1, and `allow` on denied actions; `allow_execute` for every adapter with command rules; change lists read the repositories inside a plain directory; shared-workspace warning; daemon log lines; `hufu logs -f` reads only what was added; MCP: every call on its own thread with a gate of eight, a lock for configuration writes, slow calls as tasks, `pollIntervalMs: 1000`); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
+| **Last updated** | 2026-12-14 (an interrupt stays an interrupt when a tool call ends first, section 8.1; taking and withdrawing a message take turns under a lock, section 8.1; `add_dirs` in the task spec; runs below `full-access` the same for every agent: the run request's allowed commands, a note for agents that stop at approvals, unfinished turns continued by the runner, section 8.1, and `allow` on denied actions; `allow_execute` for every adapter with command rules; change lists read the repositories inside a plain directory; shared-workspace warning; daemon log lines; `hufu logs -f` reads only what was added; MCP: every call on its own thread with a gate of eight, a lock for configuration writes, slow calls as tasks, `pollIntervalMs: 1000`); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
 | **Related** | [Architecture](../architecture/architecture.md), [Adapter contract](adapter-contract.md), [Requirements](../requirements/requirements.md), [User guide](../guide/user-guide.md) |
 
 This document turns the [architecture](../architecture/architecture.md) into concrete formats and
@@ -411,7 +411,8 @@ of the two succeeds.
   sink tracks open tool calls; when a steer message waits and a tool call has just finished with
   none open, or an interrupt waits, the run is cancelled with the reason `redirect`, and the next
   turn resumes the session with the messages (`resume_after_stop`), or starts again with the task
-  and every message.
+  and every message. A turn stopped for an interrupt is delivered `via: interrupt`, also when a
+  tool call finished before the watchdog saw the message.
 - **Turns.** After the first turn the runner keeps going while messages wait: it takes them, emits
   `turn`, marks them delivered and runs the adapter again in the same profile and workspace. A
   resumed turn that fails is followed by one fresh start with the task and every message.
