@@ -175,6 +175,7 @@ impl Adapter for Pi {
             extra_dirs: false,
             command_rules: false,
             stops_at_approval: false,
+            sandboxed_commands: false,
             provides: Vec::new(),
             notes: vec![
                 "messages sent with `hufu send` reach pi through its RPC mode (`--mode rpc`): a prompt with `streamingBehavior: steer` joins the turn when its current tool calls finish, `abort` then a new prompt for an interrupt, in the same process and session".into(),

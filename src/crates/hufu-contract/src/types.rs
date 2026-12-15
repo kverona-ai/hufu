@@ -341,6 +341,10 @@ pub struct Capabilities {
     /// the run may do, and continues a turn the adapter reports `RunOutcome::unfinished`.
     #[serde(default)]
     pub stops_at_approval: bool,
+    /// At `workspace-write` shell commands run without approval inside the agent's own sandbox,
+    /// which keeps their writes in the workspace.
+    #[serde(default)]
+    pub sandboxed_commands: bool,
 }
 
 impl Capabilities {

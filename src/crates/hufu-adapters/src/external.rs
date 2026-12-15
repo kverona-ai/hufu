@@ -116,6 +116,7 @@ impl Adapter for External {
             extra_dirs: false,
             command_rules: false,
             stops_at_approval: false,
+            sandboxed_commands: false,
             provides: Vec::new(),
             notes: vec![format!("the adapter program could not be asked for its capabilities: {e}")],
         })

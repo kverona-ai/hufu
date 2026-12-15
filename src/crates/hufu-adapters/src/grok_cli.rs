@@ -241,6 +241,7 @@ impl Adapter for GrokCli {
             // Without a sandbox nothing would stop a redirection of an allowed command.
             command_rules: has_sandbox(),
             stops_at_approval: false,
+            sandboxed_commands: false,
             provides: Vec::new(),
             notes,
         }

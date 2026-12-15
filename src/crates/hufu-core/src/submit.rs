@@ -691,8 +691,9 @@ pub fn run_request(
         Some(c) if c.command_rules => headless::allowed_commands(profile, spec.permission),
         _ => Vec::new(),
     };
-    if caps.as_ref().is_some_and(|c| c.stops_at_approval) && spec.permission != Tier::FullAccess {
-        prompt = format!("{}{prompt}", headless::note(spec.permission, &spec.add_dirs, &allowed_commands));
+    if let Some(caps) = caps.as_ref().filter(|c| c.stops_at_approval && spec.permission != Tier::FullAccess) {
+        let note = headless::note(spec.permission, &spec.add_dirs, &allowed_commands, caps.sandboxed_commands);
+        prompt = format!("{note}{prompt}");
     }
     let mut mcp_servers = Vec::new();
     if let Some(plan) = &spec.computer_use {

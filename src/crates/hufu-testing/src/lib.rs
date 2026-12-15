@@ -278,12 +278,33 @@ impl Voice for Codex {
 struct Agy {
     session: String,
     step: u32,
+    /// Runs of the conversation, this one included: agy's usage is the conversation's total.
+    runs: u32,
+    /// The approval setting in force, as the real one reports it.
+    mode: String,
+}
+impl Agy {
+    fn new(script: &Script) -> Agy {
+        let set = flag(&script.argv, &["--settings"])
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|s| s["toolPermission"].as_str().map(str::to_string));
+        let mode = match script.argv.iter().any(|a| a == "--dangerously-skip-permissions") {
+            true => "always-proceed".into(),
+            false => set.unwrap_or_else(|| "request-review".into()),
+        };
+        Agy { session: String::new(), step: 0, runs: if script.resumed.is_some() { 2 } else { 1 }, mode }
+    }
+    fn usage(&self) -> Value {
+        let n = self.runs;
+        json!({"input_tokens": 100 * n, "output_tokens": 20 * n, "thinking_tokens": 5 * n, "cache_read_tokens": 0, "total_tokens": 125 * n})
+    }
 }
 impl Voice for Agy {
     fn start(&mut self, session: &str) {
         self.session = session.to_string();
         emit(
-            json!({"event": "init", "conversation_id": session, "init": {"cwd": ".", "tools": ["run_command"], "permission_mode": "request-review"}}),
+            json!({"event": "init", "conversation_id": session, "init": {"cwd": ".", "tools": ["run_command"], "permission_mode": self.mode}}),
         );
     }
     fn tool(&mut self, _id: &str, kind: &str, title: &str, denied: bool) {
@@ -315,8 +336,8 @@ impl Voice for Agy {
     }
     fn finish(&mut self, text: Option<&str>) {
         emit(
-            json!({"event": "result", "result": {"conversation_id": self.session, "status": "SUCCESS", "response": text.unwrap_or(""), "num_turns": 1,
-            "usage": {"input_tokens": 100, "output_tokens": 20, "thinking_tokens": 5, "cache_read_tokens": 0, "total_tokens": 125}}}),
+            json!({"event": "result", "result": {"conversation_id": self.session, "status": "SUCCESS", "response": text.unwrap_or(""), "num_turns": self.runs,
+            "usage": self.usage()}}),
         );
     }
     fn auth_error(&mut self) -> i32 {
@@ -367,7 +388,7 @@ fn agy_on_interrupt(_session: String) {}
 /// empty `SUCCESS` result that lists the denial, a notice on stderr, and exit code 0.
 fn agy_deny_stop(script: &Script) -> i32 {
     let session = script.resumed.clone().unwrap_or_else(|| "fake-session-1".to_string());
-    let mut voice = Agy { session: String::new(), step: 0 };
+    let mut voice = Agy::new(script);
     voice.start(&session);
     voice.tool("t1", "read", "README.md", false);
     let command = "find src -name '*.java'";
@@ -378,7 +399,7 @@ fn agy_deny_stop(script: &Script) -> i32 {
     voice.tool("t2", "execute", command, true);
     emit(
         json!({"event": "result", "result": {"conversation_id": session, "status": "SUCCESS", "response": "", "num_turns": 1,
-        "usage": {"input_tokens": 100, "output_tokens": 20, "thinking_tokens": 5, "cache_read_tokens": 0, "total_tokens": 125},
+        "usage": voice.usage(),
         "denied_actions": [{"action": "command", "display_name": "Bash"}]}}),
     );
     eprintln!(
@@ -391,7 +412,7 @@ fn agy_deny_stop(script: &Script) -> i32 {
 /// turn ends with a short progress note while the subagent would still be working.
 fn agy_subagent_stop(script: &Script) -> i32 {
     let session = script.resumed.clone().unwrap_or_else(|| "fake-session-1".to_string());
-    let mut voice = Agy { session: String::new(), step: 0 };
+    let mut voice = Agy::new(script);
     voice.start(&session);
     voice.tool("t1", "read", "README.md", false);
     emit(
@@ -1719,7 +1740,7 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
                 return agy_subagent_stop(&script);
             }
             agy_on_interrupt(script.resumed.clone().unwrap_or_else(|| "fake-session-1".to_string()));
-            perform(&script, &mut Agy { session: String::new(), step: 0 })
+            perform(&script, &mut Agy::new(&script))
         }
         "cursor" => {
             if rest.first().map(String::as_str) == Some("status") {

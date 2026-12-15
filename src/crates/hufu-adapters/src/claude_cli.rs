@@ -117,6 +117,7 @@ impl Adapter for ClaudeCli {
             extra_dirs: true,
             command_rules: true,
             stops_at_approval: false,
+            sandboxed_commands: false,
             provides: Vec::new(),
             notes: vec![
                 "messages sent with `hufu send` go to the running Claude Code process as streamed input (`--input-format stream-json`): a steer message reaches Claude when its current tool calls finish, an interrupt stops the turn the way Esc does, and the session goes on in the same process".into(),

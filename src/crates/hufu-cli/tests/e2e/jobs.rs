@@ -652,6 +652,9 @@ fn a_finished_session_can_be_resumed() {
         assert!((r["usage"]["cost_usd"].as_f64().unwrap() - 0.02).abs() < 1e-9, "{r}");
         assert_eq!(r["usage"]["input_tokens"], 50, "{r}");
     }
+    let (_, first) = env.run(&["-a", "agy", "first"]);
+    let second = env.hufu(&["--json", "resume", first["job"].as_str().unwrap(), "--wait", "more"]).expect(0).json();
+    assert_eq!((&first["usage"], &first["usage"]["total_tokens"]), (&second["usage"], &json!(125)), "{second}");
 
     // Kimi's print mode is resumable through the session id its stream ends with.
     let (_, kimi) = env.run(&["-a", "kimi", "-p", "full-access", "x"]);

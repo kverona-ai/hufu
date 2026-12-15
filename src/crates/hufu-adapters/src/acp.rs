@@ -146,6 +146,7 @@ impl Adapter for Acp {
             extra_dirs: false,
             command_rules: true,
             stops_at_approval: false,
+            sandboxed_commands: false,
             provides: Vec::new(),
             notes,
         }

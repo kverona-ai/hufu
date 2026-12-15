@@ -218,6 +218,7 @@ impl Adapter for CodexCli {
             extra_dirs: true,
             command_rules: false,
             stops_at_approval: false,
+            sandboxed_commands: true,
             provides: Vec::new(),
             notes: vec![
                 "which effort levels a model accepts depends on the model (GPT-6 Luna stops at max); Codex's `ultra` hands the work to subagents and is reachable as native:ultra, and gpt-6.3-astra's `persistent`, which keeps working on long tasks, as native:persistent".into(),

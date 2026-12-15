@@ -89,8 +89,9 @@ pub fn command_prefix(line: &str) -> Option<String> {
 }
 
 /// What a run below `full-access` is told first, for agents that end their turn at an action that
-/// needs approval: such an action is refused, and this is what it may do without one.
-pub fn note(tier: Tier, add_dirs: &[PathBuf], commands: &[String]) -> String {
+/// needs approval: such an action is refused, and this is what it may do without one. `sandboxed`
+/// is [`Capabilities::sandboxed_commands`].
+pub fn note(tier: Tier, add_dirs: &[PathBuf], commands: &[String], sandboxed: bool) -> String {
     let files = if tier == Tier::ReadOnly { "read files" } else { "read and edit files" };
     let place = if add_dirs.is_empty() {
         "in the workspace".to_string()
@@ -98,14 +99,24 @@ pub fn note(tier: Tier, add_dirs: &[PathBuf], commands: &[String]) -> String {
         let dirs: Vec<String> = add_dirs.iter().map(|d| d.display().to_string()).collect();
         format!("in the workspace and in {}", dirs.join(", "))
     };
-    let shell = if commands.is_empty() {
-        String::new()
-    } else {
-        format!(
-            ", and run these shell commands alone or piped into each other, without redirection: {}",
-            commands.join(", ")
-        )
-    };
+    let sandboxed = sandboxed && tier == Tier::WorkspaceWrite;
+    let mut shell = String::new();
+    if sandboxed {
+        shell.push_str(
+            ", and run any shell command inside your sandbox, which lets it write there but not elsewhere and \
+             gives it no network. A command that fails because of the sandbox stays failed: do not ask to run it \
+             outside",
+        );
+    }
+    if !commands.is_empty() {
+        shell.push_str(if sandboxed {
+            ". Only these may run outside the sandbox"
+        } else {
+            ", and run these shell commands"
+        });
+        shell.push_str(", alone or piped into each other, without redirection: ");
+        shell.push_str(&commands.join(", "));
+    }
     format!(
         "[Hufu: nobody can approve anything in this headless run, so an action that needs approval is \
          refused and ends your turn. Without approval you can {files} {place}{shell}. Do the task with \
@@ -190,6 +201,7 @@ mod tests {
             extra_dirs,
             command_rules,
             stops_at_approval: false,
+            sandboxed_commands: false,
         }
     }
 
@@ -239,9 +251,15 @@ mod tests {
     #[test]
     fn the_note_and_the_follow_up_say_what_the_run_may_do() {
         let commands = vec!["ls".to_string()];
-        let note = note(Tier::WorkspaceWrite, &[PathBuf::from("/data/other")], &commands);
-        assert!(note.contains("read and edit files in the workspace and in /data/other") && note.contains(": ls."));
-        assert!(!super::note(Tier::ReadOnly, &[], &[]).contains("shell"));
+        let other = [PathBuf::from("/data/other")];
+        let told = note(Tier::WorkspaceWrite, &other, &commands, false);
+        assert!(told.contains("read and edit files in the workspace and in /data/other") && told.contains(": ls."));
+        assert!(!told.contains("sandbox"));
+        assert!(!note(Tier::ReadOnly, &[], &[], false).contains("shell"));
+        // With a sandbox any command runs, but only at the tier that lets it write.
+        let told = note(Tier::WorkspaceWrite, &[], &commands, true);
+        assert!(told.contains("any shell command inside your sandbox") && told.contains("outside the sandbox, alone"));
+        assert!(!note(Tier::ReadOnly, &[], &commands, true).contains("sandbox"));
         assert!(continue_prompt(&Unfinished::Refused, &["command \"find .\"".into()]).contains("find ."));
         assert!(
             continue_prompt(&Unfinished::Delegated { roles: vec!["Researcher".into()] }, &[]).contains("Researcher")
