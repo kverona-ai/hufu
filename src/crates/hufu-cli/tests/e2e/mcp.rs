@@ -716,3 +716,87 @@ fn a_host_that_takes_tasks_gets_a_wait_as_one_and_its_outcome_when_a_job_ends() 
     let ended = task_outcome(&mut again, &open);
     assert_eq!(ended["result"]["structuredContent"]["jobs"][0]["state"], "cancelled", "{ended}");
 }
+
+/// A `tools/call` request with its own id.
+fn tool_call(id: &str, name: &str, arguments: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
+}
+
+#[test]
+fn a_slow_call_holds_up_no_other_call_and_a_cancelled_one_gets_no_answer() {
+    let env = Env::new("mcp-parallel");
+    env.config(json!({"profiles": {"agy-slow": {"adapter": "agy-cli", "command": fake("agy"), "vars": {"HUFU_FAKE_SCENARIO": "slow=2500"}}}}));
+    let mut host = Host::start(&env, &[]);
+    host.handshake();
+    // A model listing that takes its time does not hold up the calls after it: their answers come
+    // first, each with its own id, and the listing's after them.
+    host.send(&tool_call("slow", "hufu_models", json!({"agent": "agy-slow"})));
+    let started = std::time::Instant::now();
+    assert!(host.call("hufu_agents", json!({}))["agents"].is_array());
+    assert_eq!(host.request("ping", json!({}))["result"], json!({}));
+    assert!(started.elapsed() < std::time::Duration::from_millis(2000), "{:?}", started.elapsed());
+    let late = host.read();
+    assert_eq!(late["id"], "slow", "{late}");
+    assert_eq!(late["result"]["structuredContent"]["models"][0]["id"], "fake-agy-high", "{late}");
+
+    // A cancelled call gets no answer; the next answer read is the ping's.
+    host.send(&tool_call("dropped", "hufu_models", json!({"agent": "agy-slow"})));
+    host.send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "dropped"}}));
+    std::thread::sleep(std::time::Duration::from_millis(3000));
+    assert_eq!(host.request("ping", json!({}))["result"], json!({}));
+
+    // Changes to the configuration made at the same time all land.
+    for n in 0..6 {
+        host.send(&tool_call(
+            &format!("set{n}"),
+            "hufu_profile_set",
+            json!({"name": format!("p{n}"), "profile": {"adapter": "codex-cli", "command": fake("codex")}}),
+        ));
+    }
+    let mut answered = Vec::new();
+    for _ in 0..6 {
+        let answer = host.read();
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
+        answered.push(answer["id"].as_str().unwrap().to_string());
+    }
+    answered.sort();
+    assert_eq!(answered, ["set0", "set1", "set2", "set3", "set4", "set5"]);
+    let agents = host.call("hufu_agents", json!({}));
+    let names: Vec<&str> = agents["agents"].as_array().unwrap().iter().filter_map(|a| a["name"].as_str()).collect();
+    for n in 0..6 {
+        assert!(names.contains(&format!("p{n}").as_str()), "p{n} was lost: {names:?}");
+    }
+}
+
+#[test]
+fn a_slow_call_in_a_host_that_takes_tasks_becomes_one() {
+    let mut env = Env::new("mcp-slow-task");
+    env.set("HUFU_MCP_TASK_AFTER_MS", "500");
+    env.config(json!({"profiles": {"agy-slow": {"adapter": "agy-cli", "command": fake("agy"), "vars": {"HUFU_FAKE_SCENARIO": "slow=2000"}}}}));
+    let mut host = Host::start(&env, &[]);
+    let call = |host: &mut Host, name: &str, arguments: Value| {
+        host.request("tools/call", json!({"name": name, "arguments": arguments, "_meta": tasks_meta()}))["result"]
+            .clone()
+    };
+    // A quick call is answered as it is.
+    assert_eq!(call(&mut host, "hufu_agents", json!({}))["resultType"], "complete");
+    // One that outlasts its time is answered with a task, which brings the answer later.
+    let task = call(&mut host, "hufu_models", json!({"agent": "agy-slow"}));
+    assert_eq!((task["resultType"].as_str(), task["status"].as_str()), (Some("task"), Some("working")), "{task}");
+    assert!(task["statusMessage"].as_str().unwrap_or_default().contains("agy-slow"), "{task}");
+    assert_eq!(task["pollIntervalMs"], 1000);
+    let id = task["taskId"].as_str().unwrap().to_string();
+    let done = task_outcome(&mut host, &id);
+    assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(done["result"]["structuredContent"]["models"][0]["id"], "fake-agy-high", "{done}");
+    assert!(done["result"].get("resultType").is_none(), "{done}");
+    // Cancelling such a task stops it.
+    let task = call(&mut host, "hufu_models", json!({"agent": "agy-slow"}));
+    let id = task["taskId"].as_str().unwrap().to_string();
+    host.request("tasks/cancel", json!({"taskId": id, "_meta": tasks_meta()}));
+    let stopped = task_outcome(&mut host, &id);
+    assert_eq!(
+        (stopped["status"].as_str(), stopped["statusMessage"].as_str()),
+        (Some("cancelled"), Some("the call was stopped"))
+    );
+}

@@ -476,6 +476,14 @@ $ hufu logs j_3n8c5w1zte -f | grep --line-buffered -E 'state|answer|error'
 - **Live progress, if you want it.** Under Claude Code's Monitor tool, `hufu logs <job> -f` hands
   your agent each event line as it happens and ends with the job; `grep --line-buffered` keeps
   only the lines you care about.
+- **Calls run side by side.** Each tool call runs on its own, so a slow `hufu_doctor` or
+  `hufu_models` holds up none of the others, answers come as calls finish, and a call your agent
+  cancels gets no answer. Changes to the configuration take turns, so two made at once both land.
+  In Claude Code, a doctor run, model listing or cleanup that takes more than a few seconds goes to
+  the background like a wait, and background tasks are checked every second.
+- **One message, not several.** An agent that cannot take input while it works (`live_input:
+  false` in `hufu agents`) is started again in its session for each `hufu_send`, which costs a few
+  seconds; put everything into one message.
 
 **Pools: interchangeable executors.** A pool is for profiles that can stand in for each other,
 typically several accounts of one agent.

@@ -18,8 +18,9 @@ use serde_json::{Value, json};
 /// The extension's name, in the server's capabilities and in a request's client capabilities.
 pub const EXTENSION: &str = "io.modelcontextprotocol/tasks";
 const CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
-/// How often a host should look again, in milliseconds.
-pub const POLL_MS: u64 = 3000;
+/// How often a host should look again, in milliseconds. A look costs a few file reads, and the
+/// sooner it comes after a job ends, the sooner the caller hears of it.
+pub const POLL_MS: u64 = 1000;
 /// Hosts show ids up to this long in full.
 const MAX_ID: usize = 128;
 
@@ -120,8 +121,11 @@ fn decode(id: &str) -> Option<(String, Value)> {
 
 impl Tasks {
     fn insert(&self, id: String, name: String, args: Value) -> Started {
+        self.insert_with(id, name, args, Arc::new(AtomicBool::new(false)))
+    }
+
+    fn insert_with(&self, id: String, name: String, args: Value, stop: Arc<AtomicBool>) -> Started {
         let now = now_rfc3339();
-        let stop = Arc::new(AtomicBool::new(false));
         let task = Task {
             name: name.clone(),
             args: args.clone(),
@@ -144,6 +148,15 @@ impl Tasks {
                 return self.insert(id, name.to_string(), args.clone());
             }
         }
+    }
+
+    /// Opens a task for a call that is already running and stops when `stop` is set: a slow call
+    /// that outlasted the time it is answered in. Its id names nothing to take up again.
+    pub fn adopt(&self, name: &str, args: &Value, stop: Arc<AtomicBool>) -> String {
+        let n = self.next.fetch_add(1, Ordering::Relaxed);
+        let id = format!("{name}~{}-{n}", std::process::id());
+        self.insert_with(id.clone(), name.to_string(), args.clone(), stop);
+        id
     }
 
     /// Takes up a task this server does not know but whose id says what it waits for: one a
@@ -209,7 +222,12 @@ impl Tasks {
             }
             Status::Cancelled => {
                 v["status"] = json!("cancelled");
-                v["statusMessage"] = json!("the wait was stopped; the jobs keep running");
+                let message = if task.name.ends_with("wait") {
+                    "the wait was stopped; the jobs keep running"
+                } else {
+                    "the call was stopped"
+                };
+                v["statusMessage"] = json!(message);
             }
         }
         Some(v)
@@ -257,6 +275,13 @@ mod tests {
         tasks.finish(&b.id, json!({}));
         assert_eq!(tasks.view(&b.id, &none).unwrap()["status"], "cancelled", "a late answer does not undo a cancel");
         assert!(!tasks.cancel("hufu_wait.any.j_3~0"));
+
+        // A call that outlasted its time becomes a task that stops it when cancelled, and whose
+        // id names nothing to take up again.
+        let flag = Arc::new(AtomicBool::new(false));
+        let slow = tasks.adopt("hufu_doctor", &json!({}), flag.clone());
+        assert!(decode(&slow).is_none() && tasks.cancel(&slow) && flag.load(Ordering::Relaxed));
+        assert_eq!(tasks.view(&slow, &none).unwrap()["statusMessage"], "the call was stopped");
 
         // A server started anew takes up a task it never saw.
         let fresh = Tasks::default();

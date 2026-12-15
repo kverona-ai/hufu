@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented |
-| **Last updated** | 2026-12-14 (an interrupt stays an interrupt when a tool call ends first, section 8.1; taking and withdrawing a message take turns under a lock, section 8.1; `add_dirs` in the task spec; runs below `full-access` the same for every agent: the run request's allowed commands, a note for agents that stop at approvals, unfinished turns continued by the runner, section 8.1, and `allow` on denied actions; `allow_execute` for every adapter with command rules; change lists read the repositories inside a plain directory; shared-workspace warning; daemon log lines; `hufu logs -f` reads only what was added); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
+| **Last updated** | 2026-12-14 (an interrupt stays an interrupt when a tool call ends first, section 8.1; taking and withdrawing a message take turns under a lock, section 8.1; `add_dirs` in the task spec; runs below `full-access` the same for every agent: the run request's allowed commands, a note for agents that stop at approvals, unfinished turns continued by the runner, section 8.1, and `allow` on denied actions; `allow_execute` for every adapter with command rules; change lists read the repositories inside a plain directory; shared-workspace warning; daemon log lines; `hufu logs -f` reads only what was added; MCP: every call on its own thread with a gate of eight, a lock for configuration writes, slow calls as tasks, `pollIntervalMs: 1000`); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
 | **Related** | [Architecture](../architecture/architecture.md), [Adapter contract](adapter-contract.md), [Requirements](../requirements/requirements.md), [User guide](../guide/user-guide.md) |
 
 This document turns the [architecture](../architecture/architecture.md) into concrete formats and
@@ -620,12 +620,28 @@ the CLI, so it works with or without one.
   its next look (within 250 ms) and its answer is dropped, since a cancelled request gets none.
   When stdin closes, every flag is set and the server exits without waiting out a call. Answers
   from all threads go through one lock on stdout, one line each.
+- **Every other call on its own thread, too.** Outside child mode, any other `tools/call` (on its
+  own, not in a batch) also runs on a scoped thread registered under its request id, so answers
+  come in the order calls finish, as JSON-RPC allows. These threads take a turn from a gate of
+  eight (`WORKERS`; waits are not counted) and give it back when done; a call cancelled while it
+  waits for a turn never runs. A cancelled call's answer is dropped; tools that cannot stop
+  part-way (a doctor run, a model listing) finish in the background. The tools that write the
+  configuration or a host's settings (`hufu_config_set`, `hufu_profile_set`,
+  `hufu_profile_remove`, `hufu_pool_set`, `hufu_pool_remove`, `hufu_init`, `hufu_setup`) hold one
+  lock while they run, so a read-modify-write of `config.yaml` cannot lose a concurrent one.
+  Everything else was already safe beside other `hufu` processes and is equally safe beside
+  other threads. When stdin closes, the server exits once running calls of this kind are done.
+- **Slow calls become tasks.** For a host that takes tasks, `hufu_doctor`, `hufu_models` and
+  `hufu_prune` (the tools that start agents or clean up the disk) run on a further thread; if no
+  answer has come after eight seconds (`HUFU_MCP_TASK_AFTER_MS` shortens it in tests), the call is
+  answered with a task that shares the call's stop flag, and the tool's result goes to that task
+  when it arrives. Its id (`<tool>~<pid>-<n>`) names nothing to take up again after a restart.
 - **Background tasks.** The server implements the MCP tasks extension
   (`io.modelcontextprotocol/tasks`) of the revision `2026-07-28`. `server/discover` lists it under
   `capabilities.extensions` (not in child mode). A `tools/call` of `hufu_wait` or
   `hufu_mission_wait` whose `params._meta["io.modelcontextprotocol/clientCapabilities"].extensions`
   names the extension is answered at once with a task: `resultType: "task"`, `taskId`,
-  `status: "working"`, `createdAt`, `lastUpdatedAt`, `pollIntervalMs: 3000` and `ttlMs: null`.
+  `status: "working"`, `createdAt`, `lastUpdatedAt`, `pollIntervalMs: 1000` and `ttlMs: null`.
   The wait runs on its own thread without a time limit, whatever `timeout_s` says, since it holds
   no call open.
   - `tasks/get` answers with the task. While it works, `statusMessage` says what it waits for
