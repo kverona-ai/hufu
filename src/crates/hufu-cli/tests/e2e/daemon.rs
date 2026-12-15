@@ -115,8 +115,7 @@ fn the_daemon_restarts_a_lost_job_that_may_be_retried() {
     let _guard = Daemon(&env);
     env.hufu(&["daemon", "start"]).expect(0);
     let job = env.start(&["-a", "codex", "--retry", "2", "[[fake:hang]]"]);
-    env.until(&job, "running", |s| s["state"] == "running" && s["last_activity"].is_string());
-    let before = state_file(&env, &job);
+    let before = env.until_agent_runs(&job);
     let (runner, agent) = (before["runner_pid"].as_u64().unwrap(), before["agent_pid"].as_u64().unwrap());
     kill_job(runner, agent);
     let started = std::time::Instant::now();
@@ -137,8 +136,7 @@ fn the_daemon_restarts_a_lost_job_that_may_be_retried() {
 
     // Without attempts left a lost job stays lost.
     let once = env.start(&["-a", "codex", "[[fake:hang]]"]);
-    env.until(&once, "running", |s| s["state"] == "running" && s["last_activity"].is_string());
-    let s = state_file(&env, &once);
+    let s = env.until_agent_runs(&once);
     kill_job(s["runner_pid"].as_u64().unwrap(), s["agent_pid"].as_u64().unwrap());
     env.hufu(&["wait", &once, "--timeout", "30s"]).expect(7);
     std::thread::sleep(std::time::Duration::from_millis(1200));

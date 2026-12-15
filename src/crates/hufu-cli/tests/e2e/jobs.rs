@@ -390,9 +390,7 @@ fn retryable_failures_are_retried_with_backoff() {
 fn cancelling_stops_the_job_and_its_agent() {
     let env = Env::new("cancel");
     let job = env.start(&["-a", "codex", "[[fake:hang]]"]);
-    env.until(&job, "running", |s| s["state"] == "running" && s["last_activity"].is_string());
-    let state: Value =
-        serde_json::from_str(&std::fs::read_to_string(env.job_file(&job, "state.json")).unwrap()).unwrap();
+    let state = env.until_agent_runs(&job);
     let agent_pid = state["agent_pid"].as_u64().expect("the agent's pid is recorded") as u32;
     assert!(hufu_contract::proc::pid_alive(agent_pid));
 
@@ -449,9 +447,7 @@ fn waiting_can_give_up_without_touching_the_job() {
 fn a_job_whose_runner_died_is_reported_as_lost() {
     let env = Env::new("lost");
     let job = env.start(&["-a", "codex", "[[fake:hang]]"]);
-    env.until(&job, "running", |s| s["state"] == "running" && s["last_activity"].is_string());
-    let state: Value =
-        serde_json::from_str(&std::fs::read_to_string(env.job_file(&job, "state.json")).unwrap()).unwrap();
+    let state = env.until_agent_runs(&job);
     let agent = state["agent_pid"].as_u64().unwrap();
     kill_job(state["runner_pid"].as_u64().expect("the runner's pid is recorded"), agent);
     let r = env.hufu(&["wait", &job, "--timeout", "30s"]);
