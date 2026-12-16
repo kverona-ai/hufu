@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Describes Hufu 1.3 as implemented. The examples in it are checked by the test suite where they are files under `doc/examples/` |
+| **Status** | Describes Hufu 1.4 as implemented. The examples in it are checked by the test suite where they are files under `doc/examples/` |
 | **Last updated** | 2026-12-16 (Cursor is Grok Build now: a `cursor` profile without settings of its own runs `grok` where Cursor's old CLI is gone); 2026-12-15 (the agents' current releases: Antigravity and Codex run builds and tests at `workspace-write` without `allow_execute`, allowed commands may be joined with `&&`, effort for every Kimi model, `--add-dir` for `codex-app`, Kimi Code and ACP agents, allowed commands for Grok Build, refusals and logins over ACP, what pi may use at `read-only`, how `hufu doctor` checks logins); 2026-12-15 (`hufu doctor` lists what your own rules allow beyond the lower tiers for every agent whose settings it can read, Codex, Grok Build, Cursor and verified ACP agents included, and what to do about it; what to check before `--verified`); 2026-12-14 (runs below `full-access`, the same for every agent: agents that take per-run rules may use a few read-only shell commands, an agent that stops at approvals is told what it may do and its unfinished turns are continued up to three times, a refused action says what would allow it in Hufu's terms; `--add-dir` and `add_dirs` for more directories beside the workspace; exact change lists in a directory of repositories, a warning for jobs sharing a workspace, the daemon logs what it does; MCP calls run side by side, a slow one becomes a background task, tasks are checked every second; a message to a one-prompt-per-process agent restarts it; `hufu doctor` lists grants in an agent's own settings that can change things); 2026-12-09 (1.3.0: `hufu_wait` returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits as background tasks for Claude Code, `hufu logs -f` under Claude Code's Monitor tool, `hufu setup` after an update; 2026-12-08, 1.2.1: one-shot agents are stopped for a message the way Ctrl-C stops them; 1.2.0: talking to a running job with `hufu send` and `hufu_send`, the `codex-app` profile, `live_input`, a set lifetime for every job and file; 1.1.3: the caller as advisor, `hufu mission answer`, `hufu_mission_wait`, `hufu_mission_answer`; 1.1.2: automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
 | **Related** | [Agent install guide](agent-install.md), [Deployment](../deployment/deployment.md), [Technical design](../technical/technical-design.md), [Adapter contract](../technical/adapter-contract.md) |
 
@@ -714,7 +714,8 @@ model page and says so. From another agent the same list is `hufu_models`.
   raised before anything starts. `hufu profile set <name> --effort-fallback nearest` makes that
   profile use the closest level it has instead; the substitution is a warning on the job.
 - **`defaults.effort` is milder.** For an agent without that level, the agent's own default is
-  used, with a warning.
+  used, with a warning. The same goes for a Kimi Code model whose `config.toml` entry does not list
+  the level; Hufu reads those entries before the job starts.
 - **For an ACP agent** the levels and models are only known once its session is open, so one it
   does not offer fails the job at its start, not at submission.
 - **A model id is passed on as it is.** Hufu keeps no list of models of its own; the agent decides

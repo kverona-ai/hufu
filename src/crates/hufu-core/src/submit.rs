@@ -92,7 +92,9 @@ fn fit(ctx: &Context, profile: &Profile, task: &TaskSpec, opts: &Options) -> Res
             ctx.adapters.kinds().join(", ")
         ))
     })?;
-    let caps = adapter.capabilities(profile);
+    // Asked for the model this job uses: a model can have fewer effort levels than its agent.
+    let model = task.model.clone().or_else(|| profile.model.clone());
+    let caps = adapter.capabilities(&Profile { model: model.clone(), ..profile.clone() });
     let mut warnings = Vec::new();
 
     // Permission tier: the task, then the profile, then the global default.
@@ -174,7 +176,6 @@ fn fit(ctx: &Context, profile: &Profile, task: &TaskSpec, opts: &Options) -> Res
     };
 
     // Model.
-    let model = task.model.clone().or_else(|| profile.model.clone());
     if let Some(m) = &model
         && !caps.models.is_empty()
         && !caps.models.contains(m)
