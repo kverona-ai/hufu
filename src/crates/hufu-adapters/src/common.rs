@@ -97,8 +97,8 @@ pub fn check_extra_args(profile: &Profile, forbidden: &[&str]) -> Result<(), Ada
         let flag = arg.split('=').next().unwrap_or(arg);
         if forbidden.contains(&flag) {
             return Err(AdapterError(format!(
-                "profile `{}`: `args` may not contain `{flag}` because it changes the permission tier; \
-                 set `permission` on the task or profile instead",
+                "profile `{}`: `args` may not contain `{flag}`: it changes the permission tier, or a setting \
+                 Hufu makes itself to follow the job. For the tier, set `permission` on the task or profile",
                 profile.name
             )));
         }

@@ -623,6 +623,42 @@ fn model_and_effort_come_from_the_task_then_the_profile_then_the_default() {
     assert!(strings(&r["warnings"]).iter().any(|w| w.contains("nearest level `low`")), "{r}");
 }
 
+/// Kimi Code says in its `config.toml` which levels a model has. One that is missing is settled
+/// before the job starts, by the same rules as a level the agent does not have at all.
+#[test]
+fn a_level_the_model_lacks_is_settled_before_the_job_starts() {
+    let env = Env::new("model-levels");
+    let home = env.root.join("kimi");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "default_model = \"k3\"\n[models.k3]\nsupport_efforts = [\"low\", \"high\", \"max\"]\n[models.plain]\nmodel = \"p\"\n",
+    )
+    .unwrap();
+    let kimi = |extra: serde_json::Value| {
+        let mut p = json!({"adapter": "kimi-cli", "command": fake("kimi"), "home": home, "permission": "full-access", "allow_full_access": true});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        p
+    };
+    env.config(json!({
+        "profiles": {"k": kimi(json!({})), "near": kimi(json!({"effort_fallback": "nearest"}))},
+        "defaults": {"effort": "medium"},
+    }));
+    // The default for all agents is no demand on this model.
+    let (code, r) = env.run(&["-a", "k", "x"]);
+    assert_eq!((code, &r["agent"]["effort"]), (0, &json!("default")), "{r}");
+    assert!(strings(&r["warnings"]).iter().any(|w| w.contains("default effort `medium`")), "{r}");
+    // A model that names no levels gets the one asked for.
+    let (code, r) = env.run(&["-a", "k", "-m", "plain", "x"]);
+    assert_eq!((code, &r["agent"]["effort"]), (0, &json!("medium")), "{r}");
+    // Asked for by name.
+    let refused = env.hufu(&["run", "-a", "k", "-e", "medium", "x"]).expect(2);
+    assert!(refused.stderr.contains("low, high, max"), "{}", refused.stderr);
+    let (code, r) = env.run(&["-a", "near", "-e", "xhigh", "x"]);
+    assert_eq!((code, &r["agent"]["effort"]), (0, &json!("high")), "{r}");
+    assert!(strings(&r["warnings"]).iter().any(|w| w.contains("nearest level `high`")), "{r}");
+}
+
 #[test]
 fn a_pool_leaves_out_members_that_cannot_take_the_task() {
     let env = Env::new("pool-fit");

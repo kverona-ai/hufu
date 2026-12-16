@@ -62,6 +62,23 @@ fn own_models(profile: &Profile, env: &BTreeMap<String, String>) -> Option<Model
     Some(parse_models(&text, path.display().to_string()))
 }
 
+/// The levels a job of this profile can ask for: those of its model, where `config.toml` says
+/// which it has, so that a missing one is found before the job starts.
+fn levels(profile: &Profile) -> Vec<Effort> {
+    let all = Effort::LOW_TO_MAX.to_vec();
+    if passes(profile, MODEL_FROM_ENV) {
+        return all;
+    }
+    let env = hufu_contract::proc::profile_env(profile, Some("KIMI_CODE_HOME"));
+    let models = own_models(profile, &env).unwrap_or_default().models;
+    match models.into_iter().find(|m| profile.model.as_ref().map_or(m.default, |id| m.id == *id)) {
+        Some(m) if !m.efforts.is_empty() => {
+            all.into_iter().filter(|e| m.efforts.iter().any(|has| has.eq_ignore_ascii_case(&e.to_string()))).collect()
+        }
+        _ => all,
+    }
+}
+
 /// The level to ask `model` (or the default model) for: `wanted`, if the model has it or does not
 /// say which it has, else the nearest one when the profile allows that.
 fn effort_for(
@@ -174,7 +191,7 @@ impl Adapter for KimiCli {
         probe
     }
 
-    fn capabilities(&self, _profile: &Profile) -> Capabilities {
+    fn capabilities(&self, profile: &Profile) -> Capabilities {
         let notes = vec![
             "print mode approves every tool call except what `[[permission.rules]]` deny; run it with worktree isolation or in a container, or use an ACP profile (`command: [kimi, acp]`) for lower tiers".into(),
             "models: k3.1-pro, k3, kimi-for-coding and their variants, by the alias defined in config.toml (for example kimi-code/k3)".into(),
@@ -184,7 +201,7 @@ impl Adapter for KimiCli {
         ];
         Capabilities {
             permission_tiers: vec![Tier::FullAccess],
-            efforts: Effort::LOW_TO_MAX.to_vec(),
+            efforts: levels(profile),
             native_effort: true,
             checked_at_runtime: false,
             models: Vec::new(),
