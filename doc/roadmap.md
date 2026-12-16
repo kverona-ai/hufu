@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | M0 to M5 are implemented, the adapters follow each agent's documentation as of 2026-12-08, and Hufu 1.3.0 is the current stable release (1.0.0 was the first). Every adapter has been verified by the maintainer against the real, logged-in agents on their own Mac |
-| **Last updated** | 2026-12-09 (1.3.0: outcomes reach the caller: a wait returns with the first job that ends and the end of its answer, results keep the end of long answers, waits run as background tasks for Claude Code; 2026-12-08, 1.2.1: fixes for messages to a running job after a check against every agent's newest documentation and a run with the real Antigravity; 1.2.0: talking to a running job, `codex-app`, a set lifetime for every file; 1.1.3: the caller as advisor, for hosts such as Claude Desktop; 2026-12-07, 1.1: Grok Build adapter after Cursor's merge into it, Codex approvals pinned, Fable 5.2, ACP speed option; every adapter verified against the real agents) |
+| **Status** | M0 to M5 are implemented, the adapters follow each agent's documentation as of 2026-12-15, and Hufu 1.4.0 is the current stable release (1.0.0 was the first). Before the changes of 1.4.0 every adapter had been verified by the maintainer against the real, logged-in agents on their own Mac; of those changes, Codex and Antigravity were run on real tasks, and section 1.4.0 says what was tried of the others |
+| **Last updated** | 2026-12-16 (1.4.0: Codex 0.173 and later load the MCP server again, a plain `cursor` profile runs Grok Build, every adapter on its agent's current release, headless runs below `full-access`, more directories per job, MCP tool calls side by side, an agent's own rules in `hufu doctor`); 2026-12-09 (1.3.0: outcomes reach the caller: a wait returns with the first job that ends and the end of its answer, results keep the end of long answers, waits run as background tasks for Claude Code; 2026-12-08, 1.2.1: fixes for messages to a running job after a check against every agent's newest documentation and a run with the real Antigravity; 1.2.0: talking to a running job, `codex-app`, a set lifetime for every file; 1.1.3: the caller as advisor, for hosts such as Claude Desktop; 2026-12-07, 1.1: Grok Build adapter after Cursor's merge into it, Codex approvals pinned, Fable 5.2, ACP speed option; every adapter verified against the real agents) |
 | **Related** | [Requirements](requirements/requirements.md), [Architecture](architecture/architecture.md), [User guide](guide/user-guide.md) |
 
 The milestones were planned so that each would be useful on its own. The project owner then asked
@@ -222,6 +222,22 @@ install scripts and `hufu update` now serve it.
 | The MCP tasks extension: a host that takes background tasks gets a wait answered at once with a task and follows it with `tasks/get`; a server started anew takes a task up again | Claude Code hands the outcome to the model as a task notification: in the terminal, and from 2.1.331 in the desktop app's local sessions and VS Code; see the [agent landscape, section 3.11](research/agent-landscape.md#311-mcp-background-tasks-in-claude-code) |
 | `hufu logs <job> -f` under Claude Code's Monitor tool brings each event to the model as it happens | |
 | An undelivered message's warning says when it was sent and how the job ended; the result is on disk before the state turns terminal | |
+
+## 1.4.0. Current agents, and headless runs that get further
+
+**State: released.**
+
+| Delivered | Notes |
+|---|---|
+| Codex 0.173 and later load `hufu mcp` again: the `server/discover` answer carries `ttlMs` and `cacheScope` | MCP revision `2026-07-28` requires both, and Codex gave the server of 1.3.0 up without them |
+| Cursor is Grok Build: a plain `cursor` profile runs `grok` where Cursor's old CLI is gone. A profile with Cursor's own settings, an old session and `cursor-acp` are not turned over. A message to a finished job never hands one agent's session to another | [Adapter contract, section 5.3](technical/adapter-contract.md). Where the old CLI is installed, `cursor-cli` drives it as before |
+| Every adapter follows its agent's current release, and a program that only shares an agent's name is not started | [Agent landscape](research/agent-landscape.md), 2026-12-15. Run on real tasks: Codex and Antigravity. Only flags and the login check: Claude Code and Grok Build 1.x. Read, not run: Kimi Code, pi, Grok Build 2.x and Cursor's old CLI |
+| Headless runs below `full-access`: the same allowed commands for every agent that takes rules, with `allow_execute` at `workspace-write`; unfinished turns continued at most three times per job; `allow` on a denied action says what would let it through | [User guide](guide/user-guide.md#headless-runs-below-full-access). Antigravity runs other commands in its sandbox at `workspace-write`, as Codex does |
+| More directories for one job: `--add-dir`, `add_dirs` | Not for pi, Grok Build's `grok` profile and Cursor's old CLI, which refuse the task |
+| MCP tool calls run side by side; a slow `hufu_doctor`, `hufu_models` or `hufu_prune` becomes a background task after eight seconds | Only in a host that takes background tasks. Changes to the configuration take turns |
+| `hufu doctor` lists the rules saved in an agent itself that go beyond the lower tiers | Hufu reports them and cannot narrow them. [Adapter contract, section 3.4](technical/adapter-contract.md#34-rules-in-an-agents-own-settings) |
+| Exact change lists in a directory that holds several repositories; a warning when jobs write to one directory at the same time | Past 20,000 files outside the repositories, or 15 seconds, the list is what the agent reported |
+| `usage` counts only what the job itself used; `session_usage` holds the session's totals | Codex and Antigravity count tokens for the whole session, Claude Code and ACP agents the cost |
 
 ## Later
 

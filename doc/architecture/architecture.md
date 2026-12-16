@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Describes Hufu 1.3 as implemented |
+| **Status** | Describes Hufu 1.4 as implemented |
 | **Last updated** | 2026-12-09 (1.3.0: waits in the MCP server; 2026-12-08, 1.2.0: the `codex-app` adapter and messages to a running job; 2026-12-07: Grok Build adapter; earlier: as built, with an optional daemon, MCP server in the core, accounts and pools, setup, three platforms) |
 | **Related** | [Requirements](../requirements/requirements.md), [Technical design](../technical/technical-design.md), [ADRs](../adr/README.md) |
 

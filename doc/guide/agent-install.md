@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Describes Hufu 1.3 as implemented. The install script downloads the latest stable release and builds from source only where no prebuilt binary can be downloaded |
+| **Status** | Describes Hufu 1.4 as implemented. The install script downloads the latest stable release and builds from source only where no prebuilt binary can be downloaded |
 | **Last updated** | 2026-12-16 (Cursor is Grok Build now: install `grok`); 2026-12-09 (1.3: after an update, `hufu setup --agent claude` brings the Claude Code skill up to date; 2026-12-07: Grok Build) |
 | **Audience** | A coding agent (Claude Code, Codex, Grok Build, Kimi Code, Antigravity or any other agent with a shell) whose user asked it to install or configure Hufu |
 | **Related** | [User guide](user-guide.md), [Deployment](../deployment/deployment.md), [sample configuration](../examples/config.yaml) |
