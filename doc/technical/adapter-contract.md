@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented. Per-agent details follow each vendor's documentation, release notes and, where it is public, source code as read on 2026-12-15: Codex 0.177.4, Antigravity 1.5.31, Claude Code 2.1.347, Grok Build 1.0.112 (unified line 2.0.21), Cursor 2026.12.14, Kimi Code 2.10.0, pi 1.10.0, ACP v1.25.0 and MCP 2026-07-28. Codex, Antigravity (print and ACP mode) and the flags of Claude Code were tried on the real programs, Claude Code without a model run; of Grok 1.0.112 only the flags and the login answer over ACP were checked. Grok 2.x, Cursor, Kimi Code and pi were not run: what this document says about them comes from source code and documentation. Before these changes every adapter had been verified against the real, logged-in agent on the maintainer's own Mac |
-| **Last updated** | 2026-12-15 (every adapter brought in line with the agents' current releases, section 5: `sandboxed_commands`, `examine` beside `probe`, `inactivity`, `session_usage`, allowed commands joined with `&&`, refusals that end an ACP turn, effort for Kimi's logged-in models, Grok's streaming output); 2026-12-15 (rules in an agent's own settings, for every agent whose files Hufu can read, section 3.4: the shared classifier and readers in `own_rules`, and warnings for Codex, Grok Build, Cursor and verified ACP profiles beside Antigravity and Claude Code); 2026-12-14 (`ProbeResult::warnings` for what an agent's own settings allow that Hufu cannot narrow, shown by `hufu doctor`; headless runs below `full-access` as one layer for every agent, section 3.3: `Capabilities::command_rules` and `stops_at_approval`, `RunRequest::allowed_commands`, `RunOutcome::unfinished` continued by the runner, `DeniedAction::allow` in Hufu's terms; Antigravity `command(...)` rules in a per-run `--settings`, Claude Code `--allowedTools` rules, ACP answers by the run's allowed commands at both lower tiers, adapter programs get `add_dirs` and `allowed_commands`; `RunRequest::add_dirs` and `Capabilities::extra_dirs` for `--add-dir`); 2026-12-09 (status for 1.3, which changes no adapter; 2026-12-08: messages to a running job: `live_input`, `resume_after_stop`, the mailbox and the `redirect` cancel reason; Claude Code with streamed input, pi in RPC mode, the new `codex-app` adapter for Codex's app server; 2026-12-07: Grok Build adapter `grok-cli` and preset `grok-acp`; Cursor's move to Grok Build detected; Codex lower tiers pin `approval_policy="never"`; Claude Code Fable 5.2; ACP `speed` option and auth methods tried in order) |
+| **Last updated** | 2026-12-16 (Cursor is Grok Build now: `successor`, sections 1 and 5.3); 2026-12-15 (every adapter brought in line with the agents' current releases, section 5: `sandboxed_commands`, `examine` beside `probe`, `inactivity`, `session_usage`, allowed commands joined with `&&`, refusals that end an ACP turn, effort for Kimi's logged-in models, Grok's streaming output); 2026-12-15 (rules in an agent's own settings, for every agent whose files Hufu can read, section 3.4: the shared classifier and readers in `own_rules`, and warnings for Codex, Grok Build, Cursor and verified ACP profiles beside Antigravity and Claude Code); 2026-12-14 (`ProbeResult::warnings` for what an agent's own settings allow that Hufu cannot narrow, shown by `hufu doctor`; headless runs below `full-access` as one layer for every agent, section 3.3: `Capabilities::command_rules` and `stops_at_approval`, `RunRequest::allowed_commands`, `RunOutcome::unfinished` continued by the runner, `DeniedAction::allow` in Hufu's terms; Antigravity `command(...)` rules in a per-run `--settings`, Claude Code `--allowedTools` rules, ACP answers by the run's allowed commands at both lower tiers, adapter programs get `add_dirs` and `allowed_commands`; `RunRequest::add_dirs` and `Capabilities::extra_dirs` for `--add-dir`); 2026-12-09 (status for 1.3, which changes no adapter; 2026-12-08: messages to a running job: `live_input`, `resume_after_stop`, the mailbox and the `redirect` cancel reason; Claude Code with streamed input, pi in RPC mode, the new `codex-app` adapter for Codex's app server; 2026-12-07: Grok Build adapter `grok-cli` and preset `grok-acp`; Cursor's move to Grok Build detected; Codex lower tiers pin `approval_policy="never"`; Claude Code Fable 5.2; ACP `speed` option and auth methods tried in order) |
 | **Related** | [Agent landscape](../research/agent-landscape.md), [Technical design](technical-design.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md), [ADR-0005](../adr/0005-explicit-permission-and-effort-mapping.md), [ADR-0009](../adr/0009-synchronous-core-and-own-protocol-clients.md) |
 
 An adapter is the only code that knows how one kind of agent is driven. This document defines what
@@ -41,6 +41,10 @@ pub trait Adapter: Send + Sync {
     /// own settings that Hufu's tiers cannot narrow goes in `warnings`. May take a few seconds.
     /// Must not prompt. The default answer is that of `probe`.
     fn examine(&self, profile: &Profile) -> ProbeResult { self.probe(profile) }
+
+    /// The profile to use instead when this one's agent has become another agent, and what to tell
+    /// the user about it.
+    fn successor(&self, profile: &Profile) -> Option<(Profile, String)> { None }
 
     /// What this profile can do. Static: must not start the agent.
     fn capabilities(&self, profile: &Profile) -> Capabilities;
@@ -153,6 +157,11 @@ that a job's start does not wait for them. What `examine` runs, such as `codex l
 the environment a job of that profile gets (`proc::profile_env`), so the answer is the job's and not
 that of the user's shell. `common::logged_in` reads the exit code only (`0` logged in, `1` not,
 anything else unknown) and never looks at the output, which may name the account.
+
+**`successor`** is for an agent that has become another one. It returns the profile to use instead
+and a sentence for the user, or nothing, which is the default. Only `cursor-cli` uses it (section
+5.3). It must return nothing when the profile holds settings that would mean something else to the
+new agent, and nothing that a user said about the old agent, such as `verified`, may carry over.
 
 **`inactivity`** is for an agent with a wait of its own that must end before Hufu's limit does, such
 as Kimi's wait for background tasks (section 5.4).
@@ -775,7 +784,7 @@ agy acp                                                      # preset `agy-acp`
 - Terms of use for subscription accounts: see the
   [agent landscape](../research/agent-landscape.md#34-antigravity-cli-agy).
 
-### 5.3 Grok Build (and Cursor)
+### 5.3 Grok Build (which Cursor became)
 
 Evidence: ✅ vendor documentation and the user guide shipped with the CLI, read on 2026-12-15; ◐ the
 public source, which dates from 2026-09-29. The flags were checked on the classic 1.0.112, without a
@@ -794,8 +803,8 @@ grok agent stdio                                             # preset `grok-acp`
   Cursor's agent harness (`grok --version` prints, for example, `grok 2.0.5 (…) [unified]`). For 1.x
   `hufu doctor` says that `grok update --channel unified` switches to the other line.
 - **Cursor's program name.** The unified installer and an update can point `cursor-agent` and
-  `agent` at Grok. The `cursor-cli` adapter notices this and reports Cursor's CLI as not installed,
-  with a hint to use the `grok` profile or `cursor-agent update --channel cursor`.
+  `agent` at Grok. The `cursor-cli` adapter notices this and never starts Grok as Cursor (see
+  below).
 - **Tiers never rely on Grok's default permission mode.** `dontAsk` denies every tool call that no
   allow rule names; the lower tiers allow the read tools, and `workspace-write` adds `Edit`. On
   macOS (Seatbelt) and Linux (bubblewrap and Landlock) the lower tiers also run in Grok's own
@@ -840,7 +849,7 @@ grok agent stdio                                             # preset `grok-acp`
 - ACP: `grok agent stdio` (preset `grok-acp`). Of the login methods it lists, Hufu calls only
   `xai.api_key` and `cached_token`; the others open a browser (section 5.7).
 
-#### Cursor's own CLI (`cursor-cli`)
+#### Cursor's old CLI (`cursor-cli`)
 
 Evidence: ✅ vendor documentation as of 2026-11-20. Cursor still releases its own CLI (2026.12.14),
 but its CLI pages now redirect to Grok Build's, and no newer description was found. Not run.
@@ -850,12 +859,18 @@ cursor-agent -p --output-format stream-json --workspace <cwd> --trust [--mode pl
   [--model <id>] [--resume <chatId>] <prompt>
 ```
 
+- **Cursor became Grok Build**, and the agent for it is `grok-cli`. When the program behind
+  `cursor-agent` or `agent` is Grok, or neither exists, and `grok` is installed, `successor` turns
+  the profile into a `grok-cli` one: same name, `permission`, `effort` and account label, Grok's own
+  command, and no `CURSOR_*` in `env`. It does so only for a profile that sets no `command`, `home`,
+  `model`, `provider`, `args`, `vars`, `env_from` or ACP field. `cursor-acp` stays what it is:
+  `verified` was said of another program.
 - **The program is `cursor-agent`.** Cursor installs the same binary as `agent` too, but other CLIs
   (the Grok CLI) also install an `agent`. Without a `command` in the profile, Hufu runs
   `cursor-agent` when it is on PATH and otherwise `agent`, and `probe` reports a program whose
   `--version` names another CLI as not installed. Grok even accepts this adapter's arguments, but
-  its tiers are not Cursor's. Because every attempt starts with `probe`, such a job fails with
-  `agent_unavailable` and a pool moves on.
+  its tiers are not Cursor's. Because every attempt starts with `probe`, a job of a profile that
+  was not turned over fails with `agent_unavailable` and a pool moves on.
 - Both surfaces work: the headless CLI (preset `cursor`), and ACP (`cursor-agent acp`, preset
   `cursor-acp`) when permission answers per action are wanted.
 - `workspace-write` is refused when Cursor's `cli-config.json` sets `approvalMode: unrestricted`,

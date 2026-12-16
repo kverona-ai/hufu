@@ -54,7 +54,7 @@ doc/
 - [Requirements](requirements/requirements.md)
 
 ### Research
-- [Agent landscape](research/agent-landscape.md): what Codex, Claude Code, Grok Build, Cursor, Antigravity, Kimi Code,
+- [Agent landscape](research/agent-landscape.md): what Codex, Claude Code, Grok Build, Antigravity, Kimi Code,
   pi and others offer for non-interactive use, with the evidence level of each claim
 - [Prior art, positioning and naming](research/prior-art.md)
 - [Computer use: reference study of LCU](research/computer-use.md)

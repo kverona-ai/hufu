@@ -439,10 +439,11 @@ pub struct InitReport {
 }
 
 /// The preset profiles `hufu init` looks for, in the order it prefers them.
-pub const PRESET_ORDER: &[&str] = &["codex", "claude", "agy", "grok", "cursor", "kimi", "pi"];
+/// Cursor's old CLI comes last: it became Grok Build.
+pub const PRESET_ORDER: &[&str] = &["codex", "claude", "agy", "grok", "kimi", "pi", "cursor"];
 
 /// The agents Hufu can dispatch to, each with the program it puts on `PATH`.
-pub const SUPPORTED_AGENTS: &str = "Codex (`codex`), Claude Code (`claude`), Antigravity (`agy`), Grok Build (`grok`), Cursor (`cursor-agent`), Kimi Code (`kimi`) or pi (`pi`)";
+pub const SUPPORTED_AGENTS: &str = "Codex (`codex`), Claude Code (`claude`), Antigravity (`agy`), Grok Build (`grok`, which Cursor became), Kimi Code (`kimi`) or pi (`pi`)";
 
 /// What to run once an agent has been installed. `rewrite` is set when a configuration file
 /// exists and names no agent: `hufu init` keeps an existing file, so only `--force` refreshes it.

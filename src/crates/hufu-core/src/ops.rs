@@ -59,6 +59,8 @@ pub fn agents(loaded: &Loaded, adapters: &dyn AdapterRegistry, probe: bool) -> V
     };
     let mut out = Vec::new();
     for (name, profile) in &config.profiles {
+        let now = if probe { crate::submit::current(adapters, profile) } else { (profile.clone(), None) };
+        let (profile, moved) = (&now.0, now.1);
         let adapter = adapters.get(&profile.adapter);
         out.push(AgentView {
             name: name.clone(),
@@ -70,7 +72,11 @@ pub fn agents(loaded: &Loaded, adapters: &dyn AdapterRegistry, probe: bool) -> V
             builtin: loaded.builtin.contains(name),
             roles: role_of(name),
             capabilities: adapter.map(|a| a.capabilities(profile)),
-            probe: if probe { adapter.map(|a| a.examine(profile)) } else { None },
+            probe: adapter.filter(|_| probe).map(|a| {
+                let mut found = a.examine(profile);
+                found.detail = moved.or(found.detail);
+                found
+            }),
             members: Vec::new(),
             strategy: None,
             pools: config.pools.iter().filter(|(_, p)| p.members.contains(name)).map(|(n, _)| n.clone()).collect(),
@@ -122,11 +128,14 @@ pub fn models(loaded: &Loaded, adapters: &dyn AdapterRegistry, name: &str, cwd: 
             None => format!("no profile `{name}`; `hufu agents` lists them"),
         }));
     };
+    let (profile, moved) = crate::submit::current(adapters, profile);
+    let profile = &profile;
     let adapter = adapters
         .get(&profile.adapter)
         .ok_or_else(|| HufuError::usage(format!("profile `{name}` uses unknown adapter `{}`", profile.adapter)))?;
     let env = crate::submit::env_for(adapters, profile);
-    let list = adapter.models(profile, &env, cwd).map_err(|e| HufuError::unavailable(e.0))?;
+    let mut list = adapter.models(profile, &env, cwd).map_err(|e| HufuError::unavailable(e.0))?;
+    list.notes.extend(moved);
     let caps = adapter.capabilities(profile);
     Ok(ModelsView {
         profile: name.to_string(),

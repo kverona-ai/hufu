@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented. The install script downloads the latest stable release and builds from source only where no prebuilt binary can be downloaded |
-| **Last updated** | 2026-12-15 (Cursor still releases its own CLI beside Grok Build); 2026-12-09 (1.3: after an update, `hufu setup --agent claude` brings the Claude Code skill up to date; 2026-12-07: Grok Build) |
-| **Audience** | A coding agent (Claude Code, Codex, Grok Build, Cursor, Kimi Code, Antigravity or any other agent with a shell) whose user asked it to install or configure Hufu |
+| **Last updated** | 2026-12-16 (Cursor is Grok Build now: install `grok`); 2026-12-09 (1.3: after an update, `hufu setup --agent claude` brings the Claude Code skill up to date; 2026-12-07: Grok Build) |
+| **Audience** | A coding agent (Claude Code, Codex, Grok Build, Kimi Code, Antigravity or any other agent with a shell) whose user asked it to install or configure Hufu |
 | **Related** | [User guide](user-guide.md), [Deployment](../deployment/deployment.md), [sample configuration](../examples/config.yaml) |
 
 Letting an agent do the installation is the main way to install Hufu. The user says "install Hufu"
@@ -70,8 +70,8 @@ The agents Hufu can drive, and the program each one puts on `PATH`:
 |---|---|---|
 | Codex | `codex` | `codex login` |
 | Antigravity | `agy` | running `agy` once, interactively |
-| Grok Build (the successor of Cursor's CLI since 2026-11-30) | `grok` (an update can also point `cursor-agent` and `agent` at it) | `grok login` (`grok login --device-auth` without a browser), or `XAI_API_KEY` |
-| Cursor, its own CLI | `cursor-agent` (also installed as `agent`) | `cursor-agent login`, or `CURSOR_API_KEY` |
+| Grok Build (Cursor became it on 2026-11-30) | `grok` (`cursor-agent` and `agent` can be Grok too) | `grok login` (`grok login --device-auth` without a browser), or `XAI_API_KEY` |
+| Cursor's old CLI, if the user still has it | `cursor-agent` (also installed as `agent`) | `cursor-agent login`, or `CURSOR_API_KEY` |
 | Kimi Code | `kimi` | `kimi login` |
 | Claude Code | `claude` | running `claude` once, interactively |
 | pi (OpenRouter, DeepSeek, Z.ai, Kimi and other model APIs) | `pi` | the provider's API key in the environment |
@@ -447,7 +447,7 @@ configuration and all job records.
 | `hufu up` ends with `not ready: no supported agent is installed`, exit code 10; the installer adds `setup is not finished` | No agent program is on `PATH`. Hufu itself is installed | Ask the user to install and log in to one of the agents listed in the output, then run `hufu up` again. No flag is needed, because nothing was written |
 | `hufu init` says `configuration kept`, but the file names no agent | The file was written with `hufu init --force`, or by an older version, before any agent was installed | `hufu init --force`, then `hufu up` |
 | `only one agent is in use` in the next steps | One agent is both the advisor and the only executor | Not an error. Install a second agent or add a second account, then `hufu config set roles.executors "[<first>, <second>]"` |
-| `no agent that could host Hufu was found` | None of Claude Code, Codex, Grok Build, Cursor, Kimi Code or Antigravity is installed | Add the printed `mcpServers` entry to the agent that should call Hufu, or use the `hufu` command line |
+| `no agent that could host Hufu was found` | None of Claude Code, Codex, Grok Build, Kimi Code, Antigravity or Cursor is installed | Add the printed `mcpServers` entry to the agent that should call Hufu, or use the `hufu` command line |
 | `hufu setup` did nothing for an agent | Its program was not found on `PATH` | `hufu setup --agent <name>`, or `--all` |
 | `claude mcp add` failed | Claude Code refused or timed out | Run `hufu setup --agent claude --print` and run the command it shows |
 | A host's file was `skipped` as not plain JSON | The file has comments or is damaged | Add the entry from `hufu setup --agent generic --print` by hand |

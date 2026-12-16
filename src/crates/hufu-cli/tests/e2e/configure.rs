@@ -721,6 +721,81 @@ fn models_are_asked_from_each_agent() {
     assert!(ext.stderr.contains("no way to list models"), "{}", ext.stderr);
 }
 
+/// Cursor became Grok Build: a `cursor` profile without settings of its own runs `grok` where
+/// Cursor's old CLI is gone, and stays Cursor's where it is there.
+#[cfg(unix)]
+#[test]
+fn a_plain_cursor_profile_runs_grok_once_cursor_is_gone() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut env = Env::new("cursor-is-grok");
+    env.config(json!({"profiles": {"cursor-model": {"adapter": "cursor-cli", "model": "composer-2"}}}));
+    let mut config: Value =
+        serde_json::from_str(&std::fs::read_to_string(env.home.join("config.yaml")).unwrap()).unwrap();
+    config["profiles"].as_object_mut().unwrap().remove("cursor");
+    config["profiles"].as_object_mut().unwrap().remove("grok");
+    std::fs::write(env.home.join("config.yaml"), config.to_string()).unwrap();
+    // `cursor-agent` is Grok as well, as an update leaves it.
+    env.only_agents(&[]);
+    let bin = env.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let program = |name: &str, flavor: &str, version: &str| {
+        let text = format!(
+            "#!/bin/sh\nHUFU_FAKE_VERSION='{version}'\nexport HUFU_FAKE_VERSION\nexec '{}' __fake-agent {flavor} \"$@\"\n",
+            crate::common::HUFU
+        );
+        std::fs::write(bin.join(name), text).unwrap();
+        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    program("grok", "grok", "grok 2.0.21 (0123456789ab)");
+    program("cursor-agent", "cursor", "grok 2.0.21 (0123456789ab)");
+
+    let (code, r) = env.run(&["-a", "cursor", "--effort", "high", "[[fake:args]]"]);
+    assert_eq!(code, 0, "{r}");
+    assert_eq!((&r["agent"]["profile"], &r["agent"]["adapter"]), (&json!("cursor"), &json!("grok-cli")), "{r}");
+    assert!(strings(&r["warnings"]).iter().any(|w| w.contains("Cursor became Grok Build")), "{r}");
+    let said = r["final_message"].as_str().unwrap();
+    assert!(said.contains("dontAsk") && said.contains("--effort"), "{said}");
+    // Its session is Grok's, so a follow-up goes on in it.
+    let (code, next) = env.json(&["resume", r["job"].as_str().unwrap(), "more", "--wait"]);
+    assert_eq!((code, &next["agent"]["adapter"]), (0, &json!("grok-cli")), "{next}");
+    let (_, shown) = env.json(&["profile", "show", "cursor"]);
+    let probe = &shown["agent"]["probe"];
+    assert_eq!(probe["installed"], true, "{shown}");
+    assert!(probe["detail"].as_str().unwrap().contains("Cursor became Grok Build"), "{probe}");
+    let (_, models) = env.json(&["models", "cursor"]);
+    assert_eq!(models["adapter"], "grok-cli", "{models}");
+    // Found once, not as two agents.
+    env.hufu(&["init", "--force"]).expect(0);
+    let written = std::fs::read_to_string(env.home.join("config.yaml")).unwrap();
+    assert!(written.contains("executors: [grok]"), "{written}");
+
+    // A model was chosen for Cursor: that is not Grok's to guess.
+    std::fs::write(env.home.join("config.yaml"), config.to_string()).unwrap();
+    let (code, r) = env.run(&["-a", "cursor-model", "x"]);
+    assert_ne!(code, 0, "{r}");
+    assert_eq!(r["reason"], "agent_unavailable", "{r}");
+
+    // Cursor's old CLI is there: the profile is its own.
+    program("cursor-agent", "cursor", "2026.12.15-99da7c2");
+    let (code, r) = env.run(&["-a", "cursor", "the first task"]);
+    assert_eq!((code, &r["agent"]["adapter"]), (0, &json!("cursor-cli")), "{r}");
+    assert!(strings(&r["warnings"]).is_empty(), "{r}");
+    // It is replaced by Grok: the session it left cannot be continued there.
+    program("cursor-agent", "cursor", "grok 2.0.21 (0123456789ab)");
+    let refused = env.hufu(&["resume", r["job"].as_str().unwrap(), "more"]);
+    assert_eq!(refused.code, 2, "{}", refused.stderr);
+    assert!(refused.stderr.contains("Cursor became Grok Build"), "{}", refused.stderr);
+    // A message goes on without that session: Grok gets the task and the message.
+    let (code, sent) = env.json(&["send", r["job"].as_str().unwrap(), "and more [[fake:args]]"]);
+    assert_eq!(code, 0, "{sent}");
+    assert!(sent["how"].as_str().unwrap().contains("new session"), "{sent}");
+    env.hufu(&["wait", sent["continued_as"].as_str().unwrap(), "--timeout", "60s"]).expect(0);
+    let (_, r) = env.json(&["result", sent["continued_as"].as_str().unwrap()]);
+    assert_eq!((&r["agent"]["adapter"], &r["state"]), (&json!("grok-cli"), &json!("succeeded")), "{r}");
+    let said = r["final_message"].as_str().unwrap();
+    assert!(said.contains("the first task") && said.contains("and more") && !said.contains("--resume"), "{said}");
+}
+
 #[test]
 fn a_cursor_agent_that_became_grok_build_is_named_as_such() {
     let env = Env::new("cursor-became-grok");

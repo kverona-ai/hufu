@@ -22,7 +22,7 @@ flowchart LR
         subgraph Installed["Installed and logged-in agents"]
             A1["codex"]
             A2["agy"]
-            A3["grok (Grok Build, and Cursor's CLI since 2026-11-30)"]
+            A3["grok (Grok Build, which Cursor became)"]
             A4["kimi"]
             A5["pi"]
             A6["claude"]
@@ -59,8 +59,8 @@ Hufu's.
 |---|---|---|
 | Codex | `npm install -g @openai/codex` | `codex login` |
 | Antigravity | Vendor installer | Run `agy` interactively once |
-| Grok Build (Cursor's CLI since 2026-11-30) | `curl -fsSL https://x.ai/cli/unified/install.sh \| bash`; Windows `irm https://x.ai/cli/unified/install.ps1 \| iex` | `grok login`, or set `XAI_API_KEY` |
-| Cursor (its own CLI) | `curl https://cursor.com/install -fsS \| bash`; after the move to Grok Build, `cursor-agent update --channel cursor` keeps it | `cursor-agent login`, or set `CURSOR_API_KEY` |
+| Grok Build (Cursor became it on 2026-11-30) | `curl -fsSL https://x.ai/cli/unified/install.sh \| bash`; Windows `irm https://x.ai/cli/unified/install.ps1 \| iex` | `grok login`, or set `XAI_API_KEY` |
+| Cursor's old CLI, only to keep using it | `curl https://cursor.com/install -fsS \| bash`, or `cursor-agent update --channel cursor` after a move to Grok Build | `cursor-agent login`, or set `CURSOR_API_KEY` |
 | Kimi Code | Vendor installer | `kimi login` |
 | Claude Code | Vendor installer | Run `claude` interactively once |
 | pi | `npm install -g --ignore-scripts @earendil-works/pi-coding-agent` (needs Node.js ≥ 22.19) | Provider API key in the environment |

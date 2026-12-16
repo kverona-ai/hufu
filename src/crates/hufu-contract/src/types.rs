@@ -735,6 +735,14 @@ pub trait Adapter: Send + Sync {
         self.probe(profile)
     }
 
+    /// The profile to use instead when this profile's agent has become another one, as Cursor's
+    /// CLI became Grok Build, and what to tell the user about it. Asked when a job is submitted
+    /// and when the agent is looked at, never for a plain listing. May start the program to ask
+    /// for its version. Must not prompt.
+    fn successor(&self, _profile: &Profile) -> Option<(Profile, String)> {
+        None
+    }
+
     /// What this profile can do. Static: must not start the agent.
     fn capabilities(&self, profile: &Profile) -> Capabilities;
 

@@ -74,6 +74,14 @@ struct Fit {
     warnings: Vec<String>,
 }
 
+/// The profile as it runs today: another one when its agent has become another agent.
+pub fn current(adapters: &dyn AdapterRegistry, profile: &Profile) -> (Profile, Option<String>) {
+    match adapters.get(&profile.adapter).and_then(|a| a.successor(profile)) {
+        Some((now, said)) => (now, Some(said)),
+        None => (profile.clone(), None),
+    }
+}
+
 /// Checks one profile against one task and works out the settings it would run with.
 fn fit(ctx: &Context, profile: &Profile, task: &TaskSpec, opts: &Options) -> Result<Fit> {
     let name = &profile.name;
@@ -301,6 +309,8 @@ pub fn prepare(ctx: &Context, task: &TaskSpec, opts: &Options) -> Result<JobSpec
     let mut usable: Vec<(Profile, Fit, capability::Resolved)> = Vec::new();
     let mut first_error: Option<HufuError> = None;
     for profile in candidates {
+        let (profile, moved) = current(ctx.adapters, &profile);
+        warnings.extend(moved);
         let checked = fit(ctx, &profile, task, opts).and_then(|f| {
             let cu = capability::resolve(ctx.config, ctx.adapters, &profile, &task.grants, task.computer_use.as_ref())?;
             Ok((f, cu))
@@ -602,6 +612,14 @@ pub fn resume(
     // The follow-up runs with the profile the session belongs to, as it is configured today.
     let profile_name = state.profile.clone();
     let profile = ctx.config.profile(&profile_name).cloned().unwrap_or_else(|| old.profile.clone());
+    let (profile, moved) = current(ctx.adapters, &profile);
+    if let Some(said) = &moved
+        && state.adapter != profile.adapter
+    {
+        return Err(HufuError::usage(format!(
+            "job `{previous}` left its session in an agent that is gone. {said}. Start a new job with the context it needs instead"
+        )));
+    }
     let caps = ctx.adapters.get(&profile.adapter).map(|a| a.capabilities(&profile));
     if !caps.map(|c| c.resume).unwrap_or(false) {
         return Err(HufuError::usage(format!("profile `{profile_name}` cannot resume a session")));
@@ -616,7 +634,7 @@ pub fn resume(
     spec.resume_session = Some(session.id);
     spec.parent = Some(previous.to_string());
     spec.depends_on = Vec::new();
-    spec.warnings = Vec::new();
+    spec.warnings = moved.into_iter().collect();
     // A capability grant does not carry over to a follow-up.
     spec.grants = Vec::new();
     spec.computer_use = None;
