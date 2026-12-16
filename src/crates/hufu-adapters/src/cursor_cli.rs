@@ -5,11 +5,12 @@
 //! runs `cursor-agent` when it exists, as Cursor's staff recommend, and otherwise checks that
 //! `agent` really is Cursor's before it calls it installed.
 //!
-//! Since 2026-11-30 there is also Grok Build, the successor Cursor points its users to. An update
-//! or Grok's unified installer can put Grok (`grok 2.x`) behind `cursor-agent` and `agent`. It even
-//! takes this adapter's arguments, but its tiers are not Cursor's, so Hufu checks the version
-//! before every run and does not start it as Cursor: the `grok` profile is there for that, and
-//! `cursor-agent update --channel cursor` brings Cursor's own CLI back, which is still released.
+//! Cursor became Grok Build on 2026-11-30, and Hufu's agent for it is `grok-cli`. This adapter is
+//! for machines that still have Cursor's old CLI, which Cursor went on releasing. An update or
+//! Grok's installer can put Grok behind `cursor-agent` and `agent`. Grok even takes this adapter's
+//! arguments, but its tiers are not Cursor's, so Hufu checks the version before every run and never
+//! starts Grok as Cursor. Where Cursor's CLI is gone and `grok` is there, a profile that sets
+//! nothing of Cursor's own becomes a Grok profile ([`CursorCli::successor`]).
 //!
 //! Print mode without `--force` is Cursor's own `workspace-write` boundary, unless the user's
 //! `cli-config.json` sets `approvalMode: unrestricted`, which makes print mode run everything as
@@ -26,13 +27,14 @@ use hufu_contract::{
 use serde_json::Value;
 
 use crate::common::{self, Collected};
+use crate::grok_cli::GrokCli;
 use crate::own_rules;
 
 const PRIMARY: &[&str] = &["cursor-agent"];
 const SHARED_NAME: &[&str] = &["agent"];
-const INSTALL: &str = "install Cursor CLI: `curl https://cursor.com/install -fsS | bash` (Windows: `irm 'https://cursor.com/install?win32=true' | iex`), then run `cursor-agent login`";
+const INSTALL: &str = "Cursor became Grok Build on 2026-11-30: install that (`curl -fsSL https://x.ai/cli/unified/install.sh | bash`; Windows: `irm https://x.ai/cli/unified/install.ps1 | iex`), run `grok login` and use the `grok` profile";
 const LOGIN: &str = "run `cursor-agent login`, or pass CURSOR_API_KEY through the profile's `env`";
-const UNIFIED: &str = "use the `grok` profile (Grok Build's CLI) or `grok-acp` instead; to keep Cursor's own CLI, run `cursor-agent update --channel cursor`";
+const MOVED: &str = "Cursor became Grok Build on 2026-11-30: use the `grok` profile (or `grok-acp`) instead; `cursor-agent update --channel cursor` brings Cursor's old CLI back";
 
 /// The command to run when the profile names none: `cursor-agent` if it is on PATH, else `agent`.
 fn default_cmd() -> &'static [&'static str] {
@@ -100,17 +102,43 @@ impl Adapter for CursorCli {
         };
         if common::grok_unified(&version) {
             return not_this(
-                format!("`{path}` is Grok Build's unified CLI ({version}), which can take over Cursor's command names"),
-                UNIFIED.into(),
+                format!("`{path}` is Grok Build's unified CLI ({version}), not Cursor's old CLI"),
+                MOVED.into(),
             );
         }
         if let Some(other) = common::foreign_agent(&version) {
-            return not_this(
-                format!("`{path}` is the {other} CLI ({version}), not Cursor's agent"),
-                format!("{INSTALL}; it also installs `cursor-agent`, which Hufu prefers"),
-            );
+            return not_this(format!("`{path}` is the {other} CLI ({version}), not Cursor's agent"), MOVED.into());
         }
         probe
+    }
+
+    /// Grok Build, when Cursor's own CLI is gone and `grok` is installed. A profile with settings
+    /// made for Cursor (a login directory, a model, arguments) stays what it is and says so when
+    /// it runs, because they mean something else to Grok or nothing.
+    fn successor(&self, profile: &Profile) -> Option<(Profile, String)> {
+        let plain = Profile {
+            name: String::new(),
+            description: None,
+            effort: None,
+            effort_fallback: Default::default(),
+            permission: None,
+            allow_full_access: false,
+            account: None,
+            env: Vec::new(),
+            ..profile.clone()
+        } == Profile { adapter: self.kind().into(), ..Profile::default() };
+        if !plain || self.probe(profile).installed {
+            return None;
+        }
+        let mut grok = Profile { adapter: GrokCli.kind().into(), ..profile.clone() };
+        grok.env.retain(|name| !name.starts_with("CURSOR_"));
+        GrokCli.probe(&grok).installed.then(|| {
+            let said = format!(
+                "Cursor became Grok Build: profile `{}` runs `grok`, with Grok's own login and models",
+                profile.name
+            );
+            (grok, said)
+        })
     }
 
     fn examine(&self, profile: &Profile) -> ProbeResult {
@@ -146,6 +174,7 @@ impl Adapter for CursorCli {
     fn capabilities(&self, profile: &Profile) -> Capabilities {
         let unrestricted = approves_everything(profile);
         let mut notes = vec![
+            "Cursor became Grok Build on 2026-11-30; this profile is for Cursor's old CLI, and `cursor-agent update --channel grok` moves to Grok Build (profile `grok`)".into(),
             "Cursor has no effort flag; pick reasoning strength through the model id (`cursor-agent models` lists them)".into(),
             "workspace-write is Cursor's own boundary: workspace edits are applied, commands outside its allow-list are rejected".into(),
         ];

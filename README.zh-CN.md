@@ -21,8 +21,8 @@
 advisor，正在和你对话的 Agent 也可以，哪怕虎符自己启动不了它，比如 Claude Desktop。任意其他 Agent
 都可以被派去执行任务。无论两端是哪些 Agent，用的都是同一份任务规格、同一组命令和同一种结果格式。
 
-虎符 1.3 可以驱动 Codex、Claude Code、Antigravity、Grok Build（2026 年 11 月 30 日起接替 Cursor
-的 CLI）、Cursor、Kimi Code、pi（以及通过 pi 接入的 OpenRouter、DeepSeek、Z.ai 等模型 API），以及任何
+虎符 1.3 可以驱动 Codex、Claude Code、Antigravity、Grok Build（Cursor 已于 2026 年
+11 月 30 日并入）、Kimi Code、pi（以及通过 pi 接入的 OpenRouter、DeepSeek、Z.ai 等模型 API），以及任何
 支持 Agent Client Protocol 的 Agent。它在 Linux、macOS、Windows 上都是一个自包含的程序，每个版本都
 带有六个平台的预编译程序。维护者已经在自己的 Mac 上实际使用虎符，调度真实登录的 Agent。
 
@@ -44,7 +44,7 @@ Agent 之外不向任何地方发送数据。
 
 ### 让你的 Agent 来安装
 
-这是安装虎符的首选方式。把下面这段话贴给你正在用的编码 Agent（Claude Code、Codex、Grok Build、Cursor、
+这是安装虎符的首选方式。把下面这段话贴给你正在用的编码 Agent（Claude Code、Codex、Grok Build、
 Kimi Code、Antigravity，或者其他任何能执行命令的 Agent）：
 
 ```text
@@ -127,7 +127,7 @@ flowchart LR
     subgraph Executors["谁干活"]
         E1["Codex"]
         E2["Antigravity"]
-        E3["Grok Build<br/>和 Cursor"]
+        E3["Grok Build"]
         E4["Kimi Code"]
         E5["Claude Code"]
         E6["pi → OpenRouter、<br/>DeepSeek、Z.ai、Kimi"]
@@ -157,7 +157,7 @@ flowchart LR
 | | |
 |---|---|
 | 🐯 **可插拔的指挥者** | advisor 和执行者是配置里的角色，不是写死的代码。同一个 Agent 这次做规划，下次可以去执行。advisor 也可以设成 `caller`：由你正在对话的 Agent 自己规划和复核，虎符负责执行。见[自己当 advisor 的 mission](#自己当-advisor-的-mission) |
-| 📜 **统一的任务规格** | 同一份 YAML 可以驱动 Codex、Antigravity、Grok Build、Cursor、Kimi Code、Claude Code、pi 和任何 ACP Agent |
+| 📜 **统一的任务规格** | 同一份 YAML 可以驱动 Codex、Antigravity、Grok Build、Kimi Code、Claude Code、pi 和任何 ACP Agent |
 | 👥 **多个执行者，多个账号** | 可以配置任意多个 profile，包括同一个 Agent 的多个账号。账号池可以故障切换或轮流使用。见[任务派给谁](#任务派给谁) |
 | 💬 **和运行中的作业对话** | 作业跑起来以后还能补充或纠正，就像在 Claude Code 工作时直接打字：消息并入当前这一轮，或者像按 Esc 那样打断它。不用另开作业，也不用把前因后果再讲一遍。见[作业运行中插话](#作业运行中插话) |
 | 💾 **作业不随会话消失** | 状态、日志和结果都在磁盘上。会话丢了，工作还在 |
@@ -235,29 +235,29 @@ capabilities:
 | Codex，经由它的 app server | `codex-app` | `codex app-server`，也就是 Codex IDE 插件用的协议；消息直接并入正在进行的一轮 | 全部三档 | `codex debug models` |
 | Claude Code（Anthropic） | `claude-cli` | `claude -p`，输入和输出都是流式 JSON | 全部三档 | 虎符抄录的 Claude Code 模型文档 |
 | Antigravity（Google） | `agy-cli` | `agy -p --output-format stream-json` | 全部三档 | `agy models` |
-| Grok Build（xAI），经典版 1.x 和统一版 2.x 都支持 | `grok-cli` | `grok -p --output-format streaming-json`，`dontAsk` 模式加显式放行规则和 Grok 自己的沙箱 | 全部三档（Windows 上为 `read-only`、`full-access`） | `grok models` |
-| Cursor，`cursor-agent` 仍是 Cursor 自己的 CLI 时 | `cursor-cli` | `cursor-agent -p --output-format stream-json` | 全部三档 | `cursor-agent models` |
+| Grok Build（xAI，Cursor 已并入），统一版 2.x 和经典版 1.x 都支持 | `grok-cli` | `grok -p --output-format streaming-json`，`dontAsk` 模式加显式放行规则和 Grok 自己的沙箱 | 全部三档（Windows 上为 `read-only`、`full-access`） | `grok models` |
 | Kimi Code（Moonshot） | `kimi-cli` | print 模式，可续接会话 | 仅 `full-access` | Kimi 的 `config.toml` |
 | pi，以及通过它接入的 OpenRouter、DeepSeek、Z.ai、Kimi、Qwen、MiniMax 等 | `pi` | RPC 模式 | `read-only`、`full-access` | `pi --list-models` |
-| Kimi Code、Antigravity、Grok Build、Cursor、Gemini CLI、OpenCode、Goose、Qwen Code 等 ACP Agent | `acp` | Agent Client Protocol v1，每一次权限请求都由虎符回答 | 标记为已核实之前只有 `full-access`，之后全部三档 | 会话里的模型选项 |
+| Kimi Code、Antigravity、Grok Build、Gemini CLI、OpenCode、Goose、Qwen Code 等 ACP Agent | `acp` | Agent Client Protocol v1，每一次权限请求都由虎符回答 | 标记为已核实之前只有 `full-access`，之后全部三档 | 会话里的模型选项 |
+| Cursor 旧版 CLI，机器上还装着时 | `cursor-cli` | `cursor-agent -p --output-format stream-json` | 全部三档 | `cursor-agent models` |
 | 其他任何程序 | `external` | 你自己写的适配器程序，走一个很小的 JSON 协议 | 由它自己声明 | 无 |
 
-每种都有现成的预设（`codex`、`codex-app`、`claude`、`agy`、`grok`、`cursor`、`kimi`、`pi`，以及走 ACP 的
-`kimi-acp`、`agy-acp`、`grok-acp`、`cursor-acp`），装好的 Agent 不用写配置就能用。`hufu agents` 列出你自己的 profile 能做
+每种都有现成的预设（`codex`、`codex-app`、`claude`、`agy`、`grok`、`kimi`、`pi`，走 ACP 的
+`kimi-acp`、`agy-acp`、`grok-acp`，以及给 Cursor 旧版 CLI 用的 `cursor`、`cursor-acp`），装好的 Agent 不用写配置就能用。`hufu agents` 列出你自己的 profile 能做
 什么，`hufu agents --probe` 还会检查是否已安装、已登录，`hufu models <profile>` 列出 Agent 自己提供的
 模型和思考强度档位。
 
 各适配器以 2026 年 12 月 15 日各 Agent 的官方文档、更新日志和公开源码为准。当天的改动在已安装的 Codex 和
-Antigravity 上用真实任务试过；Claude Code 和 Grok Build 1.x 只试了参数和登录检查；Kimi Code、pi、Cursor 和
+Antigravity 上用真实任务试过；Claude Code 和 Grok Build 1.x 只试了参数和登录检查；Kimi Code、pi 和
 Grok Build 2.x 只读了资料，没有实际运行。在这些改动之前，维护者在自己的 Mac 上用真实登录的 Agent
 把每个适配器都验证过。
 每个 Agent 支持什么、依据是什么，记录在[Agent 调研](doc/research/agent-landscape.md)里。
 
-**Cursor 和 Grok Build。** 2026 年 11 月 30 日起，Grok Build 接替了 Cursor 的 CLI，自动更新可能把
-`cursor-agent` 和 `agent` 指向它（`grok --version` 以 `2.` 开头）。不过 Cursor 自己的 CLI 仍在发布新版本。
-虎符每次运行前都会确认找到的是哪一个：如果是 Grok，`cursor` profile 会直接说明，并指向 `grok`
-profile，后者用 Grok Build 自己的参数驱动同一个程序。想换回 Cursor 自己的 CLI，运行
-`cursor-agent update --channel cursor`。
+**Cursor 现在就是 Grok Build。** 两者已于 2026 年 11 月 30 日合并，要用的 Agent 是 `grok`。原来的 `cursor`
+profile 照常可用：如果 Cursor 的旧版 CLI 已经没了、装的是 `grok`，虎符就用 Grok 来跑，参数、登录和模型都是
+Grok 自己的，并在结果里说明。如果这个 profile 写了 Cursor 专用的设置（`home`、`model` 或参数），虎符不会替你
+转过去，作业会失败并提示改用 `grok`。旧版 CLI 还在的机器上，这个 profile 和以前一样驱动它；运行
+`cursor-agent update --channel grok` 就能换成 Grok Build。
 
 **低于 `full-access` 的运行。** 无头运行时没有人能批准任何操作，所以虎符统一算好一次运行不经批准能做什么，
 再由各个适配器用各自 Agent 的方式告诉它。能接受单次运行规则的 Agent（Antigravity、Claude Code、macOS 和 Linux
@@ -271,7 +271,7 @@ Antigravity 还能在自己的沙箱里运行其他任何命令，所以编译�
 并让它把任务做完，每个作业最多三次；之后仍停在被拒操作上的，作业以 `permission_denied` 失败。`denied_actions` 里每个被拒的操作都会写明下次怎样放行，不管被拒的是
 哪个 Agent，都用虎符自己的说法，比如 `` `git log` in the profile's `allow_execute` ``。你在 Agent
 里自己保存的放行规则会叠加生效，虎符收窄不了，所以 `hufu doctor` 会列出其中超出 `read-only` 和
-`workspace-write` 范围的那些，涵盖 Codex、Antigravity、Claude Code、Grok Build 和 Cursor。Antigravity、Grok
+`workspace-write` 范围的那些，涵盖 Codex、Antigravity、Claude Code、Grok Build 和 Cursor 旧版 CLI。Antigravity、Grok
 Build 和 Kimi Code 作为已核实的 ACP Agent 使用时也会检查，因为它们按自己的规则放行的操作不会来问虎符。
 
 **工作区之外的更多目录。** `--add-dir <目录>`（任务文件或 `hufu_submit` 里写 `add_dirs`）让 Agent 在作业的权限
@@ -280,7 +280,7 @@ ACP Agent，以及声明了 `extra_dirs` 的适配器程序都可以用。
 
 ## 在任何 Agent 里使用
 
-`hufu setup` 会把虎符的 MCP 服务注册到 Claude Code、Codex、Grok Build、Cursor、Kimi Code 和 Antigravity
+`hufu setup` 会把虎符的 MCP 服务注册到 Claude Code、Codex、Grok Build、Kimi Code、Antigravity 和 Cursor
 （其他宿主可以用 `hufu setup --agent generic --print` 拿到配置片段）。接入后的 Agent 会多出 27 个
 工具：派发和跟踪作业、在作业运行中插话、查询各 Agent 的模型、运行 mission 或者自己当它的 advisor、清理磁盘，以及读取和
 修改虎符的配置，包括添加 profile 和账号池。
@@ -381,7 +381,7 @@ ACP Agent，以及声明了 `extra_dirs` 的适配器程序都可以用。
 | Grok Build | `off`（即 Grok 的 `none`）到 `max` | `--effort xhigh` | `--model grok-4.7` |
 | Kimi Code | `low` 到 `max` | `KIMI_MODEL_THINKING_EFFORT=xhigh` | `-m kimi-code/k3` |
 | pi | `off` 到 `max` | `--thinking xhigh` | `--model <服务商的模型 id>` |
-| Cursor（它自己的 CLI） | 没有 | 不传；思考强度通过模型 id 来选 | `--model <id>` |
+| Cursor 旧版 CLI | 没有 | 不传；思考强度通过模型 id 来选 | `--model <id>` |
 | ACP Agent | 会话建立时 Agent 自己公布的那些 | 一个会话选项 | 一个会话选项 |
 
 三条规则：
@@ -584,7 +584,7 @@ $ hufu send --queue j_7k2m9x4qpd "after that, update the changelog"
 | Agent | 消息怎样送到 |
 |---|---|
 | Claude Code、pi、用 `codex-app` profile 的 Codex、ACP Agent | 直接送进正在运行的 Agent：Claude Code 的流式输入、pi 的 RPC 模式、Codex app server 的 `turn/steer` 和 `turn/interrupt`、ACP 会话的下一条 prompt |
-| 用 `codex` profile 的 Codex、Antigravity、Grok Build、Cursor | 虎符在当前工具调用结束后像按 Ctrl-C 一样停下 Agent，再带着消息续接它的会话 |
+| 用 `codex` profile 的 Codex、Antigravity、Grok Build、Cursor 旧版 CLI | 虎符在当前工具调用结束后像按 Ctrl-C 一样停下 Agent，再带着消息续接它的会话 |
 | print 模式的 Kimi Code | 它没法续接被停下的会话，所以打断时会带着任务和全部消息重新开始；文件里的工作保留 |
 
 - 作业还没开始时发的消息，会并入它的 prompt。作业已经结束后发的消息，会在一个新作业里接着做，

@@ -574,8 +574,13 @@ pub fn presets() -> BTreeMap<String, Profile> {
         &|_| {},
     );
     add("agy", "agy-cli", "Antigravity CLI with its default model", &|_| {});
-    add("cursor", "cursor-cli", "Cursor agent, headless CLI (Cursor's own CLI, not Grok Build)", &|_| {});
-    add("grok", "grok-cli", "Grok Build CLI (`grok`), which also runs Cursor's agent since 2026-11-30", &|_| {});
+    add("grok", "grok-cli", "Grok Build (`grok`), which Cursor became on 2026-11-30", &|_| {});
+    add(
+        "cursor",
+        "cursor-cli",
+        "Cursor's old CLI; runs `grok` where that is gone, since Cursor became Grok Build",
+        &|_| {},
+    );
     add("claude", "claude-cli", "Claude Code, headless CLI", &|_| {});
     add("kimi", "kimi-cli", "Kimi Code print mode (full-access only)", &|_| {});
     add("pi", "pi", "pi with its default model (read-only or full-access)", &|_| {});
@@ -596,7 +601,7 @@ pub fn presets() -> BTreeMap<String, Profile> {
             p.vars.insert("GROK_DISABLE_AUTOUPDATER".into(), "1".into());
         },
     );
-    add("cursor-acp", "acp", "Cursor agent over ACP", &|p| {
+    add("cursor-acp", "acp", "Cursor's old CLI over ACP; Cursor became Grok Build (`grok-acp`)", &|p| {
         p.command = vec!["cursor-agent".into(), "acp".into()];
         p.auth_method = Some("cursor_login".into());
         p.env = vec!["CURSOR_API_KEY".into()];

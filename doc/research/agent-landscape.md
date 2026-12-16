@@ -180,7 +180,12 @@ Source: `cursor.com/docs/cli/headless`, `…/reference/parameters`, `…/acp`, `
 were on 2026-11-20, Cursor's forum, and the install script, which names the current version
 (2026.12.14). Evidence ✅ unless marked.
 
-**Cursor still releases its own CLI.** Grok Build 2 is its successor and the documentation moved
+**Cursor is Grok Build now** ✅ (read on 2026-12-16): `cursor.com/changelog` is headed "Cursor is now
+Grok Build", the CLI's documentation redirects to `docs.grok.com`, and `docs.grok.com/build/whats-new`
+gives `cursor-agent update --channel grok` as the way over. No page names an end of support for the
+old CLI.
+
+**Cursor still releases its old CLI.** Grok Build 2 is its successor and the documentation moved
 there, but `cursor.com/install` installs a Cursor CLI built on 2026-12-14. No official description
 of its changes after 2026-11-20 was found, the program is closed source, and it was not run.
 
@@ -688,7 +693,7 @@ The 2026-12-15 refresh corrected these points:
 | Claude Code's plan mode denies every command that would ask | A classifier may approve it where auto mode is available | Read-only runs turn `useAutoModeDuringPlan` off |
 | Grok's `streaming-json` events and exit codes are not documented | The guide shipped with the CLI describes them | The `grok` adapter reads the stream, so a job shows its tool calls and its denials |
 | Grok denies every shell command below `full-access` | It lets a fixed list through in every mode, and rules that end in ` *` match whole words | Allowed commands become rules on macOS and Linux; `mkdir` and `touch` are denied on Windows at `read-only` |
-| Cursor's CLI became Grok Build | Cursor still releases its own CLI | `cursor-cli` stays; its version is checked before every run |
+| Cursor's CLI became Grok Build | Right, and Cursor still releases the old CLI (2026.12.15) | The agent is `grok`. `cursor-cli` stays for the old CLI, its version is checked before every run, and a plain `cursor` profile runs `grok` where the old CLI is gone |
 | An ACP login method that is not `terminal` needs nobody | Some open a browser, or replace the saved login | Only methods known to need nobody are called |
 | An ACP agent goes on after a rejected request | OpenCode, Grok and Qwen Code end the turn | The turn is reported unfinished, and the runner continues the session |
 | pi's only tool that reads is `read` | `grep`, `find` and `ls` read as well | Read-only jobs can search and list |

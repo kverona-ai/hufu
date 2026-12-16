@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.3 as implemented |
-| **Last updated** | 2026-12-15 (which adapters take `add_dirs` and `allow_execute`, `session_usage` in the result, section 7.2); 2026-12-15 (a mission's report is written before its final state is saved, and an answered question is not returned again, sections 9.5 and 9.7); 2026-12-14 (an interrupt stays an interrupt when a tool call ends first, section 8.1; taking and withdrawing a message take turns under a lock, section 8.1; `add_dirs` in the task spec; runs below `full-access` the same for every agent: the run request's allowed commands, a note for agents that stop at approvals, unfinished turns continued by the runner, section 8.1, and `allow` on denied actions; `allow_execute` for every adapter with command rules; change lists read the repositories inside a plain directory; shared-workspace warning; daemon log lines; `hufu logs -f` reads only what was added; MCP: every call on its own thread with a gate of eight, a lock for configuration writes, slow calls as tasks, `pollIntervalMs: 1000`); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
+| **Last updated** | 2026-12-16 (a profile whose agent became another one, `Adapter::successor`, section 15); 2026-12-15 (which adapters take `add_dirs` and `allow_execute`, `session_usage` in the result, section 7.2); 2026-12-15 (a mission's report is written before its final state is saved, and an answered question is not returned again, sections 9.5 and 9.7); 2026-12-14 (an interrupt stays an interrupt when a tool call ends first, section 8.1; taking and withdrawing a message take turns under a lock, section 8.1; `add_dirs` in the task spec; runs below `full-access` the same for every agent: the run request's allowed commands, a note for agents that stop at approvals, unfinished turns continued by the runner, section 8.1, and `allow` on denied actions; `allow_execute` for every adapter with command rules; change lists read the repositories inside a plain directory; shared-workspace warning; daemon log lines; `hufu logs -f` reads only what was added; MCP: every call on its own thread with a gate of eight, a lock for configuration writes, slow calls as tasks, `pollIntervalMs: 1000`); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
 | **Related** | [Architecture](../architecture/architecture.md), [Adapter contract](adapter-contract.md), [Requirements](../requirements/requirements.md), [User guide](../guide/user-guide.md) |
 
 This document turns the [architecture](../architecture/architecture.md) into concrete formats and
@@ -862,9 +862,15 @@ more.
 
 ## 15. Setup and health
 
+- **An agent that became another one.** `submit::current` asks the adapter (`Adapter::successor`)
+  whether a profile's agent has been replaced, as Cursor's CLI was by Grok Build, and goes on with
+  the profile it returns, under the same name and with a warning. A submission, a follow-up, `hufu
+  models`, `hufu doctor` and `hufu agents --probe` ask; a plain listing does not, because the answer
+  may take a `--version`. A follow-up in a session of the agent that is gone is refused. `hufu init`
+  does not ask, so one program is found as one agent.
 - **`hufu init`** looks for each preset's program on `PATH`, writes a commented `config.yaml`
   naming what it found, and picks default roles: the advisor is the first agent found, looking in
-  the order `codex`, `claude`, `agy`, `grok`, `cursor`, `kimi`, `pi`, and the executors are all the agents
+  the order `codex`, `claude`, `agy`, `grok`, `kimi`, `pi`, `cursor` (Cursor's old CLI), and the executors are all the agents
   found. With no agent found it writes nothing (`action: skipped`, exit code `10`), so that the
   next run, after an agent is installed, writes a complete file; an existing file is always kept,
   and a file naming no agent would otherwise need `--force` to be refreshed. `--force` writes the

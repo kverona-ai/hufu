@@ -84,7 +84,9 @@ pub fn doctor(home: &Home, loaded: &Loaded, adapters: &dyn AdapterRegistry, vers
                 let roles = views.iter().find(|v| &v.name == name).map(|v| v.roles.clone()).unwrap_or_default();
                 let builtin = loaded.builtin.contains(name);
                 scope.spawn(move || {
-                    let probe = adapters.get(&profile.adapter).map(|a| a.examine(profile)).unwrap_or_default();
+                    let (profile, moved) = submit::current(adapters, profile);
+                    let mut probe = adapters.get(&profile.adapter).map(|a| a.examine(&profile)).unwrap_or_default();
+                    probe.detail = moved.or(probe.detail);
                     ProfileCheck {
                         name: name.clone(),
                         adapter: profile.adapter.clone(),
@@ -97,7 +99,7 @@ pub fn doctor(home: &Home, loaded: &Loaded, adapters: &dyn AdapterRegistry, vers
                         detail: probe.detail,
                         hint: probe.hint,
                         warnings: probe.warnings,
-                        missing_env: submit::missing_env(profile),
+                        missing_env: submit::missing_env(&profile),
                     }
                 })
             })

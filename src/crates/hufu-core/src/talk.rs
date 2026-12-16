@@ -145,6 +145,7 @@ fn continue_job(ctx: &Context, previous: &str, note: Note) -> Result<Sent> {
     let old = store::load_spec(ctx.home, previous)?;
     let state = store::load_state(ctx.home, previous)?;
     let profile = ctx.config.profile(&state.profile).cloned().unwrap_or_else(|| old.profile.clone());
+    let (profile, moved) = submit::current(ctx.adapters, &profile);
     let mut spec = old.clone();
     spec.id = new_id("j");
     spec.title = title_from_prompt(&note.text);
@@ -156,7 +157,7 @@ fn continue_job(ctx: &Context, previous: &str, note: Note) -> Result<Sent> {
     spec.parent = Some(previous.to_string());
     spec.continues = Some(previous.to_string());
     spec.depends_on = Vec::new();
-    spec.warnings = Vec::new();
+    spec.warnings = moved.into_iter().collect();
     // A capability grant does not carry over to a follow-up.
     spec.grants = Vec::new();
     spec.computer_use = None;

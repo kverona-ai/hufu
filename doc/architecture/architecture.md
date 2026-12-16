@@ -50,7 +50,6 @@ flowchart LR
         CX["Codex"]
         AG["Antigravity"]
         GB["Grok Build"]
-        CU["Cursor"]
         KI["Kimi Code"]
         PI["pi"]
         ETC["Any ACP agent"]
@@ -62,7 +61,6 @@ flowchart LR
     CORE -->|"adapters"| CX
     CORE --> AG
     CORE --> GB
-    CORE --> CU
     CORE --> KI
     CORE --> PI
     CORE --> ETC
