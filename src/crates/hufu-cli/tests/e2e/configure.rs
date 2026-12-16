@@ -777,7 +777,7 @@ fn a_plain_cursor_profile_runs_grok_once_cursor_is_gone() {
 
     // Cursor's old CLI is there: the profile is its own.
     program("cursor-agent", "cursor", "2026.12.15-99da7c2");
-    let (code, r) = env.run(&["-a", "cursor", "x"]);
+    let (code, r) = env.run(&["-a", "cursor", "the first task"]);
     assert_eq!((code, &r["agent"]["adapter"]), (0, &json!("cursor-cli")), "{r}");
     assert!(strings(&r["warnings"]).is_empty(), "{r}");
     // It is replaced by Grok: the session it left cannot be continued there.
@@ -785,6 +785,15 @@ fn a_plain_cursor_profile_runs_grok_once_cursor_is_gone() {
     let refused = env.hufu(&["resume", r["job"].as_str().unwrap(), "more"]);
     assert_eq!(refused.code, 2, "{}", refused.stderr);
     assert!(refused.stderr.contains("Cursor became Grok Build"), "{}", refused.stderr);
+    // A message goes on without that session: Grok gets the task and the message.
+    let (code, sent) = env.json(&["send", r["job"].as_str().unwrap(), "and more [[fake:args]]"]);
+    assert_eq!(code, 0, "{sent}");
+    assert!(sent["how"].as_str().unwrap().contains("new session"), "{sent}");
+    env.hufu(&["wait", sent["continued_as"].as_str().unwrap(), "--timeout", "60s"]).expect(0);
+    let (_, r) = env.json(&["result", sent["continued_as"].as_str().unwrap()]);
+    assert_eq!((&r["agent"]["adapter"], &r["state"]), (&json!("grok-cli"), &json!("succeeded")), "{r}");
+    let said = r["final_message"].as_str().unwrap();
+    assert!(said.contains("the first task") && said.contains("and more") && !said.contains("--resume"), "{said}");
 }
 
 #[test]

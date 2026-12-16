@@ -811,12 +811,14 @@ fn drive(shared: &Shared, sink: &JobSink, spec: &JobSpec, config: &Config, adapt
 
 /// What a continuation runs once the job it continues has ended: that job's session when it left
 /// one this profile can continue, else a fresh start with the task, every message since and this
-/// one; and in the place that job worked.
+/// one; and in the place that job worked. A session is the agent's that made it, so a profile that
+/// runs another agent by now starts afresh.
 fn continuation(home: &Home, adapters: &dyn AdapterRegistry, spec: &JobSpec, previous: &str) -> JobSpec {
     let mut next = spec.clone();
     let session = store::load_result(home, previous).ok().flatten().and_then(|r| r.session).filter(|s| s.resumable);
+    let same = store::load_state(home, previous).is_ok_and(|s| s.adapter == spec.profile.adapter);
     let can = adapters.get(&spec.profile.adapter).map(|a| a.capabilities(&spec.profile).resume).unwrap_or(false);
-    match session.filter(|_| can) {
+    match session.filter(|_| can && same) {
         Some(s) => next.resume_session = Some(s.id),
         None => {
             let (task, mut notes) = talk::history(home, previous);

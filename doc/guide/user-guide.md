@@ -147,7 +147,8 @@ went in but `hufu doctor` then reports a problem, the document says `"updated": 
   Cursor's old CLI. Where that is gone and `grok` is installed, a `cursor` profile that sets no
   `home`, `model`, `command`, arguments or variables of its own runs `grok`, with Grok's login,
   models, effort levels and tiers, and the job's `warnings` say so. The result names the adapter
-  that ran (`grok-cli`). A session from the old CLI cannot be continued in Grok. `cursor-acp` is not
+  that ran (`grok-cli`). A session from the old CLI cannot be continued in Grok: `hufu resume` refuses, and
+  `hufu send` to such a finished job starts a new session with the task and every message. `cursor-acp` is not
   turned over, because "verified" was said of another program: use `grok-acp`.
 - A **pool** is a set of profiles that can stand in for each other, typically several accounts.
 - A **task** is what you ask for. Once submitted it is a **job**, which runs in the background and

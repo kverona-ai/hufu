@@ -866,7 +866,9 @@ more.
   whether a profile's agent has been replaced, as Cursor's CLI was by Grok Build, and goes on with
   the profile it returns, under the same name and with a warning. A submission, a follow-up, `hufu
   models`, `hufu doctor` and `hufu agents --probe` ask; a plain listing does not, because the answer
-  may take a `--version`. A follow-up in a session of the agent that is gone is refused. `hufu init`
+  may take a `--version`. `hufu resume` in a session of the agent that is gone is
+  refused; a message to such a job starts a new session with the task and every message, as it does
+  whenever the profile runs another adapter than the job did. `hufu init`
   does not ask, so one program is found as one agent.
 - **`hufu init`** looks for each preset's program on `PATH`, writes a commented `config.yaml`
   naming what it found, and picks default roles: the advisor is the first agent found, looking in
