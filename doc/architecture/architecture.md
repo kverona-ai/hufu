@@ -256,6 +256,10 @@ agent (Claude Code's streamed input, pi's RPC mode, Codex's app server, the ACP 
 stopping the agent at a tool-call boundary and continuing its session, or as the next turn. A job
 is then a run of turns in one session, with one time limit, one result and one tally check.
 
+The one thing a job can wait for is the answer to a question of its agent, when the task has
+`approvals: ask`, and only for a limited time ([ADR-0016](../adr/0016-the-requester-can-answer-approvals.md)).
+The question and the answer are files in the store, too.
+
 A job never waits for messages. When a turn ends with none waiting, the runner closes the inbox and
 looks once more; a sender that finds it closed takes its message back and starts a job that
 continues the session instead. Both sides move the same file, so each message is delivered exactly

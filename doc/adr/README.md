@@ -21,6 +21,7 @@ later reversed is marked *Superseded* and links to its replacement.
 | [0013](0013-self-update-with-system-tools.md) | Hufu updates itself with the system's download and archive tools, and checks the result itself | Accepted |
 | [0014](0014-the-caller-can-advise-a-mission.md) | The caller can advise a mission: `roles.advisor: caller` | Accepted |
 | [0015](0015-talking-to-a-running-job.md) | A running job takes messages, delivered the way each agent can take them | Accepted |
+| [0016](0016-the-requester-can-answer-approvals.md) | The requester can answer an agent's approval requests, when the task says so | Accepted |
 
 **Status values:** *Proposed* (written, waiting for the project owner), *Accepted*, *Superseded*.
 Records 0001, 0002, 0004 and 0005 restate conclusions of the scoping discussion that started the
@@ -31,7 +32,8 @@ implementation and change parts of earlier documents; each says which. Record 00
 `hufu update` was added at the project owner's request. Record 0014 followed the project owner's
 request to make the agent they command from, Claude Desktop, the advisor. Record 0015 followed the
 project owner's request that a job take corrections and additions while it runs, as Claude Code
-does, with Hufu adapting the delivery to each agent.
+does, with Hufu adapting the delivery to each agent. Record 0016 followed the project owner's request
+to support the agents' features that a comparison of 2026-12-24 had found.
 
 ## Template
 

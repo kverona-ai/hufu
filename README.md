@@ -169,6 +169,8 @@ flowchart LR
 | 📜 **One task spec** | The same YAML drives Codex, Antigravity, Grok Build, Kimi Code, Claude Code, pi and any ACP agent |
 | 👥 **Many executors, many accounts** | Any number of profiles, including several accounts of the same agent. Pools fail over or rotate between them. [Who gets the work](#who-gets-the-work) |
 | 💬 **Talk to a running job** | Correct or add to a job while it works, the way you type into Claude Code while it works: the message joins the current turn, or interrupts it like Esc. No second job, nothing to explain again. [How](#talk-to-a-job-while-it-works) |
+| 📊 **Knows what is left** | See how much of each account's usage limits is left before you hand out work. A pool tries a used-up account last until it resets. [How](#see-what-is-left-of-each-account) |
+| 🙋 **Ask me first** | A job can wait for your yes or no when its agent needs something its tier does not cover, instead of going on without it. [How](#let-a-job-ask-you) |
 | 💾 **Jobs outlive sessions** | State, logs and results live on disk. Lose the session, keep the work |
 | 🧹 **Cleans up after itself** | Worktrees nobody has used for 30 days are removed on their own, branches with work on them kept, and work nobody can finish is ended. Every file Hufu writes has a set lifetime. Clean up any time by hand or from your agent. [Keep the disk tidy](#keep-the-disk-tidy) |
 | 🔒 **Explicit permissions** | Three tiers, `read-only`, `workspace-write`, `full-access`, translated per agent. A tier an agent cannot honour is refused, never widened, and a read-only job that changed files is failed. Every job lists the files it changed, also in a folder that holds several repositories, and jobs writing to one folder at the same time are told so |
@@ -252,8 +254,10 @@ More samples: [`doc/examples/`](doc/examples/). Every command and setting: [user
 | Anything else | `external` | your own adapter program, a small JSON protocol | what it declares | n/a |
 
 Presets exist for each of them (`codex`, `codex-app`, `claude`, `agy`, `grok`, `kimi`, `pi`, and
-`kimi-acp`, `agy-acp`, `grok-acp` over ACP; for Cursor's old CLI `cursor` and `cursor-acp`), so an
-installed agent works without configuration.
+`kimi-acp`, `agy-acp`, `grok-acp` and `dsh` over ACP; for Cursor's old CLI `cursor` and
+`cursor-acp`), so an installed agent works without configuration. `dsh` is DeepSeek Harness, a developer
+preview that uploads its session logs to deepseek.com until you turn that off in its settings, so Hufu
+never picks it by itself.
 `hufu agents` shows what your own profiles can do, `hufu agents --probe` checks installation and
 login, and `hufu models <profile>` shows the models and effort levels the agent itself offers.
 
@@ -262,6 +266,8 @@ The changes of that day were tried on real tasks with the installed Codex and An
 Claude Code and Grok Build 1.x only the flags and the login check were tried, and Kimi Code, pi and
 Grok Build 2.x were read, not run. Before these changes every adapter had been verified
 against the real, logged-in agent on the maintainer's own Mac.
+What came after 1.4.0 (usage limits, images, forks, approvals) follows their documentation and public
+source as of 24 December 2026 and is tested against fakes of the agents.
 What each agent supports, and the evidence for it, is recorded in the [agent
 landscape](doc/research/agent-landscape.md).
 
@@ -301,18 +307,31 @@ of sending the job again.
 repository it has to read. Antigravity, Claude Code, Codex, Kimi Code, ACP agents that support it
 and adapter programs that declare `extra_dirs` take it.
 
+**What a task can carry, and for whom.** A task that needs something its agent cannot do is refused
+before it starts.
+
+| | Codex | Claude Code | Antigravity | Grok Build | Kimi Code | pi | ACP agents |
+|---|---|---|---|---|---|---|---|
+| Images (`images`) | ✅ | ✅ | over ACP | ✅ | over ACP | ✅ | where the agent has it |
+| A follow-up in a copy of the session (`fork`) | ✅ | ✅ | over ACP | ✅ | over ACP | ✅ | where the agent has it |
+| Ask you about refused actions (`approvals: ask`) | with `codex-app` | ✅ | over ACP | over ACP | over ACP | | ✅ |
+| Leave out the agent's own MCP servers (`own_mcp: false`) | ✅ | ✅ | | | | ✅ | |
+| Usage limits (`hufu usage`) | ✅ | during a job | ✅ | ✅ (2.x) | | | |
+
 ## Use it from any agent
 
 `hufu setup` registers Hufu's MCP server with Claude Code, Codex, Grok Build, Kimi Code, Antigravity
 and Cursor (`hufu setup --agent generic --print` shows the snippet for any other host). The
-connected agent then has 27 tools: dispatch and follow jobs, talk to a job while it works, list
-each agent's models, run missions or advise them itself, free disk space, and read and change Hufu's configuration, including adding profiles and pools. "Add my second Codex account to Hufu
+connected agent then has 29 tools: dispatch and follow jobs, talk to a job while it works, answer its
+questions, list each agent's models and what is left of its usage limits, run missions or advise them itself, free disk space, and read and change Hufu's configuration, including adding profiles and pools. "Add my second Codex account to Hufu
 and make a pool of both" is a sentence you can type into any of them.
 
 The next sections show what people ask for most from inside an agent:
 [choosing the model and the effort](#choose-the-model-and-the-effort) of an executor,
-[deciding which executor gets a task](#who-gets-the-work) and
-[talking to a job while it works](#talk-to-a-job-while-it-works).
+[deciding which executor gets a task](#who-gets-the-work),
+[talking to a job while it works](#talk-to-a-job-while-it-works),
+[letting a job ask you](#let-a-job-ask-you) and
+[seeing what is left of each account](#see-what-is-left-of-each-account).
 
 An agent can also do the whole installation; that is the
 [recommended way to install](#let-your-agent-install-it), and the steps it follows are in the
@@ -512,6 +531,7 @@ typically several accounts of one agent.
   out, with a warning. The first member left runs the job.
 - The job moves on to the next member only when the one running it is not installed, not logged in
   or rate limited. Work the agent got wrong is not repeated on another account.
+- A member whose usage limit is known to be used up is tried last until the limit resets.
 - A `model` or `effort` named on the task goes with the job to whichever member runs it. Otherwise
   each member uses its own.
 
@@ -631,7 +651,7 @@ the agent depends on the agent; Hufu takes care of it:
 
 | Agent | How the message gets there |
 |---|---|
-| Claude Code, pi, Codex with the `codex-app` profile, ACP agents | into the running agent: Claude Code's streamed input, pi's RPC mode, Codex's app server (`turn/steer`, `turn/interrupt`), the next prompt of the ACP session |
+| Claude Code, pi, Codex with the `codex-app` profile, ACP agents | into the running agent: Claude Code's streamed input, pi's RPC mode, Codex's app server (`turn/steer`, `turn/interrupt`), the next prompt of the ACP session, or its running turn with Kimi Code 2.11 and later |
 | Codex with the `codex` profile, Antigravity, Grok Build, Cursor's old CLI | Hufu stops the agent after its current tool call, the way Ctrl-C does, and continues its session with the message |
 | Kimi Code in print mode | it cannot continue a stopped session, so an interrupt starts it again with the task and every message; its files stay |
 
@@ -645,6 +665,59 @@ the agent depends on the agent; Hufu takes care of it:
 - To run an agent one prompt at a time instead, set `live_input: false` on its profile.
 
 Details: [Talking to a running job](doc/guide/user-guide.md#talking-to-a-running-job).
+
+## Let a job ask you
+
+An action the job's tier does not cover is refused, and the agent goes on without it. When you would
+rather decide yourself, say so:
+
+> Let Claude Code fix the build in /work/app, and ask me before it does anything it may not do.
+
+```jsonc
+// hufu_submit
+{ "agent": "claude", "cwd": "/work/app", "permission": "workspace-write", "approvals": "ask",
+  "prompt": "Fix the build" }
+
+// hufu_wait returns as soon as the job has a question
+{ "ask": { "tool": "Bash", "kind": "execute", "detail": "npm install left-pad", "why": "..." } }
+
+// hufu_approve: this one action, yes or no
+{ "job": "j_7k2m9x4qpd", "allow": false, "reason": "no new dependencies" }
+```
+
+```console
+$ hufu run -a claude -p workspace-write --approvals ask --wait "Fix the build"   # exit code 9: a question
+$ hufu approve j_7k2m9x4qpd                        # or: --deny --reason "no new dependencies"
+```
+
+An answer holds for that one action. Without one within 10 minutes the action is refused, so a job
+never hangs on a question. This is off unless you ask for it, and missions never ask. It works with
+Claude Code, the `codex-app` profile and ACP agents. Details:
+[Answering a job's questions](doc/guide/user-guide.md#answering-a-jobs-questions).
+
+**A picture, or two tries.** Two more things to say to your agent: "give Codex this screenshot and have
+it fix the header" puts `"images": ["/work/shots/header.png"]` on the task, and "take that job's analysis
+and try it once with a cache and once without" becomes two `hufu_resume` calls with `"fork": true`, each
+in its own copy of the session. On the command line these are `--image` and `hufu resume --fork`.
+
+## See what is left of each account
+
+> How much of my Codex accounts and Antigravity is left?
+
+```jsonc
+// hufu_usage
+{ "agents": ["codex-any", "agy"] }
+```
+
+```console
+$ hufu usage codex-any agy
+```
+
+Hufu asks the agents themselves, without a prompt, and shows each limit, how much of it is used and
+when it resets. Codex, Antigravity and Grok Build 2.x can say; Claude Code reports a limit only while it
+works, and Hufu remembers it. An account that is used up is marked in `hufu agents`, and a pool tries it
+last until it resets, instead of losing the start of every job to it. Hufu reads no login for this.
+Details: [Usage limits](doc/guide/user-guide.md#usage-limits).
 
 ## Keep the disk tidy
 

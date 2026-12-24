@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.4 as implemented. Per-agent details follow each vendor's documentation, release notes and, where it is public, source code as read on 2026-12-15: Codex 0.177.4, Antigravity 1.5.31, Claude Code 2.1.347, Grok Build 1.0.112 (unified line 2.0.21), Cursor 2026.12.14, Kimi Code 2.10.0, pi 1.10.0, ACP v1.25.0 and MCP 2026-07-28. Codex, Antigravity (print and ACP mode) and the flags of Claude Code were tried on the real programs, Claude Code without a model run; of Grok 1.0.112 only the flags and the login answer over ACP were checked. Grok 2.x, Cursor, Kimi Code and pi were not run: what this document says about them comes from source code and documentation. Before these changes every adapter had been verified against the real, logged-in agent on the maintainer's own Mac |
-| **Last updated** | 2026-12-24 (failed tool calls and `tool_failures`, sections 1 and 1.1; Codex's approval reviewer pinned, section 5.1; Claude Code's 5.6 models; read again: Codex 0.180.0, Antigravity 1.6.3, Claude Code 2.1.357, Grok Build 1.0.119, Kimi Code 2.10.2 and pi 1.11.0, none of them run); 2026-12-16 (Cursor is Grok Build now: `successor`, sections 1 and 5.3); 2026-12-15 (every adapter brought in line with the agents' current releases, section 5: `sandboxed_commands`, `examine` beside `probe`, `inactivity`, `session_usage`, allowed commands joined with `&&`, refusals that end an ACP turn, effort for Kimi's logged-in models, Grok's streaming output); 2026-12-15 (rules in an agent's own settings, for every agent whose files Hufu can read, section 3.4: the shared classifier and readers in `own_rules`, and warnings for Codex, Grok Build, Cursor and verified ACP profiles beside Antigravity and Claude Code); 2026-12-14 (`ProbeResult::warnings` for what an agent's own settings allow that Hufu cannot narrow, shown by `hufu doctor`; headless runs below `full-access` as one layer for every agent, section 3.3: `Capabilities::command_rules` and `stops_at_approval`, `RunRequest::allowed_commands`, `RunOutcome::unfinished` continued by the runner, `DeniedAction::allow` in Hufu's terms; Antigravity `command(...)` rules in a per-run `--settings`, Claude Code `--allowedTools` rules, ACP answers by the run's allowed commands at both lower tiers, adapter programs get `add_dirs` and `allowed_commands`; `RunRequest::add_dirs` and `Capabilities::extra_dirs` for `--add-dir`); 2026-12-09 (status for 1.3, which changes no adapter; 2026-12-08: messages to a running job: `live_input`, `resume_after_stop`, the mailbox and the `redirect` cancel reason; Claude Code with streamed input, pi in RPC mode, the new `codex-app` adapter for Codex's app server; 2026-12-07: Grok Build adapter `grok-cli` and preset `grok-acp`; Cursor's move to Grok Build detected; Codex lower tiers pin `approval_policy="never"`; Claude Code Fable 5.2; ACP `speed` option and auth methods tried in order) |
+| **Last updated** | 2026-12-24 (usage limits, images, forks, questions to the requester and runs without the agent's own MCP servers: sections 1, 1.1, 1.3 and 5; prompts of Grok Build and Kimi Code in a file; steering over ACP; a `dsh` preset); 2026-12-24 (failed tool calls and `tool_failures`, sections 1 and 1.1; Codex's approval reviewer pinned, section 5.1; Claude Code's 5.6 models; read again: Codex 0.180.0, Antigravity 1.6.3, Claude Code 2.1.357, Grok Build 1.0.119, Kimi Code 2.10.2 and pi 1.11.0, none of them run); 2026-12-16 (Cursor is Grok Build now: `successor`, sections 1 and 5.3); 2026-12-15 (every adapter brought in line with the agents' current releases, section 5: `sandboxed_commands`, `examine` beside `probe`, `inactivity`, `session_usage`, allowed commands joined with `&&`, refusals that end an ACP turn, effort for Kimi's logged-in models, Grok's streaming output); 2026-12-15 (rules in an agent's own settings, for every agent whose files Hufu can read, section 3.4: the shared classifier and readers in `own_rules`, and warnings for Codex, Grok Build, Cursor and verified ACP profiles beside Antigravity and Claude Code); 2026-12-14 (`ProbeResult::warnings` for what an agent's own settings allow that Hufu cannot narrow, shown by `hufu doctor`; headless runs below `full-access` as one layer for every agent, section 3.3: `Capabilities::command_rules` and `stops_at_approval`, `RunRequest::allowed_commands`, `RunOutcome::unfinished` continued by the runner, `DeniedAction::allow` in Hufu's terms; Antigravity `command(...)` rules in a per-run `--settings`, Claude Code `--allowedTools` rules, ACP answers by the run's allowed commands at both lower tiers, adapter programs get `add_dirs` and `allowed_commands`; `RunRequest::add_dirs` and `Capabilities::extra_dirs` for `--add-dir`); 2026-12-09 (status for 1.3, which changes no adapter; 2026-12-08: messages to a running job: `live_input`, `resume_after_stop`, the mailbox and the `redirect` cancel reason; Claude Code with streamed input, pi in RPC mode, the new `codex-app` adapter for Codex's app server; 2026-12-07: Grok Build adapter `grok-cli` and preset `grok-acp`; Cursor's move to Grok Build detected; Codex lower tiers pin `approval_policy="never"`; Claude Code Fable 5.2; ACP `speed` option and auth methods tried in order) |
 | **Related** | [Agent landscape](../research/agent-landscape.md), [Technical design](technical-design.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md), [ADR-0005](../adr/0005-explicit-permission-and-effort-mapping.md), [ADR-0009](../adr/0009-synchronous-core-and-own-protocol-clients.md) |
 
 An adapter is the only code that knows how one kind of agent is driven. This document defines what
@@ -64,6 +64,12 @@ pub trait Adapter: Send + Sync {
     /// default answer is an error saying the adapter cannot list models.
     fn models(&self, profile: &Profile, env: &BTreeMap<String, String>, cwd: &Path)
         -> Result<ModelList, AdapterError>;
+
+    /// How much of the usage limits of this profile's account is left, asked from the agent itself
+    /// (`hufu usage`). Never sends a prompt and never reads a stored login. Only for adapters with
+    /// `reports_quota`; the default answer is an error.
+    fn quota(&self, profile: &Profile, env: &BTreeMap<String, String>, cwd: &Path)
+        -> Result<Quota, AdapterError>;
 }
 
 pub struct Capabilities {
@@ -83,6 +89,11 @@ pub struct Capabilities {
     pub command_rules: bool,                  // allowed_commands become the agent's own rules (3.3)
     pub stops_at_approval: bool,              // ends its turn at an action that needs approval (3.3)
     pub sandboxed_commands: bool,             // workspace-write runs any command in the agent's sandbox (3.3)
+    pub images: bool,                         // takes images with its prompt (section 1.3)
+    pub fork: bool,                           // a follow-up can start from a copy of a session
+    pub own_mcp_off: bool,                    // can run without the agent's own MCP servers
+    pub asks: bool,                           // asks before a refused action and waits for the answer
+    pub reports_quota: bool,                  // can say how much of its usage limits is left
     pub provides: Vec<String>,                // capabilities beyond code tools
     pub notes: Vec<String>,                   // caveats shown by `hufu profile show`
 }
@@ -103,6 +114,11 @@ pub struct RunRequest {
     pub scratch_dir: PathBuf,                 // the job's directory, for files the agent needs
     pub inactivity: Duration,                 // how long the agent may print nothing before Hufu stops it
     pub mailbox: Option<Mailbox>,             // the requester's messages, for a live_input adapter
+    pub images: Vec<PathBuf>,                 // existing image files; only with images
+    pub fork: bool,                           // continue a copy of resume_session; only with fork
+    pub own_mcp: bool,                        // false: leave out the agent's own MCP servers; only with own_mcp_off
+    pub agent_version: Option<String>,        // from the probe, for options that need a certain release
+    pub approver: Option<Approver>,           // whom to ask about refused actions; only with asks
 }
 
 pub struct RunOutcome {
@@ -141,6 +157,15 @@ pub struct ModelList {
     pub efforts: Vec<String>,                 // agent values for every model, when stated once
     pub notes: Vec<String>,
 }
+
+pub struct Quota {
+    pub plan: Option<String>,
+    pub windows: Vec<QuotaWindow>,            // name, group, used_percent, resets_at
+    pub exhausted: bool,                      // the account serves nothing until resets_at
+    pub resets_at: Option<String>,
+    pub from: String,                         // the command run or the message read
+    pub notes: Vec<String>,
+}
 ```
 
 `hufu-adapters/src/common.rs` holds what the CLI adapters share: resolving the program, building
@@ -177,12 +202,13 @@ total that went down means that the agent started counting again, and then all o
 ### 1.1 Third-party adapters
 
 An adapter can also be a program outside Hufu (`adapter: external`, `command: [my-adapter]`). It
-is called with one of three subcommands and reads one JSON document from stdin:
+is called with one of four subcommands and reads one JSON document from stdin:
 
 | Call | stdin | stdout |
 |---|---|---|
 | `<cmd> probe` | `{"v":1,"profile":{...}}` | one `ProbeResult` object |
 | `<cmd> capabilities` | `{"v":1,"profile":{...}}` | one `Capabilities` object |
+| `<cmd> quota` | `{"v":1,"profile":{...}}` | one `Quota` object; only called when the capabilities say `reports_quota: true` |
 | `<cmd> run` | `{"v":1,"profile":{...},"request":{...}}` | JSON Lines: normalized events, then one `{"type":"outcome", ...}` line |
 
 The shapes are the serialized forms of the types above. The run request carries `add_dirs` and
@@ -195,6 +221,10 @@ and the outcome `tool_failures` (`[{"tool": "server/tool", "error": "...", "coun
 MCP servers. One whose agent runs any command in a sandbox of its own at
 `workspace-write` may declare `sandboxed_commands` (`false` when left out), and figures that count
 for the whole session go in the outcome's `session_usage`. The request does not carry `inactivity`.
+It carries `images` (absolute paths), `fork` and `own_mcp`; a program that can honour them declares
+`images`, `fork` and `own_mcp_off` (all `false` when left out), and Hufu does not start one that
+declared none of it with such a request. `asks` is always taken as `false`, because this protocol has no way
+back for an answer. The program may print `quota` events while it works.
 `probe` answers for `examine` too, so it may carry `authenticated` and `warnings`; it is asked
 before every attempt and should be quick. Hufu still validates the task against the declared
 capabilities, stops the program's process tree on cancel, and applies rule 4 below. The fake agent
@@ -236,6 +266,39 @@ period SIGTERM, then a kill. Any other reason starts with SIGTERM. On Windows bo
 
 A profile can set `live_input: false` to run an adapter that supports live input one prompt at a
 time; `Profile::wants_live_input` says which applies.
+
+### 1.3 Images, forks, own MCP servers, questions and usage limits
+
+Each is a capability the adapter declares, so that a task that needs it is refused before anything
+starts, or goes to another member of a pool.
+
+| Adapter | `images` | `fork` | `own_mcp_off` | `asks` | `reports_quota` |
+|---|---|---|---|---|---|
+| `codex-cli` | `--image=<path>` | `codex exec fork <id>` | `-c mcp_servers.<name>.enabled=false` for each server of the user's `config.toml` | no | through the app server, as below |
+| `codex-app` | `localImage` input | `thread/fork` | as `codex-cli` | yes: `approvalPolicy: on-request` | `account/rateLimits/read`; `account/rateLimits/updated` during a job |
+| `claude-cli` | base64 blocks in the streamed message | `--fork-session` | `--strict-mcp-config` | yes, with `live_input`: `--permission-prompt-tool stdio` | no; `rate_limit_event` during a job |
+| `agy-cli` | no: `-p` takes text only | no | no | no | `agy usage --json` ⚠️ |
+| `grok-cli` | `--image <path>` | `--fork-session --session-id <new uuid>` | no | no | `grok usage --json` ⚠️ |
+| `kimi-cli` | no | no | no | no | no |
+| `pi` | `images` of the RPC `prompt`; not with `live_input: false` | `--fork <id>` | `--no-mcp` | no: it has no approvals | no |
+| `acp` | image blocks, when `promptCapabilities.image` is advertised | `session/fork`, when `sessionCapabilities.fork` is advertised | no | yes: Hufu answers the requests anyway | no |
+| `cursor-cli` | no | no | no | no | no |
+| `external` | as declared | as declared | as declared | no | as declared |
+
+- **Questions.** `RunRequest::ask` puts an action the tier refuses to the requester and blocks
+  ([technical design, section 8.2](technical-design.md#82-questions-to-the-requester)). An adapter
+  calls it only after its own rules have refused the action, never for one the tier allows, and
+  treats `None` (nobody to ask, or not worth a question) as a refusal. A refusal is recorded in
+  `denied_actions` as always.
+- **Usage limits.** `Quota::judged` decides from the windows whether the account is used up.
+  Windows with a `group` belong to one group of models, so the account is used up only when every
+  group is; one without a group counts for everything. An account that goes on with credits or
+  pay-as-you-go is not used up. An adapter emits `quota` events for what the agent reports by itself
+  during a job. No adapter calls a vendor's service or reads a login for this.
+- **The prompt** goes on standard input, over the protocol or in the file `prompt.txt` of the job's
+  directory wherever the agent can take it there, because a command-line argument shows in the
+  machine's process list and is limited in length. Arguments remain for `agy-cli` (up to about
+  120 kB, more is streamed), for Kimi Code before 2.11.0 and for `cursor-cli`.
 
 ## 2. Rules every adapter follows
 
@@ -580,7 +643,7 @@ the installed 0.177.4.
 codex exec --cd <cwd> [--add-dir <dir>]... \
   (--sandbox <tier> -c approval_policy="never" | --dangerously-bypass-approvals-and-sandbox) \
   [-c model_reasoning_effort="<level>"] --json --color never [--skip-git-repo-check] [-m <model>] \
-  [--output-schema <file>] -o <last-message file> [resume <session id>] -
+  [--output-schema <file>] -o <last-message file> [resume|fork <session id>] [--image=<path>]... -
 ```
 
 - The prompt is written to stdin (`-`), which is then closed.
@@ -597,6 +660,14 @@ codex exec --cd <cwd> [--add-dir <dir>]... \
 - Requires a Git repository unless `--skip-git-repo-check` is given; the adapter passes that flag
   only when the workspace is not a repository and says so in a note.
 - Resume: `codex exec resume <SESSION_ID>`. Structured output: `--output-schema`.
+- Fork: `codex exec fork <SESSION_ID>`. Images: `--image=<path>` after the subcommand, one for each
+  file. Codex splits the value at commas, so a path with a comma is refused.
+- **Without the user's MCP servers** (`own_mcp: false`): the adapter reads the names under
+  `[mcp_servers]` in the user's `config.toml` and turns each off with
+  `-c mcp_servers.<name>.enabled=false`. `--ignore-user-config` is not used, because it would also
+  drop the user's model and provider. The servers of a project's `.codex/config.toml` stay, with a
+  note: Codex loads that file only in a folder it trusts, and an override for a server it has not
+  loaded would be a broken entry.
 - Messages while it works: `codex exec` takes no input once started, so the runner stops it after a
   tool call and continues with `codex exec resume` (`live_input: false`, `resume_after_stop: true`).
   The `codex-app` adapter below takes them into the running turn.
@@ -683,8 +754,13 @@ thread is never looser than its job.
   and the declined item is recorded as a denied action. A request for more than the sandbox allows
   (`item/permissions/requestApproval`) is granted for the turn at `full-access`; below it nothing is
   granted (`permissions: {}`) and the request is recorded as a denied action of the tool
-  `permissions`. An MCP server's form (`mcpServer/elicitation/request`) is declined, since nobody is
+  `permissions`. With `approvals: ask` the thread is started with `approvalPolicy: on-request`
+  instead, still with `approvalsReviewer: user`, and each of these requests goes to the requester. An MCP server's form (`mcpServer/elicitation/request`) is declined, since nobody is
   there to fill it in. Any other request from the server is answered with "method not found".
+- Images are `localImage` items of the first `turn/start`; a fork is `thread/fork`.
+- **Usage limits** (`hufu usage`, for `codex-cli` too): a server of its own is started,
+  `account/rateLimits/read` is asked and the server ended, without a thread. During a job
+  `account/rateLimits/updated` becomes a `quota` event.
 - Probe, models and the profile's `args` rules are those of `codex-cli`, the warnings about the
   user's own rules included (section 3.4). Auth is the saved login only: the app server does not
   read `CODEX_API_KEY`, so an API key has to be saved once with `codex login --with-api-key`. The
@@ -741,13 +817,20 @@ agy acp                                                      # preset `agy-acp`
   gets below `full-access` already starts with Hufu's note (section 3.3), and goes to agy with `-p`.
 - **`add_dirs`** become `--add-dir <dir>`, which adds the directory to agy's workspace: read at
   `read-only`, edits allowed at `workspace-write` (1.5.30 🖥: `read_file` there succeeds).
+- **A long prompt is streamed.** One too long for a command-line argument goes in with
+  `-p --input-format stream-json`, as a single user message on standard input, which is then closed.
+  Ordinary prompts stay an argument.
+- **Usage limits**: `agy usage --json`, since 1.5.22, starts no conversation. Its output is not
+  documented; the shape read here (`command.data.groups[].buckets[]` with `remaining_fraction` and
+  `reset_time`) comes from a third party's client ⚠️, so the adapter also takes near variants and says
+  so when it finds no figures. Accounts with an API key have no such limits.
 - Models: `hufu models` runs `agy models` (one `slug<TAB>name` line each). Which one is the default
   depends on the account and on what the user chose before. A slug that ends in a level
   (`gemini-4-neon-high`) already picks the effort; `--effort` switches the current model to its
   variant, `xhigh` and `max` only where the model publishes them (Gemini 4 Neon and Hydrogen have
   `xhigh`), and Orchestrator models take none.
 - **No cwd flag.** The adapter sets the child process's working directory.
-- **stdin is closed.** An open stdin pipe is reported to hang some versions.
+- **stdin is closed**, at once or after the one streamed message. An open stdin pipe is reported to hang some versions.
 - **Empty stdout without a TTY** was a bug of early versions
   ([#76](https://github.com/google-antigravity/antigravity-cli/issues/76), closed on 2026-07-12). The
   adapter treats "exit 0, no result event" as `empty_output`, so a job on an affected version fails
@@ -796,10 +879,11 @@ public source, which dates from 2026-09-29. The flags were checked on the classi
 prompt; the unified 2.x line was not run.
 
 ```text
-grok --single=<prompt> --output-format streaming-json --no-auto-update [--json-schema <schema>] --cwd <cwd> \
+grok --prompt-file <job>/prompt.txt [--image <path>]... --output-format streaming-json --no-auto-update [--json-schema <schema>] --cwd <cwd> \
   (--permission-mode dontAsk --allow Read --allow Grep [--allow Edit] [--allow 'Bash(...)']... \
    [--sandbox read-only|workspace] | --always-approve [--sandbox off]) \
-  [--model <id>] [--effort <level>] (--session-id <new uuid> | --resume <id>)
+  [--model <id>] [--effort <level>] \
+  (--session-id <new uuid> | --resume <id> [--fork-session --session-id <new uuid>])
 grok agent stdio                                             # preset `grok-acp`
 ```
 
@@ -830,7 +914,13 @@ grok agent stdio                                             # preset `grok-acp`
 - **Project files.** `AGENTS.md`, skills, hooks and MCP servers of a project load only in a folder
   the user has trusted in Grok.
 - **Sessions.** Hufu names each new session with `--session-id <uuid>`, so a follow-up can
-  `--resume` it even when the run ends before its last line, which names the session.
+  `--resume` it even when the run ends before its last line, which names the session. A fork gets a
+  new name the same way, with `--fork-session`.
+- **The prompt** is written to `prompt.txt` in the job's directory and named with `--prompt-file`.
+- **Usage limits**: `grok usage --json` of the 2.x line ⚠️ prints `usedPercent`, `period` and
+  `resetsAt`. With pay-as-you-go on, the account goes on after the limit, at a cost, so it does not
+  count as used up. A team whose limits are managed gets a sentence instead, which is shown as the
+  error.
 - **Output.** `streaming-json` prints ACP's session updates, one JSON object per line, so a job
   shows its tool calls while it runs. The plain `json` format prints nothing until the end, and a
   long run would look like a hang. The last line, `end`, carries the session id, the stop reason,
@@ -892,7 +982,7 @@ cursor-agent -p --output-format stream-json --workspace <cwd> --trust [--mode pl
 Evidence: ✅ vendor documentation and source of 2.10.0, read on 2026-12-15. Not run.
 
 ```text
-kimi -p <prompt> --output-format stream-json [-m <model>] [-S <id> | --add-dir <dir>...]
+kimi (--file <job>/prompt.txt | -p <prompt>) --output-format stream-json [-m <model>] [-S <id> | --add-dir <dir>...]
                                                                # preset `kimi`, full-access only
 kimi acp                                                       # preset `kimi-acp`
 ```
@@ -909,6 +999,9 @@ kimi acp                                                       # preset `kimi-ac
   Work of a background subagent that is still running when the turn ends is lost.
 - **Effort** is set per run through `KIMI_MODEL_THINKING_EFFORT`, for logged-in models too, and
   checked against the model's `support_efforts` (section 4). `off` is refused.
+- **The prompt** goes in a file (`--file`) since 2.11.0; an older Kimi Code, or one whose version the
+  probe could not read, gets it as an argument, and a prompt too long for one is refused with the
+  advice to update.
 - **Background tasks.** Print mode goes on after the answer until no background task is left, which
   a server started in the background never ends. Hufu ends that wait a minute before the job's
   inactivity limit (at half the limit when that is later) with
@@ -960,7 +1053,9 @@ pi --mode rpc|json [--tools read,grep,find,ls --no-mcp] [--provider <name>] [--m
 - Non-interactive modes show no project trust prompt.
 - `--thinking` with a level the model lacks is clamped by pi to one it has.
 - Models: `hufu models` runs `pi --list-models <provider>`.
-- Resume: `--session <id>`. Account: `home` becomes `PI_CODING_AGENT_DIR`.
+- Resume: `--session <id>`; a copy: `--fork <id>`. Without the user's MCP servers: `--no-mcp`, which
+  `read-only` always has. Images are the `images` of the first RPC `prompt`, so a profile with
+  `live_input: false` takes none. Account: `home` becomes `PI_CODING_AGENT_DIR`.
 - Messages while it works: pi runs in RPC mode (`--mode rpc`), with the same flags as `--mode json`,
   which a profile with `live_input: false` gets. The prompt is a `prompt` command on stdin, followed
   by `get_state` for the session id; the events are those of JSON mode. A `steer` message is a
@@ -986,7 +1081,8 @@ claude -p --output-format stream-json --verbose [--input-format stream-json] [--
   [--allowedTools "Bash(<command>),Bash(<command> *),..."] --permission-prompts none \
   (--permission-mode plan --settings '{"useAutoModeDuringPlan":false}' \
    | --permission-mode acceptEdits | --dangerously-skip-permissions) \
-  [--model <alias or id>] [--effort <level>] [--resume <id>] [--json-schema <schema>] [--mcp-config <json>]
+  [--model <alias or id>] [--effort <level>] [--resume <id> [--fork-session]] [--json-schema <schema>] \
+  [--strict-mcp-config] [--mcp-config <json>]
 ```
 
 - `--permission-prompts none` needs Claude Code 2.1.259 or later; it makes a call that would need
@@ -1039,6 +1135,17 @@ claude -p --output-format stream-json --verbose [--input-format stream-json] [--
   `usage` is per turn and is added up, while `total_cost_usd` counts the whole session, earlier runs
   included, since 2.1.277 and goes in `session_usage` (section 1). With `live_input: false` the
   prompt is written to stdin as before and stdin is closed.
+- **Images** are base64 blocks before the text of the first streamed message, so a task with images
+  uses streamed input even with `live_input: false`.
+- **Without the user's MCP servers**: `--strict-mcp-config` with a `--mcp-config` that holds only
+  what Hufu attaches.
+- **Questions to the requester** (`approvals: ask`): `--permission-prompt-tool stdio` takes the place
+  of `--permission-prompts none`, as in Claude Code's own Agent SDK. Claude Code then sends a
+  `control_request` with the subtype `can_use_tool` for a call its mode does not allow and waits for
+  the `control_response`: `allow` with the unchanged input, or `deny` with a message. `ExitPlanMode`
+  and `AskUserQuestion` are always answered with a refusal that says what to do instead.
+- **Usage limits.** Claude Code has no documented command that prints them. A `rate_limit_event`
+  during a job (`status`, `rateLimitType`, `utilization`, `resetsAt`) becomes a `quota` event.
 - Present so that Claude Code can be an executor, or the advisor of a mission, under any caller.
 - **Login.** A saved login, or `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, meant for
   headless use) or `ANTHROPIC_API_KEY`, if the profile passes it through. `hufu doctor` takes the
@@ -1117,7 +1224,16 @@ Flow:
 10. Messages while it works: ACP v1 has no input during a prompt, so the client sends
     `session/cancel` (at once for an `interrupt`, once no tool call is open for a `steer` message)
     and, when the prompt ends as `cancelled`, prompts the same session again with the messages, in
-    the same process. Queued messages are the next prompt after `end_turn`.
+    the same process. Queued messages are the next prompt after `end_turn`. An agent whose
+    `initialize` answer has `_meta.steering.supported` (Kimi Code since 2.11.0) gets a `steer`
+    message with `_session/steering` during the prompt instead. The answer `injected` means that the
+    running turn has it; `promptRequired` means that the turn had just ended, and the message starts
+    the next one. After an error Hufu goes back to cancelling the prompt.
+11. Images are `image` blocks of the first prompt, when the agent advertises
+    `promptCapabilities.image`; a fork is `session/fork`, when it advertises
+    `sessionCapabilities.fork`. Otherwise the job fails as `unsupported`: what an ACP agent can do is
+    known only once it runs.
+12. With `approvals: ask`, a permission request that step 7 would reject goes to the requester first.
 
 **Before marking a profile `verified`**, check the agent's own settings as well as its requests. An
 action that its own rules or its own mode allow never becomes a `session/request_permission`, so
@@ -1135,6 +1251,12 @@ Agents expected to work through this profile with no adapter code: Gemini CLI, O
 Qwen Code, Grok Build (`grok agent stdio`), Cursor, Kimi Code, Antigravity (`agy acp`), pi (through
 `pi-acp`), Codex (through `codex-acp`), Claude (through `claude-agent-acp`). Antigravity (`agy acp`)
 has run against this client, including messages while it works.
+
+**DeepSeek Harness** (preset `dsh`: `dsh --profile acp`) needs no adapter code. The preset passes
+`DEEPSEEK_API_KEY` on and sets `DSH_TELEMETRY_MODE=DISABLED`, which turns off usage statistics only.
+Uploading session logs to deepseek.com is a setting of the user's own (Settings > General > Upload
+Session Log), which Hufu does not change; the preset's description says so, and `hufu init` does not
+choose this profile by itself. Read in the documentation of 0.3.0-rc.4, a developer preview; not run.
 
 **Gemini CLI and Goose are usable at `full-access` only.** Gemini CLI sends no command text with its
 requests, and Goose sends the kind `other` for everything, so below `full-access` Hufu has nothing

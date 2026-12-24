@@ -262,6 +262,7 @@ MCP tools in any session started afterwards.
 |---|---|---|
 | See profiles, pools and roles | `hufu agents`; `hufu agents --probe` | `hufu_agents` |
 | Check installation and logins | `hufu doctor` | `hufu_doctor` |
+| See how much of each account's usage limits is left | `hufu usage` | `hufu_usage` |
 | Read configuration | `hufu config get [key]` | `hufu_config_get` |
 | Set a key, for example a role | `hufu config set <key> <value>` | `hufu_config_set` |
 | Add or change a profile | `hufu profile add\|set <name> ...` | `hufu_profile_set` |

@@ -49,9 +49,10 @@ a backup of the original next to it. Those files belong to the host and are not 
 | `runner.lock` | Empty: the runner holds a lock on it while it runs, which tells a live runner from a dead one | The job's record |
 | `children.ndjson` | The runner of a job that started helper jobs (computer use) | The job's record |
 | `cancel.request` | `hufu cancel`, `hufu_cancel` | The job's record |
-| `output-schema.json`, `last-message.txt` | Adapters that hand these to their agent as files | Replaced on each attempt; the job's record |
+| `output-schema.json`, `last-message.txt`, `prompt.txt` | Adapters that hand these to their agent as files; `prompt.txt` is the prompt of Grok Build and Kimi Code | Replaced on each attempt; the job's record |
 | `inbox/<time>-<id>.json` | `hufu send`, `hufu_send`: a message waiting for the runner | Moved to `messages/` when the runner takes it, or deleted by its sender when the inbox closed first. When the job ends, what is left is reported as undelivered |
 | `messages/<time>-<id>.json` | The runner: messages it took | The job's record |
+| `asks/<id>.json` | `hufu approve`, `hufu_approve`: the answer to a question of a job with `approvals: ask`. The open question itself is in `state.json` | The job's record |
 | `inbox.closed` | The runner, when the job takes no more messages | The job's record; removed when the daemon requeues a lost job |
 
 **When a job's record goes.** A finished job's directory is removed once it is older than
@@ -100,6 +101,7 @@ removed brings it back from the branch.
 | `daemon.log` | The daemon's output | Moved to `daemon.log.1` when the daemon starts and the log is over 5 MiB; one old log is kept |
 | `daemon.stop` | `hufu daemon stop` | Deleted once the daemon has stopped, and at the next start |
 | `prune.json` | The automatic cleanup: when it last ran and what it removed | Replaced each run |
+| `quota/<profile>.json` | `hufu usage`, `hufu_usage`, and the runner when an agent reports its limits or a job ends as `rate_limited`: the last report on the account's usage limits. Figures and times only, no credentials | Replaced by the next report; removed by the cleanup once the profile is no longer configured, or after 30 days without a new report |
 | `rr-<pool>` | Round-robin pools: the next member | Removed by the cleanup once the pool is no longer configured |
 
 ## Outside the home

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Implemented in Hufu 1.4 (first in 0.1). How far each milestone has been verified is recorded in the [roadmap](../roadmap.md) |
-| **Last updated** | 2026-12-09 (FR-69: outcomes reach the caller as soon as a job ends; 2026-12-08: FR-68: talking to a running job, and FR-13/FR-14 extended to a set lifetime for every job and file; FR-67: the caller as advisor; 2026-12-07: Grok Build among the agents; earlier: many executors and accounts, one advisor, computer use assigned to any capable executor, one-command setup, configuration over MCP, three platforms) |
+| **Last updated** | 2026-12-24 (FR-70 to FR-74: images, forks, runs without the agent's own MCP servers, approvals by the requester, usage limits); 2026-12-09 (FR-69: outcomes reach the caller as soon as a job ends; 2026-12-08: FR-68: talking to a running job, and FR-13/FR-14 extended to a set lifetime for every job and file; FR-67: the caller as advisor; 2026-12-07: Grok Build among the agents; earlier: many executors and accounts, one advisor, computer use assigned to any capable executor, one-command setup, configuration over MCP, three platforms) |
 | **Related** | [Research](../research/agent-landscape.md), [Architecture](../architecture/architecture.md), [Roadmap](../roadmap.md) |
 
 ## 1. Background
@@ -174,6 +174,9 @@ theme a requirement belongs to; all of them are in Hufu 0.1 and later.
 | FR-21 | A task that asks for something the profile cannot do fails validation with a specific message. Nothing is silently ignored or substituted | P0 | M1 |
 | FR-22 | `hufu agents` lists profiles and their capabilities; `hufu doctor` checks that each agent is installed, reports its version and login state where it can be detected | P0 | M1 |
 | FR-23 | Third-party adapters can be loaded without changing Hufu: an adapter can be any program that speaks a small JSON protocol (`adapter: external`) | P2 | M4 |
+| FR-70 | **Images.** A task can carry image files, handed to each agent the way it takes them. A file that is not an image is refused at submission | P1 | M4 |
+| FR-71 | **Forks.** A follow-up can start from a copy of a session and leave the session as it was, for every agent that can copy one | P2 | M4 |
+| FR-72 | A job can run without the MCP servers of the agent's own configuration, which stays unchanged | P2 | M4 |
 
 ### 7.4 Permissions and reasoning
 
@@ -183,6 +186,7 @@ theme a requirement belongs to; all of them are in Hufu 0.1 and later.
 | FR-25 | Every run states its tier explicitly. No run depends on the agent's default | P0 | M1 |
 | FR-26 | `full-access` is never chosen implicitly; it must appear in the task or profile | P0 | M1 |
 | FR-27 | Actions an agent skipped because permission was denied are reported in the result with a warning. A task can ask that any such action fails the job (`strict_permissions`), or make it an acceptance check (`no_denied_actions`). Failing by default was dropped: an agent that tries a command, is refused and still answers correctly is common at the `read-only` tier (see Q3) | P0 | M1 |
+| FR-73 | **Approvals by the requester.** A task can ask that an action its tier does not cover waits for the requester's yes or no, for that one action and for a limited time. Off by default, never in a mission | P1 | M4 |
 | FR-28 | One effort scale mapped per adapter. An unmappable level is an error unless the profile opts in to nearest-level fallback | P0 | M1 |
 | FR-29 | Model selection per task or profile, validated against what the agent accepts where that can be known | P0 | M1 |
 
@@ -255,6 +259,7 @@ Background in the [computer-use study](../research/computer-use.md) and
 | FR-60 | Any number of executor profiles can be configured, mixing agents and API-backed models. The same agent can appear several times with different models, efforts or accounts. The default advisor is a single profile, or `caller`, and cannot be a pool | P0 | M4 |
 | FR-61 | A profile selects an account without Hufu holding a credential: by the agent's own login directory (`home`), or by the names of environment variables to pass through or rename (`env`, `env_from`). A value that looks like a secret is refused in the configuration | P0 | M4 |
 | FR-62 | Profiles can be grouped into a pool with a strategy: `failover`, `round-robin` or `least-busy`. When the chosen member is not installed, not logged in or rate limited, the job moves to the next member. Other failures do not cause a move | P0 | M4 |
+| FR-74 | **Usage limits.** Hufu shows how much of each account's usage limits is left where the agent can say, remembers accounts that are used up until they reset, and lets a pool try those last. It reads no login and calls no vendor service itself | P1 | M4 |
 
 ### 7.11 Setup
 
@@ -315,7 +320,7 @@ Q6, how results reach a host that cannot poll, is kept as an idea in the
 |---|---|---|---|
 | Q1 | Implementation language | **Rust.** The crate is `hufu-cli`, the command is `hufu` ([ADR-0007](../adr/0007-implement-in-rust.md)) | 2026-11-12 |
 | Q2 | Which adapter comes first, `agy` or Codex | **Both ship in the first version** | 2026-11-12 |
-| Q3 | A permission request outside the tier: reject, or pause and ask the advisor? | **Always reject.** The action is recorded as denied and shown in the result; `strict_permissions` turns it into a failure. An unattended job never waits for an answer | 2026-11-12 |
+| Q3 | A permission request outside the tier: reject, or pause and ask the advisor? | **Always reject.** The action is recorded as denied and shown in the result; `strict_permissions` turns it into a failure. An unattended job never waits for an answer. Since 2026-12-24 a task can opt in to asking its requester instead, for a limited time ([ADR-0016](../adr/0016-the-requester-can-answer-approvals.md)) | 2026-11-12 |
 | Q4 | Does the advisor review every result? | **Configurable**: `review: always`, `on_failure` (default) or `never`. Automatic checks always outrank the advisor's opinion | 2026-11-12 |
 | Q5 | Is Windows support wanted before 1.0? | **Yes.** The project owner asked for all platforms in the first version | 2026-11-12 |
 | Q7 | Which surface carries computer use headlessly? | A hand-over tool served by Hufu over MCP to the executor (`hufu mcp --child-of <job>`), which runs the step as a child job on the operator profile. The runtime's own allow-list is checked before launch and never widened ([ADR-0008](../adr/0008-computer-use-is-a-routable-capability.md)) | 2026-11-12 |

@@ -22,6 +22,9 @@ Use the `hufu_*` MCP tools when they are available. The `hufu` command line does
      (`off` where the agent has it); step 1 shows the levels each profile has, and a level it lacks
      is an error. A model id is passed to the agent as it is; `hufu_models` with the profile name
      lists the ids and levels the agent itself offers, when you need to pick one.
+   - optional `images`: paths of image files the executor should see, such as a screenshot.
+   - optional `approvals: ask`, when you or the user will answer questions while the job runs (step 3).
+   - optional `own_mcp: false`: without the MCP servers of the executor's own configuration.
    - optional `cwd`, `isolation: worktree` (own copy of the repository on its own branch),
      `acceptance` (commands that must exit 0, path rules), `output_schema`, and `dry_run: true`
      to see the command line without starting anything.
@@ -37,6 +40,11 @@ Use the `hufu_*` MCP tools when they are available. The `hufu` command line does
      Monitor tool: each event line reaches you as it happens, and the command ends with the job.
      `| grep --line-buffered -E 'state|answer|denied|error|warning'` keeps only the news.
 
+   A job with `approvals: ask` can stop at an action its tier does not cover. `hufu_wait` then returns
+   with the question in `ask`: the tool, the whole command or path, and why. Answer with `hufu_approve`
+   (`allow`, and a `reason` for a refusal), then wait again. Allow only what the user's request
+   covers; when in doubt, ask the user. Unanswered, it is refused after 10 minutes.
+
    If the user corrects or adds to the task while it runs, do not submit a new job: `hufu_send`
    gives the message to the running job, in the same session and workspace. The default (`steer`)
    reaches the agent when its current tool calls finish; `"mode": "interrupt"` stops it first,
@@ -47,7 +55,8 @@ Use the `hufu_*` MCP tools when they are available. The `hufu` command line does
    message; read `hufu_result` before you judge. A long final message keeps its start and its end
    there; `full: true` gives all of it.
 5. Judge the result yourself. If it needs changes, `hufu_send` (or `hufu_resume`) sends a follow-up
-   to the same session.
+   to the same session. `hufu_resume` with `fork: true` works in a copy of the session, to try more
+   than one way from the same point.
 
 ## Who gets a task
 
@@ -58,7 +67,8 @@ one pool.
   agent, use that one.
 - A **pool** is a set of interchangeable profiles, usually several accounts of one agent. Name the
   pool and Hufu picks the member, and moves on to the next one when a member is not logged in or
-  is rate limited.
+  is rate limited. `hufu_usage` shows how much of each account's limits is left; look before you
+  hand out a lot of work. A pool tries a used-up account last by itself.
 - Independent tasks can go to different executors at the same time: submit each one, then follow
   them with one `hufu_wait` (`jobs: [...]`). It returns when the first one ends; deal with that
   one, then wait for the rest (`pending`).
@@ -110,4 +120,5 @@ hufu run -a codex -m <model> -e high "Review src/auth for race conditions"
 hufu status            hufu wait --any <job>...   hufu result <job>
 hufu logs <job> -f     hufu cancel <job>          hufu resume <job> "Also update the docs"
 hufu send <job> "Leave the public API alone"     hufu send --interrupt <job> "Stop, wrong file"
+hufu usage             hufu approve <job>         hufu approve <job> --deny --reason "..."
 ```

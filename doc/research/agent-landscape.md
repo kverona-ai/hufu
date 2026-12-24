@@ -691,18 +691,18 @@ progress notifications are sent. `tasks/cancel` stops the wait, not the jobs. Th
 
 ### 3.12 Capabilities compared
 
-Read on 2026-12-24 for capabilities that Hufu's adapter layer does not use, or uses for some agents
-only. ✅ unless marked; ❓ means that the sources of the agent's section say nothing about it.
+Read on 2026-12-24, when Hufu's adapter layer used these capabilities for some agents only or not at
+all. The last column says what Hufu does since then. ✅ unless marked; ❓ means that the sources of the agent's section say nothing about it.
 
-| Capability | Codex | Claude Code | Antigravity | Grok Build | Kimi Code | pi | Hufu 1.4 |
+| Capability | Codex | Claude Code | Antigravity | Grok Build | Kimi Code | pi | Hufu |
 |---|---|---|---|---|---|---|---|
-| **Quota left and reset time** | App server: `account/rateLimits/read` (`usedPercent`, `windowDurationMins`, `resetsAt`) and `account/rateLimits/updated` | No query documented for scripts; `rate_limit_event` in the stream when the state changes (`status`, `resetsAt`, `utilization`) | `agy usage --json` (1.5.22), not with an API key; its fields are not documented ❓ | `grok usage --json` in 2.x: `usedPercent`, `period`, `resetsAt` ⚠️ | `/usage` in the terminal only | ❓ | Learns of a limit when a job fails; keeps no state, so the next job tries the same account first |
-| **Message into a running turn** | App server: `turn/steer` | Streamed input | `agy acp`: a second prompt steers | ❓ | `kimi acp`: `_session/steering` (2.11.0) | RPC `steer` | Codex (`codex-app`), Claude Code and pi; an ACP turn is cancelled and prompted again |
-| **Approval by the caller** | App server requests | `--permission-prompt-tool`, or the SDK's `canUseTool` | `agy acp` | `grok agent stdio` | `kimi acp` | No approvals | Answers by tier, asks nobody |
-| **Images with the prompt** | `--image` | Image blocks in streamed input | `agy acp`; `-p` takes text blocks only | `--image` (1.0.94) | `kimi acp` | RPC `images` | None; a path in the prompt |
-| **Fork a session** | `codex exec fork <id>` | `--fork-session` | `agy acp`: `session/fork` (1.5.23) | `--fork-session` | `kimi acp`: `session/fork` | `--fork <id>` | Resume only |
-| **Leave out the user's own MCP servers for one run** | `--ignore-user-config`, or `mcp_servers.<name>.enabled=false` for each | `--strict-mcp-config` | None per run; `agy mcp disable` changes the user's configuration | ❓ | ❓ | `--no-mcp` | Only pi at `read-only` |
-| **Prompt without a command-line argument** | Standard input | Standard input | `--input-format stream-json` | `--prompt-file` | `--stdin`, `--file` (2.11.0) | Standard input | Codex, Claude Code and pi; an argument for the others |
+| **Quota left and reset time** | App server: `account/rateLimits/read` (`usedPercent`, `windowDurationMins`, `resetsAt`) and `account/rateLimits/updated` | No query documented for scripts; `rate_limit_event` in the stream when the state changes (`status`, `resetsAt`, `utilization`) | `agy usage --json` (1.5.22), not with an API key; its fields are not documented, a third party's client reads groups of buckets with `remaining_fraction` and `reset_time` ⚠️ | `grok usage --json` in 2.x: `usedPercent`, `period`, `resetsAt` ⚠️ | `/usage` in the terminal only | ❓ | `hufu usage` for Codex, Antigravity, Grok Build; remembers used-up accounts, which pools try last |
+| **Message into a running turn** | App server: `turn/steer` | Streamed input | `agy acp`: a second prompt steers | ❓ | `kimi acp`: `_session/steering` (2.11.0) | RPC `steer` | Codex (`codex-app`), Claude Code, pi, and ACP agents with `_session/steering`; for the others an ACP turn is cancelled and prompted again |
+| **Approval by the caller** | App server requests | `--permission-prompt-tool`, or the SDK's `canUseTool` | `agy acp` | `grok agent stdio` | `kimi acp` | No approvals | `approvals: ask` for Codex (`codex-app`), Claude Code and ACP; otherwise answers by tier |
+| **Images with the prompt** | `--image` | Image blocks in streamed input | `agy acp`; `-p` takes text blocks only | `--image` (1.0.94) | `kimi acp` | RPC `images` | `images` on a task for Codex, Claude Code, Grok Build, pi and ACP |
+| **Fork a session** | `codex exec fork <id>` | `--fork-session` | `agy acp`: `session/fork` (1.5.23) | `--fork-session` | `kimi acp`: `session/fork` | `--fork <id>` | `hufu resume --fork` for the same agents |
+| **Leave out the user's own MCP servers for one run** | `--ignore-user-config`, or `mcp_servers.<name>.enabled=false` for each | `--strict-mcp-config` | None per run; `agy mcp disable` changes the user's configuration | ❓ | ❓ | `--no-mcp` | `own_mcp: false` for Codex, Claude Code and pi |
+| **Prompt without a command-line argument** | Standard input | Standard input | `--input-format stream-json` | `--prompt-file` | `--stdin`, `--file` (2.11.0) | Standard input | All but `cursor-cli`; Antigravity only when the prompt is too long for an argument |
 | **Limit on one run** | ❓ | `--max-turns`, `--max-budget-usd` | `--print-timeout` | `--max-turns` | ❓ | ❓ | Time limits per job; budgets per mission |
 | **Run in the vendor's cloud** | `codex exec --cloud` (0.175) | `claude --cloud`, not with `-p` for a new task | `agy --remote-agent` | `grok cloud send` (2.0.5) | ❓ | ❓ | None |
 
@@ -713,6 +713,9 @@ only. ✅ unless marked; ❓ means that the sources of the agent's section say n
 - **Claude Code's `--bare`** "will become the default for `-p` in a future release", with no date
   given. Bare mode does not use a claude.ai login or `CLAUDE_CODE_OAUTH_TOKEN`, only an API key or a
   cloud provider's credentials, so that change would stop `claude-cli` profiles that run on a plan.
+
+- **Antigravity keeps the prompt as an argument** in Hufu unless it is too long, because that is the way
+  that has run with the real program; `--input-format stream-json` was read, not run.
 
 ## 4. Corrections to the earlier analysis
 
