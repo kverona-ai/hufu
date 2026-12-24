@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::approval::{Answer, Approvals, Approver, Question};
 use crate::event::EventBody;
+use crate::quota::Quota;
 
 /// Version of the task spec, the JSON outputs and the job store layout.
 pub const FORMAT_VERSION: u32 = 1;
@@ -271,6 +273,14 @@ pub struct Profile {
     /// agent by stopping it after a tool call and continuing its session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_input: Option<bool>,
+    /// `false` leaves the MCP servers of the agent's own configuration out of this profile's jobs,
+    /// for adapters with `Capabilities::own_mcp_off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_mcp: Option<bool>,
+    /// `ask` hands actions the tier does not cover to the requester instead of refusing them, for
+    /// adapters with `Capabilities::asks`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approvals: Option<Approvals>,
 }
 
 impl Profile {
@@ -289,17 +299,18 @@ fn is_default<T: Default + PartialEq>(v: &T) -> bool {
 // ---------------------------------------------------------------------------------------------
 
 /// How a profile produces output that matches a JSON Schema.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StructuredOutput {
     /// The agent has its own schema flag.
     Native,
     /// Hufu instructs the agent to answer with one JSON block and validates it.
+    #[default]
     Instructed,
 }
 
 /// What a profile can do. Hufu validates every task against this before launch.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Capabilities {
     pub permission_tiers: Vec<Tier>,
     /// Levels of the uniform scale that map to this agent. `default` is always accepted.
@@ -345,6 +356,23 @@ pub struct Capabilities {
     /// which keeps their writes in the workspace.
     #[serde(default)]
     pub sandboxed_commands: bool,
+    /// The agent takes images with its prompt (`RunRequest::images`).
+    #[serde(default)]
+    pub images: bool,
+    /// A follow-up can start from a copy of a session and leave the original as it is
+    /// (`RunRequest::fork`).
+    #[serde(default)]
+    pub fork: bool,
+    /// The agent can run without the MCP servers of its own configuration (`RunRequest::own_mcp`).
+    #[serde(default)]
+    pub own_mcp_off: bool,
+    /// The agent asks before an action its tier does not cover, and waits for the answer, so that
+    /// the question can go to the requester (`RunRequest::approver`).
+    #[serde(default)]
+    pub asks: bool,
+    /// The agent can say how much of its account's usage limits is left ([`Adapter::quota`]).
+    #[serde(default)]
+    pub reports_quota: bool,
 }
 
 impl Capabilities {
@@ -418,6 +446,35 @@ pub struct RunRequest {
     /// Messages from the requester while the job runs. Only for adapters with
     /// `Capabilities::live_input`; the others get `None`.
     pub mailbox: Option<crate::mailbox::Mailbox>,
+    /// Images that go with the prompt: absolute paths of existing files whose extension is one of
+    /// [`crate::image::TYPES`]. Only for adapters with `Capabilities::images`.
+    pub images: Vec<PathBuf>,
+    /// Continue a copy of `resume_session` and leave the session itself as it is. Only for adapters
+    /// with `Capabilities::fork`.
+    pub fork: bool,
+    /// `false`: leave out the MCP servers of the agent's own configuration. Only for adapters with
+    /// `Capabilities::own_mcp_off`.
+    pub own_mcp: bool,
+    /// The agent's version as its probe reported it, for options that need a certain one. `None`
+    /// when it is not known.
+    pub agent_version: Option<String>,
+    /// Whom to ask about actions the tier does not cover. `None`: they are refused.
+    pub approver: Option<Approver>,
+}
+
+impl RunRequest {
+    /// Asks the requester about an action the tier refuses. `None`: there is nobody to ask, or it is
+    /// not worth a question.
+    pub fn ask(&self, sink: &dyn EventSink, question: &Question) -> Option<Answer> {
+        let approver = self.approver.as_ref().filter(|_| question.worth_asking(self.permission))?;
+        sink.emit(EventBody::PermissionRequest {
+            tool: question.tool.clone(),
+            kind: question.kind.clone(),
+            decision: "ask".into(),
+            why: Some(question.why.clone()),
+        });
+        Some(approver.ask(question))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -793,6 +850,23 @@ pub trait Adapter: Send + Sync {
     ) -> Result<ModelList, AdapterError> {
         let _ = (env, cwd);
         Err(AdapterError(format!("adapter `{}` (profile `{}`) has no way to list models", self.kind(), profile.name)))
+    }
+
+    /// How much of the usage limits of this profile's account is left, asked from the agent itself.
+    /// `env` and `cwd` as for [`Adapter::models`]. Never sends a prompt and never reads a stored
+    /// login. Only for adapters with `Capabilities::reports_quota`.
+    fn quota(
+        &self,
+        profile: &Profile,
+        env: &BTreeMap<String, String>,
+        cwd: &std::path::Path,
+    ) -> Result<Quota, AdapterError> {
+        let _ = (env, cwd);
+        Err(AdapterError(format!(
+            "adapter `{}` (profile `{}`) has no way to ask for the account's usage limits",
+            self.kind(),
+            profile.name
+        )))
     }
 }
 

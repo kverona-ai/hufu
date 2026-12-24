@@ -14,7 +14,7 @@ use hufu_contract::proc::{self, Step, Streamed};
 use hufu_contract::{
     Adapter, AdapterError, CancelToken, Capabilities, Delivery, Effort, EventBody, EventSink, LaunchPlan, Mailbox,
     ModelInfo, ModelList, Note, ProbeResult, Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Usage,
-    json::instruct_json, mailbox,
+    image, json::instruct_json, mailbox,
 };
 use serde_json::{Value, json};
 
@@ -237,6 +237,11 @@ impl Adapter for Pi {
             command_rules: false,
             stops_at_approval: false,
             sandboxed_commands: false,
+            images: profile.wants_live_input(),
+            fork: true,
+            own_mcp_off: true,
+            asks: false,
+            reports_quota: false,
             provides: Vec::new(),
             notes: vec![
                 "messages sent with `hufu send` reach pi through its RPC mode (`--mode rpc`): a prompt with `streamingBehavior: steer` joins the turn when its current tool calls finish, `abort` then a new prompt for an interrupt, in the same process and session".into(),
@@ -262,6 +267,7 @@ impl Adapter for Pi {
         a.extend(["--mode".into(), if live { "rpc" } else { "json" }.into()]);
         match req.permission {
             Tier::ReadOnly => a.extend(["--tools".into(), READ_TOOLS.into(), "--no-mcp".into()]),
+            Tier::FullAccess if !req.own_mcp => a.push("--no-mcp".into()),
             Tier::FullAccess => {}
             Tier::WorkspaceWrite => {
                 return Err(AdapterError(
@@ -286,9 +292,15 @@ impl Adapter for Pi {
             level => a.extend(["--thinking".into(), level.to_string()]),
         }
         if let Some(session) = &req.resume_session {
-            a.extend(["--session".into(), session.clone()]);
+            a.extend([if req.fork { "--fork" } else { "--session" }.into(), session.clone()]);
         }
         a.extend(profile.args.iter().cloned());
+        if !live && !req.images.is_empty() {
+            return Err(AdapterError(format!(
+                "profile `{}`: pi takes images in RPC mode only, which `live_input: false` turns off",
+                profile.name
+            )));
+        }
         if !live {
             // On stdin: as an argument, a prompt that starts with `-` is an option and one with `@`
             // a file.
@@ -366,9 +378,20 @@ fn run_live(
         Ok(cmd) => cmd,
         Err(e) => return proc::StreamResult { spawn_error: Some(e), ..proc::StreamResult::default() },
     };
+    let mut prompt = json!({"id": "hufu-prompt-1", "type": "prompt", "message": first_prompt(req)});
+    let images: Result<Vec<Value>, String> = req
+        .images
+        .iter()
+        .map(|path| image::encoded(path).map(|(media, data)| json!({"type": "image", "data": data, "mimeType": media})))
+        .collect();
+    match images {
+        Ok(images) if images.is_empty() => {}
+        Ok(images) => prompt["images"] = json!(images),
+        Err(e) => return proc::StreamResult { spawn_error: Some(e), ..proc::StreamResult::default() },
+    }
     let start = format!(
         "{}\n{}\n",
-        json!({"id": "hufu-prompt-1", "type": "prompt", "message": first_prompt(req)}),
+        prompt,
         json!({"id": "hufu-state", "type": "get_state"}),
     );
     let mut p = match Streamed::spawn(cmd, Some(&start), true, sink) {

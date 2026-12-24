@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use hufu_contract::proc::{self, Step, Streamed};
 use hufu_contract::{
-    Adapter, AdapterError, CancelToken, Capabilities, Delivery, Effort, EventBody, EventSink, LaunchPlan, Mailbox,
-    ModelInfo, ModelList, Note, ProbeResult, Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Usage,
-    mailbox, time,
+    Adapter, AdapterError, Answer, CancelToken, Capabilities, Delivery, Effort, EventBody, EventSink, LaunchPlan,
+    Mailbox, ModelInfo, ModelList, Note, ProbeResult, Profile, Question, Quota, QuotaWindow, RawStream, RunOutcome,
+    RunRequest, StructuredOutput, Tier, Usage, image, mailbox, time,
 };
 use serde_json::{Value, json};
 
@@ -120,6 +120,11 @@ impl Adapter for ClaudeCli {
             command_rules: true,
             stops_at_approval: false,
             sandboxed_commands: false,
+            images: true,
+            fork: true,
+            own_mcp_off: true,
+            asks: profile.wants_live_input(),
+            reports_quota: false,
             provides: Vec::new(),
             notes: vec![
                 "messages sent with `hufu send` go to the running Claude Code process as streamed input (`--input-format stream-json`): a steer message reaches Claude when its current tool calls finish, an interrupt stops the turn the way Esc does, and the session goes on in the same process".into(),
@@ -138,7 +143,7 @@ impl Adapter for ClaudeCli {
         a.extend(["-p".into(), "--output-format".into(), "stream-json".into(), "--verbose".into()]);
         // With a mailbox the prompt goes in as the first streamed user message, and stdin stays
         // open for the requester's messages.
-        if req.mailbox.is_some() {
+        if streamed(req) {
             a.extend(["--input-format".into(), "stream-json".into()]);
         }
         // `--add-dir` takes several values; the tier's option right after it ends the list.
@@ -155,7 +160,13 @@ impl Adapter for ClaudeCli {
         // `--permission-prompts none` (Claude Code 2.1.259 and later): nobody answers a prompt in
         // print mode, so anything that would ask is denied at once, and the mode decides the rest.
         // At full-access it takes away the tools that ask a person.
-        a.extend(["--permission-prompts".into(), "none".into()]);
+        // With a requester who answers, the questions come over the streamed connection instead, as
+        // they do for Claude Code's own SDK.
+        if asks(req) {
+            a.extend(["--permission-prompt-tool".into(), "stdio".into()]);
+        } else {
+            a.extend(["--permission-prompts".into(), "none".into()]);
+        }
         match req.permission {
             Tier::ReadOnly => a.extend(["--permission-mode", "plan", "--settings", PLAN_SETTINGS].map(String::from)),
             Tier::WorkspaceWrite => a.extend(["--permission-mode", "acceptEdits"].map(String::from)),
@@ -179,11 +190,17 @@ impl Adapter for ClaudeCli {
         }
         if let Some(session) = &req.resume_session {
             a.extend(["--resume".into(), session.clone()]);
+            if req.fork {
+                a.push("--fork-session".into());
+            }
         }
         if let Some(schema) = &req.output_schema {
             a.extend(["--json-schema".into(), schema.to_string()]);
         }
-        if !req.mcp_servers.is_empty() {
+        if !req.own_mcp {
+            a.push("--strict-mcp-config".into());
+        }
+        if !req.mcp_servers.is_empty() || !req.own_mcp {
             let mut servers = serde_json::Map::new();
             for s in &req.mcp_servers {
                 servers.insert(s.name.clone(), json!({"command": s.command, "args": s.args, "env": s.env}));
@@ -191,7 +208,14 @@ impl Adapter for ClaudeCli {
             a.extend(["--mcp-config".into(), json!({"mcpServers": servers}).to_string()]);
         }
         a.extend(profile.args.iter().cloned());
-        plan.stdin = if req.mailbox.is_some() { None } else { Some(req.prompt.clone()) };
+        plan.stdin = match (&req.mailbox, streamed(req)) {
+            (Some(_), _) => None,
+            (None, true) => {
+                let content = first_message(req).map_err(AdapterError)?;
+                Some(format!("{}\n", user_line(content, &time::new_uuid())))
+            }
+            (None, false) => Some(req.prompt.clone()),
+        };
         Ok(plan)
     }
 
@@ -245,16 +269,70 @@ impl Adapter for ClaudeCli {
 
 const LOGIN: &str = "run `claude` and sign in with /login, or pass CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) or ANTHROPIC_API_KEY through the profile's `env`";
 
+/// Whether the prompt goes in as a streamed message: for messages from the requester, and because
+/// that is how Claude Code takes images.
+fn streamed(req: &RunRequest) -> bool {
+    req.mailbox.is_some() || !req.images.is_empty()
+}
+
+/// Whether approval questions go to the requester. They need the connection that stays open.
+fn asks(req: &RunRequest) -> bool {
+    req.approver.is_some() && req.mailbox.is_some() && req.permission != Tier::FullAccess
+}
+
+/// The content of the first message: the prompt, and its images as base64 blocks.
+fn first_message(req: &RunRequest) -> Result<Value, String> {
+    if req.images.is_empty() {
+        return Ok(json!(req.prompt));
+    }
+    let mut blocks = Vec::new();
+    for path in &req.images {
+        let (media, data) = image::encoded(path)?;
+        blocks.push(json!({"type": "image", "source": {"type": "base64", "media_type": media, "data": data}}));
+    }
+    blocks.push(json!({"type": "text", "text": req.prompt}));
+    Ok(json!(blocks))
+}
+
+/// Answers a `can_use_tool` request: Claude Code asks about a call its permission mode does not
+/// allow, and waits.
+fn answer(c: &mut Collected, req: &RunRequest, sink: &dyn EventSink, request: &Value) -> Value {
+    let text = |key: &str| request.get(key).and_then(Value::as_str).filter(|t| !t.trim().is_empty());
+    let name = text("tool_name").unwrap_or("tool");
+    let input = request.get("input").cloned().unwrap_or_else(|| json!({}));
+    let said = match name {
+        "ExitPlanMode" => Answer::Deny("This run only plans: give the plan as your answer.".into()),
+        // Questions with answers to choose from are not a yes or no.
+        "AskUserQuestion" => Answer::Deny("Nobody can answer questions during this run: decide yourself.".into()),
+        _ => {
+            c.flush(sink);
+            let target = TARGETS.iter().chain(&["url"]).find_map(|k| input.get(k).and_then(Value::as_str));
+            let question = Question {
+                tool: name.to_string(),
+                kind: common::tool_kind(name).to_string(),
+                detail: target.map(str::to_string).unwrap_or_else(|| common::title_of(&input)),
+                why: text("decision_reason").unwrap_or("the job's tier does not cover it").to_string(),
+            };
+            common::ask(req, sink, &question)
+                .unwrap_or_else(|| Answer::Deny("This run's permission tier does not allow it.".into()))
+        }
+    };
+    match said {
+        Answer::Allow => json!({"behavior": "allow", "updatedInput": input}),
+        Answer::Deny(why) => json!({"behavior": "deny", "message": format!("{why} Go on without it.")}),
+    }
+}
+
 /// One user message on Claude Code's streamed input. The uuid comes back in the
 /// `user_message_uuids` of the result that answered it.
-fn user_line(text: &str, uuid: &str) -> String {
+fn user_line(content: Value, uuid: &str) -> String {
     json!({
         "type": "user",
         "uuid": uuid,
         // What the Agent SDK sends; Claude Code keeps its own session id.
         "session_id": "default",
         "parent_tool_use_id": null,
-        "message": {"role": "user", "content": text},
+        "message": {"role": "user", "content": content},
     })
     .to_string()
 }
@@ -284,7 +362,11 @@ fn run_live(
         Err(e) => return proc::StreamResult { spawn_error: Some(e), ..proc::StreamResult::default() },
     };
     let first = time::new_uuid();
-    let mut p = match Streamed::spawn(cmd, Some(&format!("{}\n", user_line(&req.prompt, &first))), true, sink) {
+    let content = match first_message(req) {
+        Ok(content) => content,
+        Err(e) => return proc::StreamResult { spawn_error: Some(e), ..proc::StreamResult::default() },
+    };
+    let mut p = match Streamed::spawn(cmd, Some(&format!("{}\n", user_line(content, &first))), true, sink) {
         Ok(p) => p,
         Err(e) => return proc::StreamResult { spawn_error: Some(e), ..proc::StreamResult::default() },
     };
@@ -338,6 +420,14 @@ fn run_live(
                                 sink.emit(EventBody::Turn { n: 0, resumed: true, messages: ids });
                             }
                         }
+                    }
+                    Some("control_request")
+                        if v.pointer("/request/subtype").and_then(Value::as_str) == Some("can_use_tool") =>
+                    {
+                        let said = answer(c, req, sink, v.get("request").unwrap_or(&Value::Null));
+                        let id = v.get("request_id").cloned().unwrap_or(Value::Null);
+                        let reply = json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": said}});
+                        let _ = p.send_line(&reply.to_string());
                     }
                     Some("control_response") => {
                         let answered = v.pointer("/response/request_id").and_then(Value::as_str);
@@ -449,7 +539,7 @@ fn send(
         return true;
     }
     let uuid = time::new_uuid();
-    if p.send_line(&user_line(&text, &uuid)).is_err() {
+    if p.send_line(&user_line(json!(text), &uuid)).is_err() {
         // Claude Code is gone: the runner gets the messages back.
         mailbox.give_back(notes);
         return false;
@@ -483,6 +573,35 @@ fn error_kind(c: &mut Collected, kind: &str) {
         "authentication_failed" | "oauth_org_not_allowed" | "account_on_hold" | "cloud_credential_error"
     );
     c.rate_limited = matches!(kind, "rate_limit" | "billing_error" | "overloaded");
+}
+
+/// Reads a `rate_limit_info`: `status` (`allowed`, `allowed_warning`, `rejected`), `rateLimitType`,
+/// `utilization` (0 to 1) and `resetsAt` (seconds).
+fn quota_of(info: &Value) -> Quota {
+    let text = |key: &str| info.get(key).and_then(Value::as_str);
+    let rejected = text("status") == Some("rejected");
+    let resets_at = info.get("resetsAt").and_then(common::reset_time);
+    let used = info.get("utilization").and_then(Value::as_f64).map(|u| u * 100.0);
+    let kind = text("rateLimitType").unwrap_or("limit");
+    // The limit of one model leaves the others.
+    let group = kind.strip_prefix("seven_day_").map(str::to_string);
+    let window = QuotaWindow {
+        name: match kind {
+            "five_hour" => "5h".into(),
+            k if k.starts_with("seven_day") => "weekly".into(),
+            other => other.to_string(),
+        },
+        group,
+        used_percent: if rejected { Some(100.0) } else { used },
+        resets_at: resets_at.clone(),
+    };
+    Quota {
+        windows: vec![window],
+        exhausted: rejected,
+        resets_at: resets_at.filter(|_| rejected),
+        from: "Claude Code, during a job".into(),
+        ..Quota::default()
+    }
 }
 
 /// Whether a result ends a turn Claude Code started itself because a background task finished.
@@ -622,6 +741,12 @@ pub(crate) fn parse_line(c: &mut Collected, sink: &dyn EventSink, line: &str) {
             }
             _ => {}
         },
+        // How much of the subscription's limits is used, one window at a time, when that changes.
+        "rate_limit_event" => {
+            if let Some(info) = v.get("rate_limit_info") {
+                sink.emit(EventBody::Quota { quota: quota_of(info) });
+            }
+        }
         "result" => {
             if v.get("usage").is_some() {
                 c.usage = result_usage(&v);
@@ -719,7 +844,7 @@ mod tests {
         let live = ClaudeCli.plan(&p, &req).unwrap();
         assert!(live.args.windows(2).any(|w| w == ["--input-format", "stream-json"]));
         assert!(live.stdin.is_none());
-        let line: Value = serde_json::from_str(&user_line("hi", "u-1")).unwrap();
+        let line: Value = serde_json::from_str(&user_line(json!("hi"), "u-1")).unwrap();
         assert_eq!((line["type"].as_str(), line["uuid"].as_str()), (Some("user"), Some("u-1")));
         assert_eq!(line["message"]["content"], "hi");
         // A profile can turn streamed input off; messages then go by stopping and resuming.

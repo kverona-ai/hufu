@@ -1586,14 +1586,9 @@ mod tests {
                 reports_usage: true,
                 reports_denials: true,
                 accepts_mcp_servers: true,
-                live_input: false,
-                resume_after_stop: false,
-                extra_dirs: false,
                 command_rules: stops,
                 stops_at_approval: stops,
-                sandboxed_commands: false,
-                provides: Vec::new(),
-                notes: Vec::new(),
+                ..Capabilities::default()
             }
         }
         fn plan(&self, _: &Profile, _: &RunRequest) -> std::result::Result<LaunchPlan, AdapterError> {

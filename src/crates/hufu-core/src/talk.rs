@@ -98,7 +98,7 @@ fn how(ctx: &Context, state: &JobState, mode: Delivery) -> String {
         .config
         .profile(&state.profile)
         .and_then(|p| ctx.adapters.get(&p.adapter).map(|a| a.capabilities(p)))
-        .unwrap_or_else(empty_caps);
+        .unwrap_or_default();
     let next_turn = "it is sent as the agent's next turn, in the same session, when the agent finishes this one";
     match (mode, caps.live_input, caps.resume && caps.resume_after_stop) {
         (Delivery::Queue, _, _) => next_turn.into(),
@@ -112,29 +112,6 @@ fn how(ctx: &Context, state: &JobState, mode: Delivery) -> String {
         }
         (Delivery::Steer, false, false) => next_turn.into(),
         (Delivery::Interrupt, false, false) => "this agent cannot continue a stopped session, so Hufu stops it now and starts it again with the task and every message; its work in the files stays".into(),
-    }
-}
-
-fn empty_caps() -> hufu_contract::Capabilities {
-    hufu_contract::Capabilities {
-        permission_tiers: Vec::new(),
-        efforts: Vec::new(),
-        native_effort: false,
-        checked_at_runtime: false,
-        models: Vec::new(),
-        resume: false,
-        structured_output: hufu_contract::StructuredOutput::Instructed,
-        reports_usage: false,
-        reports_denials: false,
-        accepts_mcp_servers: false,
-        provides: Vec::new(),
-        notes: Vec::new(),
-        live_input: false,
-        resume_after_stop: false,
-        extra_dirs: false,
-        command_rules: false,
-        stops_at_approval: false,
-        sandboxed_commands: false,
     }
 }
 

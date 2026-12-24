@@ -8,7 +8,8 @@ use std::time::Duration;
 use hufu_contract::proc::{self, StreamResult};
 pub use hufu_contract::proc::{expand_tilde, home_dir};
 use hufu_contract::{
-    AdapterError, Capabilities, DeniedAction, EventBody, EventSink, LaunchPlan, ProbeResult, Profile, RunOutcome,
+    AdapterError, Answer, Capabilities, DeniedAction, EventBody, EventSink, LaunchPlan, ProbeResult, Profile, Question,
+    RunOutcome,
     RunRequest, RunStatus, SessionRef, Tier, ToolFailure, Usage, headless, json::extract_json, reason,
 };
 use serde_json::Value;
@@ -89,6 +90,65 @@ pub fn plan_start(profile: &Profile, default: &[&str]) -> LaunchPlan {
         args: command.iter().skip(1).cloned().collect(),
         ..LaunchPlan::default()
     }
+}
+
+/// The file in the job directory that carries the prompt, for agents that read it from a file. As an
+/// argument it would show in the machine's process list and have a length limit.
+pub const PROMPT_FILE: &str = "prompt.txt";
+
+/// Writes the prompt file a plan names with [`PROMPT_FILE`].
+pub fn write_prompt(req: &RunRequest, prompt: &str) -> Result<(), RunOutcome> {
+    let path = req.scratch_dir.join(PROMPT_FILE);
+    std::fs::write(&path, prompt).map_err(|e| {
+        RunOutcome::failed(hufu_contract::reason::INTERNAL, format!("cannot write {}: {e}", path.display()))
+    })
+}
+
+/// Whether a prompt is too long to go on the command line: Linux takes 128 KiB per argument, and
+/// Windows 32767 characters for the whole line.
+pub fn too_long_for_argument(prompt: &str) -> bool {
+    prompt.len() > if cfg!(windows) { 24_000 } else { 120_000 }
+}
+
+/// Whether the version an agent printed is `wanted` or later. `None` or a text without a version:
+/// no, so that an option a release added is only used where it is known to be there.
+pub fn at_least(version: Option<&str>, wanted: [u64; 3]) -> bool {
+    let numbers = |word: &str| -> Option<[u64; 3]> {
+        let mut parts = word.trim_start_matches('v').split('.');
+        let mut next = || -> Option<u64> {
+            let digits: String = parts.next()?.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse().ok()
+        };
+        Some([next()?, next()?, next().unwrap_or(0)])
+    };
+    version.and_then(|v| v.split_whitespace().find_map(numbers)).is_some_and(|v| v >= wanted)
+}
+
+/// A reset time as an agent writes it: RFC 3339, seconds or milliseconds since 1970, or an object
+/// with `seconds`. Zero means there is none.
+pub fn reset_time(v: &Value) -> Option<String> {
+    let number = |n: f64| match n as u64 {
+        0 => None,
+        ms if ms > 100_000_000_000 => Some(hufu_contract::time::rfc3339(ms)),
+        s => Some(hufu_contract::time::rfc3339(s * 1000)),
+    };
+    match v {
+        Value::Number(n) => number(n.as_f64()?),
+        Value::String(s) => match s.trim().parse::<f64>() {
+            Ok(n) => number(n),
+            Err(_) => match hufu_contract::time::parse_rfc3339(s.trim()) {
+                Some(0) | None => None,
+                Some(ms) => Some(hufu_contract::time::rfc3339(ms)),
+            },
+        },
+        Value::Object(o) => reset_time(o.get("seconds")?),
+        _ => None,
+    }
+}
+
+/// The first of `keys` an object has, for figures whose spelling differs between releases.
+pub fn any<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+    keys.iter().find_map(|k| v.get(*k)).filter(|x| !x.is_null())
 }
 
 /// Rejects extra arguments that would change the permission tier behind Hufu's back.
@@ -925,6 +985,23 @@ pub fn run_plan(
     }
 }
 
+/// Asks the requester about an action the tier refuses, and records the answer. `None`: nobody to
+/// ask, so the tier's refusal stands.
+pub fn ask(req: &RunRequest, sink: &dyn EventSink, question: &Question) -> Option<Answer> {
+    let answer = req.ask(sink, question)?;
+    let (decision, why) = match &answer {
+        Answer::Allow => ("allow", "the requester allowed it".to_string()),
+        Answer::Deny(why) => ("reject", why.clone()),
+    };
+    sink.emit(EventBody::PermissionRequest {
+        tool: question.tool.clone(),
+        kind: question.kind.clone(),
+        decision: decision.into(),
+        why: Some(why),
+    });
+    Some(answer)
+}
+
 /// Reads a `u64` out of a JSON object, accepting numbers stored as floats.
 pub fn num(v: &Value, key: &str) -> Option<u64> {
     let x = v.get(key)?;
@@ -1010,6 +1087,11 @@ pub mod testing {
             scratch_dir: std::env::temp_dir(),
             inactivity: std::time::Duration::from_secs(600),
             mailbox: None,
+            images: Vec::new(),
+            fork: false,
+            own_mcp: true,
+            agent_version: None,
+            approver: None,
         }
     }
 
@@ -1023,6 +1105,20 @@ mod tests {
     use super::testing::*;
     use super::*;
     use hufu_contract::Tier;
+    use serde_json::json;
+
+    #[test]
+    fn versions_and_reset_times_are_read_as_agents_write_them() {
+        assert!(at_least(Some("kimi 2.11.0"), [2, 11, 0]) && at_least(Some("v2.12.1-beta"), [2, 11, 0]));
+        assert!(!at_least(Some("kimi, version 2.9.4 (build 12)"), [2, 11, 0]) && !at_least(None, [2, 11, 0]));
+        assert!(at_least(Some("fake-kimi 3.0"), [2, 11, 0]) && !at_least(Some("dev"), [0, 0, 1]));
+        let time = |v: Value| reset_time(&v).unwrap_or_default();
+        let at = "2026-12-24T03:00:00";
+        for v in [json!(1798081200), json!(1798081200000u64), json!("2026-12-24T03:00:00Z"), json!({"seconds": 1798081200})] {
+            assert!(time(v.clone()).starts_with(at), "{v}: {}", time(v.clone()));
+        }
+        assert_eq!((time(json!(0)), time(json!("1970-01-01T00:00:00Z")), time(json!("soon"))), Default::default());
+    }
 
     #[test]
     fn the_agents_directory_is_the_one_the_agent_is_given() {

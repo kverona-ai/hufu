@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use hufu_contract::{
     Adapter, AdapterError, CancelToken, Capabilities, Effort, EventBody, EventSink, LaunchPlan, ModelList, ProbeResult,
-    Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Usage,
+    Profile, Quota, QuotaWindow, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Usage,
 };
 use serde_json::Value;
 
@@ -54,6 +54,7 @@ const FORBIDDEN: &[&str] = &[
     "--approve-mcps",
     "--output-format",
     "--json-schema",
+    "--image",
 ];
 /// What each lower tier allows in `dontAsk` mode. `Read` and `Grep` are the read tools.
 const READ_RULES: &[&str] = &["Read", "Grep"];
@@ -242,6 +243,11 @@ impl Adapter for GrokCli {
             command_rules: has_sandbox(),
             stops_at_approval: false,
             sandboxed_commands: false,
+            images: true,
+            fork: true,
+            own_mcp_off: false,
+            asks: false,
+            reports_quota: true,
             provides: Vec::new(),
             notes,
         }
@@ -268,8 +274,10 @@ impl Adapter for GrokCli {
         };
         let mut plan = common::plan_start(profile, DEFAULT);
         let a = &mut plan.args;
-        // In one argument: a prompt of its own that starts with `-` would be read as options.
-        a.push(format!("--single={}", req.prompt));
+        a.extend(["--prompt-file".into(), req.scratch_dir.join(common::PROMPT_FILE).display().to_string()]);
+        for image in &req.images {
+            a.extend(["--image".into(), image.display().to_string()]);
+        }
         a.extend(["--output-format".into(), "streaming-json".into(), "--no-auto-update".into()]);
         if let Some(schema) = &req.output_schema {
             a.extend(["--json-schema".into(), schema.to_string()]);
@@ -313,7 +321,14 @@ impl Adapter for GrokCli {
             a.extend(["--effort".into(), level]);
         }
         match &req.resume_session {
-            Some(session) => a.extend(["--resume".into(), session.clone()]),
+            Some(session) => {
+                a.extend(["--resume".into(), session.clone()]);
+                if req.fork {
+                    // With `--fork-session` Grok takes a name for the copy.
+                    let copy = hufu_contract::time::new_uuid();
+                    a.extend(["--fork-session".into(), "--session-id".into(), copy]);
+                }
+            }
             None => a.extend(["--session-id".into(), hufu_contract::time::new_uuid()]),
         }
         a.extend(profile.args.iter().cloned());
@@ -342,12 +357,23 @@ impl Adapter for GrokCli {
         })
     }
 
+    /// `grok usage --json` prints the account's limit for the current period. A team whose limits
+    /// are managed gets a sentence instead.
+    fn quota(&self, profile: &Profile, env: &BTreeMap<String, String>, cwd: &Path) -> Result<Quota, AdapterError> {
+        let (out, from) = common::run_listing(profile, DEFAULT, env, cwd, &["usage", "--json"], Duration::from_secs(60))?;
+        parse_quota(&out, from)
+    }
+
     fn run(&self, profile: &Profile, req: &RunRequest, sink: &dyn EventSink, cancel: &CancelToken) -> RunOutcome {
         let plan = match self.plan(profile, req) {
             Ok(p) => p,
             Err(e) => return RunOutcome::failed(hufu_contract::reason::UNSUPPORTED, e.0),
         };
-        let named = plan.args.windows(2).find(|w| w[0] == "--session-id" || w[0] == "--resume").map(|w| w[1].clone());
+        if let Err(failed) = common::write_prompt(req, &req.prompt) {
+            return failed;
+        }
+        let value = |flag: &str| plan.args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone());
+        let named = value("--session-id").or_else(|| value("--resume"));
         let mut c = Collected::for_run(req, self.capabilities(profile));
         c.session = named;
         let mut stream = Stream::default();
@@ -363,6 +389,30 @@ impl Adapter for GrokCli {
         }
         out
     }
+}
+
+/// Reads `{"status", "plan", "period", "usedPercent", "resetsAt", "payAsYouGo": {"mode"}}`.
+fn parse_quota(out: &str, from: String) -> Result<Quota, AdapterError> {
+    let Some(v) = serde_json::from_str::<Value>(out.trim()).ok().filter(Value::is_object) else {
+        return Err(AdapterError(format!("{from} gave no figures: {}", hufu_contract::proc::tail(out.trim(), 300))));
+    };
+    let text = |key: &str| v.get(key).and_then(Value::as_str).filter(|t| !t.is_empty());
+    let window = QuotaWindow {
+        name: text("period").unwrap_or("period").to_string(),
+        group: None,
+        used_percent: v.get("usedPercent").and_then(Value::as_f64),
+        resets_at: v.get("resetsAt").and_then(common::reset_time),
+    };
+    let mut quota =
+        Quota { plan: text("plan").map(str::to_string), windows: vec![window], from, ..Quota::default() }.judged();
+    // Past the included amount Grok goes on and bills what is used.
+    let mode = v.pointer("/payAsYouGo/mode").and_then(Value::as_str).unwrap_or("");
+    if !matches!(mode, "" | "off" | "disabled" | "none") {
+        quota.notes.push(format!("pay-as-you-go is on ({mode}): Grok goes on after the plan's limit, at a cost"));
+        quota.exhausted = false;
+        quota.resets_at = None;
+    }
+    Ok(quota)
 }
 
 /// The rules that allow `command` alone and with arguments, and nothing else. Grok takes a pattern

@@ -205,8 +205,7 @@ mod tests {
             resume_after_stop: false,
             extra_dirs,
             command_rules,
-            stops_at_approval: false,
-            sandboxed_commands: false,
+            ..Capabilities::default()
         }
     }
 

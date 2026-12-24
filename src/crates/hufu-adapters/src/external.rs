@@ -24,7 +24,7 @@ use std::time::Duration;
 use hufu_contract::proc;
 use hufu_contract::{
     Adapter, AdapterError, CancelToken, Capabilities, Effort, EventBody, EventSink, LaunchPlan, ProbeResult, Profile,
-    RawStream, RunOutcome, RunRequest, StructuredOutput, reason,
+    RawStream, RunOutcome, RunRequest, reason,
 };
 use serde_json::{Value, json};
 
@@ -100,26 +100,14 @@ impl Adapter for External {
     }
 
     fn capabilities(&self, profile: &Profile) -> Capabilities {
-        ask::<Capabilities>(profile, "capabilities").unwrap_or_else(|e| Capabilities {
-            permission_tiers: Vec::new(),
-            efforts: Vec::new(),
-            native_effort: false,
-            checked_at_runtime: false,
-            models: Vec::new(),
-            resume: false,
-            structured_output: StructuredOutput::Instructed,
-            reports_usage: false,
-            reports_denials: false,
-            accepts_mcp_servers: false,
-            live_input: false,
-            resume_after_stop: false,
-            extra_dirs: false,
-            command_rules: false,
-            stops_at_approval: false,
-            sandboxed_commands: false,
-            provides: Vec::new(),
-            notes: vec![format!("the adapter program could not be asked for its capabilities: {e}")],
-        })
+        match ask::<Capabilities>(profile, "capabilities") {
+            // Questions need a two-way connection, which this protocol does not have.
+            Ok(caps) => Capabilities { asks: false, ..caps },
+            Err(e) => Capabilities {
+                notes: vec![format!("the adapter program could not be asked for its capabilities: {e}")],
+                ..Capabilities::default()
+            },
+        }
     }
 
     fn plan(&self, profile: &Profile, req: &RunRequest) -> Result<LaunchPlan, AdapterError> {

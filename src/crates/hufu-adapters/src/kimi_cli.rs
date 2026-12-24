@@ -216,6 +216,11 @@ impl Adapter for KimiCli {
             command_rules: false,
             stops_at_approval: false,
             sandboxed_commands: false,
+            images: false,
+            fork: false,
+            own_mcp_off: false,
+            asks: false,
+            reports_quota: false,
             provides: Vec::new(),
             notes,
         }
@@ -233,11 +238,20 @@ impl Adapter for KimiCli {
             return Err(AdapterError("Kimi print mode reads MCP servers from ~/.kimi-code/mcp.json only; use an ACP profile to attach one for a single run".into()));
         }
         let mut plan = common::plan_start(profile, DEFAULT);
-        let prompt = match &req.output_schema {
-            Some(schema) => instruct_json(&req.prompt, schema),
-            None => req.prompt.clone(),
-        };
-        plan.args.extend(["-p".into(), prompt, "--output-format".into(), "stream-json".into()]);
+        if from_file(req) {
+            plan.args.extend(["--file".into(), req.scratch_dir.join(common::PROMPT_FILE).display().to_string()]);
+        } else {
+            let prompt = full_prompt(req);
+            if common::too_long_for_argument(&prompt) {
+                return Err(AdapterError(format!(
+                    "the prompt has {} bytes, too long for the command line, which is how Kimi Code before 2.11.0 takes it; \
+                     update Kimi Code, or put the material in a file and name the file in the prompt",
+                    prompt.len()
+                )));
+            }
+            plan.args.extend(["-p".into(), prompt]);
+        }
+        plan.args.extend(["--output-format".into(), "stream-json".into()]);
         if let Some(model) = &req.model {
             plan.args.extend(["-m".into(), model.clone()]);
         }
@@ -315,6 +329,11 @@ impl Adapter for KimiCli {
             Ok(p) => p,
             Err(e) => return RunOutcome::failed(hufu_contract::reason::UNSUPPORTED, e.0),
         };
+        if from_file(req)
+            && let Err(failed) = common::write_prompt(req, &full_prompt(req))
+        {
+            return failed;
+        }
         let mut c = Collected::default();
         let ended = common::run_plan(profile, DEFAULT, req, &plan, sink, cancel, &mut |stream, line| {
             if stream == RawStream::Stdout {
@@ -330,6 +349,18 @@ impl Adapter for KimiCli {
             );
         }
         c.outcome(sink, ended, req, true, "run `kimi login`")
+    }
+}
+
+/// Print mode reads the prompt from a file since 2.11.0.
+fn from_file(req: &RunRequest) -> bool {
+    common::at_least(req.agent_version.as_deref(), [2, 11, 0])
+}
+
+fn full_prompt(req: &RunRequest) -> String {
+    match &req.output_schema {
+        Some(schema) => instruct_json(&req.prompt, schema),
+        None => req.prompt.clone(),
     }
 }
 

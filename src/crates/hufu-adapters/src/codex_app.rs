@@ -7,13 +7,13 @@
 //! end of each turn as notifications.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use hufu_contract::proc::{self, Step, Streamed};
 use hufu_contract::{
-    Adapter, AdapterError, CancelToken, Capabilities, Delivery, EventBody, EventSink, LaunchPlan, Mailbox, ModelList,
-    Note, ProbeResult, Profile, RawStream, RunOutcome, RunRequest, Tier, Usage, mailbox, reason,
+    Adapter, AdapterError, Answer, CancelToken, Capabilities, Delivery, EventBody, EventSink, LaunchPlan, Mailbox,
+    ModelList, Note, ProbeResult, Profile, Question, Quota, QuotaWindow, RawStream, RunOutcome, RunRequest, Tier, Usage, mailbox, reason,
 };
 use serde_json::{Value, json};
 
@@ -60,11 +60,12 @@ impl Adapter for CodexApp {
     fn capabilities(&self, profile: &Profile) -> Capabilities {
         let mut caps = CodexCli.capabilities(profile);
         caps.live_input = profile.wants_live_input();
+        caps.asks = true;
         caps.notes.insert(
             0,
             "runs `codex app-server`: a message sent with `hufu send` joins the running turn (`turn/steer`), an interrupt stops it (`turn/interrupt`), and the thread goes on in the same process".into(),
         );
-        caps.notes.push("every tier pins `approvalPolicy: never`; an approval request that still comes is declined below full-access".into());
+        caps.notes.push("every tier pins `approvalPolicy: never`; an approval request that still comes is declined below full-access. With `approvals: ask` the thread runs `on-request` instead, and Codex's requests to act outside its sandbox go to the requester".into());
         caps
     }
 
@@ -84,6 +85,7 @@ impl Adapter for CodexApp {
         // The tier is also the server's default, so a thread is never looser than the job even if
         // the per-thread settings below were ignored.
         a.extend(["-c".into(), format!("sandbox_mode=\"{}\"", sandbox(req.permission))]);
+        a.extend(codex_cli::leave_out_servers(req, &mut plan.notes));
         a.extend(codex_cli::no_approvals());
         a.push("app-server".into());
         a.extend(profile.args.iter().cloned());
@@ -92,6 +94,10 @@ impl Adapter for CodexApp {
 
     fn models(&self, profile: &Profile, env: &BTreeMap<String, String>, cwd: &Path) -> Result<ModelList, AdapterError> {
         CodexCli.models(profile, env, cwd)
+    }
+
+    fn quota(&self, profile: &Profile, env: &BTreeMap<String, String>, cwd: &Path) -> Result<Quota, AdapterError> {
+        read_quota(profile, env, cwd)
     }
 
     fn run(&self, profile: &Profile, req: &RunRequest, sink: &dyn EventSink, cancel: &CancelToken) -> RunOutcome {
@@ -107,6 +113,9 @@ impl Adapter for CodexApp {
             Ok(p) => p,
             Err(e) => return RunOutcome::failed(reason::AGENT_UNAVAILABLE, format!("could not start the agent: {e}")),
         };
+        for note in &plan.notes {
+            sink.emit(EventBody::warning(note.clone()));
+        }
         let mut s = Session::new(req, sink);
         let mailbox = req.mailbox.clone().unwrap_or_default();
         s.drive(&mut p, cancel, &mailbox);
@@ -277,7 +286,7 @@ impl<'a> Session<'a> {
         }
         let interrupted = std::mem::take(&mut self.interrupted);
         let text = mailbox::turn_prompt(&notes, false, interrupted);
-        self.start_turn(p, &text);
+        self.start_turn(p, &text, &[]);
         if self.phase != Phase::Busy {
             mailbox.give_back(notes);
             return;
@@ -288,9 +297,11 @@ impl<'a> Session<'a> {
         }
     }
 
-    fn start_turn(&mut self, p: &mut Streamed, text: &str) {
+    fn start_turn(&mut self, p: &mut Streamed, text: &str, images: &[PathBuf]) {
         let Some(thread) = self.thread.clone() else { return };
-        let mut params = json!({"threadId": thread, "input": [text_input(text)]});
+        let mut input = vec![text_input(text)];
+        input.extend(images.iter().map(|path| json!({"type": "localImage", "path": path})));
+        let mut params = json!({"threadId": thread, "input": input});
         if let Ok(Some(effort)) = codex_cli::effort_value(&self.req.effort) {
             params["effort"] = json!(effort);
         }
@@ -306,7 +317,10 @@ impl<'a> Session<'a> {
     /// repository as trusted in the user's config.toml, for good, and let the project's own MCP
     /// servers run outside the sandbox.
     fn thread_params(&self) -> Value {
-        let mut params = json!({"approvalPolicy": "never", "sandbox": sandbox(self.req.permission)});
+        // `on-request`: Codex asks when a command has to leave the sandbox, and the requester answers.
+        let policy = if self.req.approver.is_some() { "on-request" } else { "never" };
+        let mut params =
+            json!({"approvalPolicy": policy, "approvalsReviewer": "user", "sandbox": sandbox(self.req.permission)});
         if let Some(model) = &self.req.model {
             params["model"] = json!(model);
         }
@@ -333,23 +347,45 @@ impl<'a> Session<'a> {
         let reply = match method {
             // The item then completes as `declined`, which records the denied action.
             "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-                json!({"id": id, "result": {"decision": if full { "accept" } else { "decline" }}})
+                let allow = full || self.requester_allows(method, params);
+                json!({"id": id, "result": {"decision": if allow { "accept" } else { "decline" }}})
             }
             // More than the sandbox allows: granted only at full access; otherwise nothing is
             // granted and the request counts as a denied action.
             "item/permissions/requestApproval" => {
                 let asked = params.get("permissions").cloned().unwrap_or_else(|| json!({}));
-                if !full {
+                let allow = full || self.requester_allows(method, params);
+                if !allow {
                     let why = params.get("reason").and_then(Value::as_str).unwrap_or("more than the job's tier allows");
                     self.c.deny(self.sink, "permissions", "other", why);
                 }
-                json!({"id": id, "result": {"permissions": if full { asked } else { json!({}) }, "scope": "turn"}})
+                json!({"id": id, "result": {"permissions": if allow { asked } else { json!({}) }, "scope": "turn"}})
             }
             // Nobody is there to fill in a form.
             "mcpServer/elicitation/request" => json!({"id": id, "result": {"action": "decline", "content": null}}),
             other => json!({"id": id, "error": {"code": -32601, "message": format!("Hufu does not handle `{other}`")}}),
         };
         let _ = p.send_line(&reply.to_string());
+    }
+
+    /// Hands an approval request to the requester, when the job has one who answers.
+    fn requester_allows(&mut self, method: &str, params: &Value) -> bool {
+        let text = |key: &str| params.get(key).and_then(Value::as_str).filter(|t| !t.trim().is_empty());
+        let (tool, kind) = match method {
+            "item/commandExecution/requestApproval" => ("shell command", "execute"),
+            "item/fileChange/requestApproval" => ("file change", "edit"),
+            _ => ("permissions", "other"),
+        };
+        let detail = match (text("command"), text("grantRoot"), params.get("permissions")) {
+            (Some(command), ..) => command.to_string(),
+            (None, Some(root), _) => format!("write under {root}"),
+            (None, None, Some(asked)) => asked.to_string(),
+            _ => String::new(),
+        };
+        let why = text("reason").unwrap_or("it has to leave Codex's sandbox").to_string();
+        self.c.flush(self.sink);
+        let question = Question { tool: tool.into(), kind: kind.into(), detail, why };
+        matches!(common::ask(self.req, self.sink, &question), Some(Answer::Allow))
     }
 
     fn response(&mut self, p: &mut Streamed, id: u64, msg: &Value) {
@@ -381,7 +417,7 @@ impl<'a> Session<'a> {
                         params["cwd"] = json!(self.req.cwd);
                         // Without the thread's whole history in the answer.
                         params["excludeTurns"] = json!(true);
-                        "thread/resume"
+                        if self.req.fork { "thread/fork" } else { "thread/resume" }
                     }
                     None => "thread/start",
                 };
@@ -407,7 +443,8 @@ impl<'a> Session<'a> {
                 self.c.session = Some(thread.clone());
                 self.thread = Some(thread);
                 let prompt = self.req.prompt.clone();
-                self.start_turn(p, &prompt);
+                let images = self.req.images.clone();
+                self.start_turn(p, &prompt, &images);
             }
             Phase::Busy if self.turn.is_none() => {
                 match (error, msg.pointer("/result/turn/id").and_then(Value::as_str)) {
@@ -475,6 +512,15 @@ impl<'a> Session<'a> {
                     };
                 }
             }
+            // Sparse: a window or a field that is missing did not change.
+            "account/rateLimits/updated" => {
+                if let Some(limits) = params.get("rateLimits") {
+                    let quota = quota_of(limits, None, "Codex, during a job".into());
+                    if !quota.windows.is_empty() || quota.exhausted {
+                        self.sink.emit(EventBody::Quota { quota });
+                    }
+                }
+            }
             "error" => {
                 let error = params.get("error").unwrap_or(&Value::Null);
                 if params.get("willRetry").and_then(Value::as_bool) == Some(true) {
@@ -527,6 +573,108 @@ impl<'a> Session<'a> {
         }
         self.c.fail(self.sink, &said);
     }
+}
+
+/// Asks a Codex app server for the account's limits (`account/rateLimits/read`) and ends it. No
+/// thread is started, so nothing is spent.
+pub(crate) fn read_quota(
+    profile: &Profile,
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+) -> Result<Quota, AdapterError> {
+    let program = common::resolve(profile, DEFAULT, env).map_err(AdapterError)?;
+    let from = format!("`{} app-server` (account/rateLimits/read)", common::command_of(profile, DEFAULT).join(" "));
+    let mut cmd = proc::command_for(&program.path);
+    cmd.args(&program.prefix).arg("app-server").env_clear().envs(env).current_dir(cwd);
+    let hello = json!({"clientInfo": {"name": "hufu", "title": "Hufu", "version": env!("CARGO_PKG_VERSION")}});
+    let first = format!("{}\n", json!({"id": 0, "method": "initialize", "params": hello}));
+    let mut p = Streamed::spawn(cmd, Some(&first), true, &Quiet).map_err(|e| AdapterError(format!("{from}: {e}")))?;
+    let until = Instant::now() + QUOTA_TIMEOUT;
+    let mut answer = Err(format!("no answer within {}s", QUOTA_TIMEOUT.as_secs()));
+    while Instant::now() < until {
+        let line = match p.next(&Quiet, Duration::from_millis(100)) {
+            Step::Line(RawStream::Stdout, line) => line,
+            Step::Line(RawStream::Stderr, _) | Step::Idle => continue,
+            Step::Done => {
+                answer = Err("the app server ended without an answer".into());
+                break;
+            }
+        };
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+        let error = msg.get("error").map(common::error_text);
+        match (msg.get("id").and_then(Value::as_u64), error) {
+            (Some(_), Some(said)) => {
+                answer = Err(said);
+                break;
+            }
+            (Some(0), None) => {
+                let _ = p.send_line(&json!({"method": "initialized", "params": {}}).to_string());
+                let _ = p.send_line(&json!({"id": 1, "method": "account/rateLimits/read", "params": null}).to_string());
+            }
+            (Some(1), None) => {
+                answer = Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+                break;
+            }
+            _ => {}
+        }
+    }
+    p.request_stop();
+    p.finish(&CancelToken::new());
+    let result = answer.map_err(|said| {
+        let hint = if common::looks_like_auth_error(&said) { format!("; {LOGIN}") } else { String::new() };
+        AdapterError(format!("{from}: {said}{hint}"))
+    })?;
+    let limits = result.get("rateLimits").unwrap_or(&Value::Null);
+    Ok(quota_of(limits, result.get("ordinaryUsageAllowed").and_then(Value::as_bool), from))
+}
+
+const QUOTA_TIMEOUT: Duration = Duration::from_secs(45);
+
+struct Quiet;
+
+impl EventSink for Quiet {
+    fn emit(&self, _event: EventBody) {}
+    fn raw(&self, _stream: RawStream, _line: &str) {}
+    fn child_started(&self, _pid: u32) {}
+}
+
+/// Reads a `RateLimitSnapshot`: a `primary` and a `secondary` window, each with `usedPercent`,
+/// `windowDurationMins` and `resetsAt` (seconds). `usable` is what the server says about the account
+/// as a whole, which also counts credits.
+fn quota_of(limits: &Value, usable: Option<bool>, from: String) -> Quota {
+    let window = |key: &str| {
+        let w = limits.get(key).filter(|w| w.is_object())?;
+        let name = match common::num(w, "windowDurationMins") {
+            Some(10080) => "weekly".to_string(),
+            Some(m) if m % 1440 == 0 && m > 0 => format!("{}d", m / 1440),
+            Some(m) if m % 60 == 0 && m > 0 => format!("{}h", m / 60),
+            Some(m) => format!("{m}m"),
+            None => key.to_string(),
+        };
+        Some(QuotaWindow {
+            name,
+            group: None,
+            used_percent: w.get("usedPercent").and_then(Value::as_f64),
+            resets_at: w.get("resetsAt").and_then(common::reset_time),
+        })
+    };
+    let windows: Vec<QuotaWindow> = ["primary", "secondary"].into_iter().filter_map(window).collect();
+    let plan = limits.get("planType").and_then(Value::as_str).map(str::to_string);
+    let mut quota = Quota { plan, windows, from, ..Quota::default() }.judged();
+    match usable {
+        // Credits, or a limit reset, let it go on.
+        Some(true) if quota.exhausted => {
+            quota.exhausted = false;
+            quota.resets_at = None;
+            quota.notes.push("the plan's limit is used up; the account goes on with credits".into());
+        }
+        Some(false) => quota.exhausted = true,
+        _ => {}
+    }
+    if limits.get("rateLimitReachedType").is_some_and(|t| !t.is_null()) && usable != Some(true) {
+        quota.exhausted = true;
+    }
+    quota
 }
 
 fn text_input(text: &str) -> Value {

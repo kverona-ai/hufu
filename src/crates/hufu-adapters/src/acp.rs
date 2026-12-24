@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use hufu_contract::proc::{self, Step, Streamed};
 use hufu_contract::{
-    Adapter, AdapterError, CancelToken, Capabilities, Delivery, Effort, EffortFallback, EventBody, EventSink,
-    LaunchPlan, ModelInfo, ModelList, PermissionRequests, ProbeResult, Profile, RawStream, RunOutcome, RunRequest,
-    StructuredOutput, Tier, Unfinished, Usage, headless, json::instruct_json, mailbox, reason,
+    Adapter, AdapterError, Answer, CancelToken, Capabilities, Delivery, Effort, EffortFallback, EventBody, EventSink,
+    LaunchPlan, ModelInfo, ModelList, Note, PermissionRequests, ProbeResult, Profile, Question, RawStream, RunOutcome,
+    RunRequest, StructuredOutput, Tier, Unfinished, Usage, headless, image, json::instruct_json, mailbox, reason,
 };
 use serde_json::{Value, json};
 
@@ -158,6 +158,12 @@ impl Adapter for Acp {
             command_rules: true,
             stops_at_approval: false,
             sandboxed_commands: false,
+            // These two too.
+            images: true,
+            fork: true,
+            own_mcp_off: false,
+            asks: true,
+            reports_quota: false,
             provides: Vec::new(),
             notes,
         }
@@ -222,6 +228,10 @@ impl Adapter for Acp {
             boundary: false,
             redirect_at: None,
             interrupted: false,
+            takes_images: false,
+            steers: false,
+            steering: HashMap::new(),
+            carry: Vec::new(),
         };
         let result = client.session();
         client.finish(result)
@@ -247,6 +257,11 @@ impl Adapter for Acp {
             scratch_dir: cwd.to_path_buf(),
             inactivity: std::time::Duration::from_secs(600),
             mailbox: None,
+            images: Vec::new(),
+            fork: false,
+            own_mcp: true,
+            agent_version: None,
+            approver: None,
         };
         let plan = self.plan(profile, &req)?;
         let shown = common::command_of(profile, &[]).join(" ");
@@ -277,6 +292,10 @@ impl Adapter for Acp {
             boundary: false,
             redirect_at: None,
             interrupted: false,
+            takes_images: false,
+            steers: false,
+            steering: HashMap::new(),
+            carry: Vec::new(),
         };
         let opened = client.open_session();
         let stderr = client.close();
@@ -406,6 +425,14 @@ struct Client<'a> {
     redirect_at: Option<Instant>,
     /// That cancel was for an interrupt.
     interrupted: bool,
+    /// The agent takes images with a prompt.
+    takes_images: bool,
+    /// The agent takes a message into a running turn (`_session/steering`).
+    steers: bool,
+    /// Messages sent that way, by request id, until the agent says what became of them.
+    steering: HashMap<u64, Vec<Note>>,
+    /// Messages a turn ended without: they start the next one.
+    carry: Vec<Note>,
 }
 
 impl Client<'_> {
@@ -470,14 +497,32 @@ impl Client<'_> {
         }
     }
 
-    /// Ends the turn early when the requester's messages should reach the agent now: an interrupt
-    /// at once, a steer message once the agent's tool calls have finished. ACP v1 has no way to
-    /// add input to a running turn, so the turn is cancelled and the session prompted again.
+    /// Gives the requester's messages to the agent during its turn. An agent with the steering
+    /// extension takes a steer message into the turn. ACP v1 itself has no way to add input to a
+    /// running turn, so for the others the turn is cancelled and the session prompted again: once
+    /// the agent's tool calls have finished, or for an interrupt at once.
     fn redirect_if_asked(&mut self) {
         let boundary = std::mem::take(&mut self.boundary);
         let Some(mailbox) = &self.req.mailbox else {
             return;
         };
+        if self.steers
+            && mailbox.most_urgent() == Some(Delivery::Steer)
+            && let Some(sid) = self.session_id.clone()
+        {
+            let mailbox = mailbox.clone();
+            let notes = mailbox.take_urgent();
+            let id = self.next_id;
+            self.next_id += 1;
+            let params =
+                json!({"sessionId": sid, "prompt": [{"type": "text", "text": mailbox::prompt_of(&notes)}]});
+            if self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "_session/steering", "params": params})) {
+                self.steering.insert(id, notes);
+            } else {
+                mailbox.give_back(notes);
+            }
+            return;
+        }
         let now = match mailbox.most_urgent() {
             Some(Delivery::Interrupt) => true,
             Some(Delivery::Steer) => boundary && self.open_tools.is_empty(),
@@ -489,6 +534,26 @@ impl Client<'_> {
             self.stopped_turn = true;
             self.send(&json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}}));
         }
+    }
+
+    /// What the agent did with a message sent into its turn: `injected`, or `promptRequired` when the
+    /// turn had just ended, which leaves the message for the next prompt.
+    fn steered(&mut self, notes: Vec<Note>, msg: &Value) {
+        if msg.pointer("/result/outcome").and_then(Value::as_str) == Some("injected") {
+            for note in &notes {
+                mailbox::delivered(self.sink, note, "steer");
+            }
+            return;
+        }
+        if msg.get("error").is_some() {
+            // It does not work after all: from now on the way every agent has.
+            self.steers = false;
+            if let Some(mailbox) = &self.req.mailbox {
+                mailbox.give_back(notes);
+            }
+            return;
+        }
+        self.carry.extend(notes);
     }
 
     /// Handles one line from the agent. Returns the response to request `waiting_for`, if this is it.
@@ -516,6 +581,11 @@ impl Client<'_> {
                 {
                     self.update(update);
                 }
+                None
+            }
+            (None, Some(id)) if id.as_u64().is_some_and(|id| self.steering.contains_key(&id)) => {
+                let notes = id.as_u64().and_then(|id| self.steering.remove(&id)).unwrap_or_default();
+                self.steered(notes, &msg);
                 None
             }
             (None, Some(id)) if id.as_u64() == Some(waiting_for) => {
@@ -589,6 +659,21 @@ impl Client<'_> {
             // tell the agent that the user chose it.
             allow = false;
             why = "the agent asks a person to choose, and nobody is there".to_string();
+        }
+        if !allow && !question {
+            let detail = command_text(&call).or_else(|| paths_of(&call).into_iter().next()).unwrap_or_default();
+            let asked = Question { tool: title.clone(), kind: kind.clone(), detail, why: why.clone() };
+            match self.req.ask(self.sink, &asked) {
+                Some(Answer::Allow) => {
+                    allow = true;
+                    why = "the requester allowed it".to_string();
+                }
+                Some(Answer::Deny(said)) => why = said,
+                None => {}
+            }
+            if self.cancel.is_cancelled() {
+                return json!({"outcome": {"outcome": "cancelled"}});
+            }
         }
         let mut chosen = None;
         if allow {
@@ -758,6 +843,17 @@ impl Client<'_> {
             );
         }
         let caps = init.get("agentCapabilities").cloned().unwrap_or(Value::Null);
+        self.takes_images = caps.pointer("/promptCapabilities/image").and_then(Value::as_bool).unwrap_or(false);
+        if !self.req.images.is_empty() && !self.takes_images {
+            return fail(
+                reason::UNSUPPORTED,
+                "the agent takes no images with a prompt: it does not advertise `promptCapabilities.image`".into(),
+            );
+        }
+        // Kimi Code's extension; its place in the answer is outside `agentCapabilities`.
+        self.steers = ["/_meta/steering/supported", "/agentCapabilities/_meta/steering/supported"]
+            .iter()
+            .any(|at| init.pointer(at).and_then(Value::as_bool) == Some(true));
         let offered = init.get("authMethods").and_then(Value::as_array).cloned().unwrap_or_default();
 
         // A profile that names an auth method wants it called up front (Cursor's documented flow).
@@ -802,6 +898,21 @@ impl Client<'_> {
                         me.call("session/new", place(json!({"cwd": cwd, "mcpServers": servers})), Some(HANDSHAKE))?;
                     let id = r.get("sessionId").and_then(Value::as_str).unwrap_or("").to_string();
                     Ok((id, r))
+                }
+                Some(id) if me.req.fork => {
+                    let can = caps.pointer("/sessionCapabilities/fork").is_some_and(|v| !v.is_null() && v != false);
+                    if !can {
+                        return Err(Rpc::Error {
+                            code: -32601,
+                            message: "the agent cannot fork a session: it does not advertise `sessionCapabilities.fork`"
+                                .into(),
+                            kind: None,
+                        });
+                    }
+                    let params = place(json!({"sessionId": id, "cwd": cwd, "mcpServers": servers}));
+                    let r = me.call("session/fork", params, Some(HANDSHAKE))?;
+                    let copy = r.get("sessionId").and_then(Value::as_str).unwrap_or("").to_string();
+                    Ok((copy, r))
                 }
                 Some(id) => {
                     let params = place(json!({"sessionId": id, "cwd": cwd, "mcpServers": servers}));
@@ -883,6 +994,13 @@ impl Client<'_> {
         }
         self.select_mode(&session_id, &options, &opened);
 
+        let mut images = Vec::new();
+        for path in &self.req.images {
+            match image::encoded(path) {
+                Ok((media, data)) => images.push(json!({"type": "image", "mimeType": media, "data": data})),
+                Err(e) => return End::Fail(reason::UNSUPPORTED, e),
+            }
+        }
         let mut text = self.req.prompt.clone();
         loop {
             let prompt = match &self.req.output_schema {
@@ -892,7 +1010,9 @@ impl Client<'_> {
             self.rejected.clear();
             self.answered_since = true;
             self.stopped_turn = false;
-            let params = json!({"sessionId": session_id, "prompt": [{"type": "text", "text": prompt}]});
+            let mut content = vec![json!({"type": "text", "text": prompt})];
+            content.append(&mut images);
+            let params = json!({"sessionId": session_id, "prompt": content});
             let mut answer = self.call("session/prompt", params.clone(), None);
             // Kimi starts a turn of its own when a background task ends, and takes no prompt until
             // it is over.
@@ -929,17 +1049,37 @@ impl Client<'_> {
             let Some(mailbox) = self.req.mailbox.clone() else {
                 return end;
             };
+            // A message sent into the turn as it ended: the agent still says whether it took it.
+            let until = Instant::now() + proc::kill_grace();
+            while !self.steering.is_empty() && Instant::now() < until {
+                if self.wait(Duration::from_millis(50)).is_err() {
+                    break;
+                }
+            }
+            let mut carried: Vec<Note> = self.steering.drain().flat_map(|(_, notes)| notes).collect();
+            carried.append(&mut self.carry);
             if self.cancel.is_cancelled() {
+                mailbox.give_back(carried);
                 return end;
             }
             let notes = match &end {
+                End::Stop(stop) if stop == "end_turn" && !carried.is_empty() => {
+                    carried.extend(mailbox.take());
+                    carried
+                }
                 End::Stop(stop) if stop == "end_turn" => match mailbox.take_or_close() {
                     Some(notes) => notes,
                     None => return end,
                 },
                 // Cancelled by us and answered in time: the session goes on.
-                End::Stop(stop) if stop == "cancelled" && redirected.is_some() => mailbox.take(),
-                _ => return end,
+                End::Stop(stop) if stop == "cancelled" && redirected.is_some() => {
+                    carried.extend(mailbox.take());
+                    carried
+                }
+                _ => {
+                    mailbox.give_back(carried);
+                    return end;
+                }
             };
             self.flush_text();
             let via = if interrupted {
