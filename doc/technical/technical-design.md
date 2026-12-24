@@ -149,8 +149,10 @@ hand-written file are not preserved by an edit.
 - **Usage limits.** `run/quota/<profile>.json` holds the last report on a profile's account
   (`hufu-core/src/quota.rs`): from `hufu usage`, from a `quota` event of a running agent, or written
   after a job ended as `rate_limited`, when the runner asks the agent once if it can say
-  (`reports_quota`) and otherwise notes the limit for 15 minutes. After ordering, members whose
-  account is used up move behind the others, with a warning; they are never left out. A submission
+  (`reports_quota`) and otherwise notes the limit for 15 minutes. It gives the agent 15 seconds, and
+  less when the job is cancelled, since the next member of the pool waits for it. Members whose
+  account is used up go behind the others, with a warning, and each part is ordered by itself; they
+  are never left out. A submission
   only reads the files and starts no agent. A job the account finishes later clears the note, and a
   report made with another `adapter`, `home` or `account` is ignored, since the profile then means
   another account.
@@ -398,7 +400,9 @@ can be in its list.
    takes one only if there is still room, so a freed slot goes to the job submitted first among
    those it lets start: one held back by its own profile's limit holds up nobody else. The job's
    `last_activity` names the limit in the way and how many jobs are ahead. A ticket counts while
-   its process lives and renews it (every three seconds; ignored after fifteen). Files of dead
+   its process lives and renews it (every three seconds; ignored after fifteen). The first in line
+   look ten times a second, so a freed slot is not left empty, and those further back less often, up
+   to every 1.5 seconds, because each look reads the whole queue. Files of dead
    processes, and of jobs that have ended, are removed by whoever reads them. With the daemon
    running, jobs are left for it to start (section 14). A computer-use step takes no slot and is not
    left to the daemon: the job that asked for it holds a slot until the step is done.

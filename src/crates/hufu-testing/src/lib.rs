@@ -17,7 +17,8 @@
 //! note Hufu puts before the prompt below full-access; `args` shows it.
 //!
 //! `HUFU_FAKE_USED` is how many percent of the account's usage limit is used (40 without it), for the
-//! agents that say. With it, the Claude Code fake reports its limit during a job as well.
+//! agents that say. With it, the Claude Code fake reports its limit during a job as well. With `never`
+//! the codex fake does not answer when it is asked.
 //! `HUFU_FAKE_STEERING=1` makes the ACP fake take messages into its running turn, as Kimi Code does.
 
 pub mod conformance;
@@ -1368,6 +1369,7 @@ fn codex_app_server(argv: &[String]) -> i32 {
                     reply(&id, json!({"thread": {"id": t}}));
                     emit(json!({"method": "thread/started", "params": {"thread": {"id": t}}}));
                 }
+                "account/rateLimits/read" if std::env::var("HUFU_FAKE_USED").as_deref() == Ok("never") => {}
                 "account/rateLimits/read" => reply(
                     &id,
                     json!({"rateLimits": {"planType": "plus", "primary": {"usedPercent": used(), "windowDurationMins": 300, "resetsAt": resets_at()},

@@ -519,11 +519,12 @@ fn cmd_result(app: &App, partial: &str, full: bool) -> Result<i32> {
 /// Prints events as they arrive until the job ends or the limit passes.
 fn follow(app: &App, id: &str, mut after: u64, as_json: bool, limit: Option<Duration>) -> Result<JobState> {
     let started = Instant::now();
-    submit::kick(&app.home, id);
+    let mut kicks = submit::Kicks::default();
     let mut offset = 0u64;
     let mut asked = String::new();
     loop {
         let state = store::load_state(&app.home, id)?;
+        kicks.due(&app.home, &state);
         let (events, next) = store::read_events_from(&app.home, id, offset);
         offset = next;
         for event in events {

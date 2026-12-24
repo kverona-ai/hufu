@@ -284,6 +284,40 @@ fn a_pool_tries_an_account_without_quota_last() {
     assert!(!file.exists());
 }
 
+/// The turn of the used-up account does not always go to the member after it.
+#[test]
+fn a_round_robin_pool_shares_out_the_turns_of_a_used_up_account() {
+    let env = Env::new("usage-turns");
+    let codex =
+        |used: &str| json!({"adapter": "codex-cli", "command": fake("codex"), "vars": {"HUFU_FAKE_USED": used}});
+    env.config(json!({
+        "profiles": {"spent": codex("100"), "one": codex("10"), "two": codex("10")},
+        "pools": {"all": {"members": ["spent", "one", "two"], "strategy": "round-robin"}},
+    }));
+    env.hufu(&["usage", "all"]).expect(0);
+    let served: Vec<String> = (0..4)
+        .map(|_| env.run(&["-a", "all", "x"]).1["agent"]["profile"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(served, ["one", "two", "one", "two"]);
+}
+
+/// After a limit the runner asks the agent when it ends. An agent that does not answer must not hold
+/// up whoever cancels the job.
+#[test]
+fn a_cancel_does_not_wait_for_an_agent_that_is_asked_for_its_limits() {
+    let env = Env::new("usage-cancel");
+    let vars = json!({"HUFU_FAKE_SCENARIO": "rate-limit", "HUFU_FAKE_USED": "never"});
+    env.config(json!({"profiles": {"codex": {"vars": vars}}}));
+    let job = env.start(&["-a", "codex", "x"]);
+    env.until(&job, "the agent ended", |s| s["state"] == "running" && s["last_activity"].is_string());
+    std::thread::sleep(Duration::from_millis(1500));
+    let started = Instant::now();
+    env.hufu(&["cancel", &job]).expect(0);
+    env.until(&job, "it is cancelled", |s| s["finished_at"].is_string());
+    assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+    assert_eq!(env.state(&job)["state"], "cancelled");
+}
+
 /// A prompt on the command line shows in the machine's process list and has a length limit.
 #[test]
 fn long_prompts_and_prompts_in_files() {

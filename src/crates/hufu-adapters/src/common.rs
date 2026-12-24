@@ -272,6 +272,19 @@ pub fn run_listing(
     args: &[&str],
     timeout: Duration,
 ) -> Result<(String, String), AdapterError> {
+    run_listing_until(profile, default, env, cwd, args, timeout, &|| false)
+}
+
+/// Like [`run_listing`], and gives up as soon as `stop` answers true.
+pub fn run_listing_until(
+    profile: &Profile,
+    default: &[&str],
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+    stop: &dyn Fn() -> bool,
+) -> Result<(String, String), AdapterError> {
     let program = resolve(profile, default, env).map_err(AdapterError)?;
     let shown = std::iter::once(command_of(profile, default)[0].clone())
         .chain(program.prefix.iter().cloned())
@@ -283,7 +296,11 @@ pub fn run_listing(
     cmd.env_clear();
     cmd.envs(env);
     cmd.current_dir(cwd);
-    let out = proc::run_capture(cmd, timeout).map_err(|e| AdapterError(format!("`{shown}` could not run: {e}")))?;
+    let out = proc::run_capture_until(cmd, timeout, stop)
+        .map_err(|e| AdapterError(format!("`{shown}` could not run: {e}")))?;
+    if out.stopped {
+        return Err(AdapterError(format!("`{shown}` was stopped before it answered")));
+    }
     if out.code != Some(0) {
         let said = if out.stderr.trim().is_empty() { &out.stdout } else { &out.stderr };
         let detail = proc::tail(said.trim(), 600);

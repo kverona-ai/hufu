@@ -67,8 +67,9 @@ pub trait Adapter: Send + Sync {
 
     /// How much of the usage limits of this profile's account is left, asked from the agent itself
     /// (`hufu usage`). Never sends a prompt and never reads a stored login. Only for adapters with
-    /// `reports_quota`; the default answer is an error.
-    fn quota(&self, profile: &Profile, env: &BTreeMap<String, String>, cwd: &Path)
+    /// `reports_quota`; the default answer is an error. Gives up as soon as `stop` answers true:
+    /// a runner asks after a limit, and neither a cancel nor the next account waits for the answer.
+    fn quota(&self, profile: &Profile, env: &BTreeMap<String, String>, cwd: &Path, stop: &dyn Fn() -> bool)
         -> Result<Quota, AdapterError>;
 }
 

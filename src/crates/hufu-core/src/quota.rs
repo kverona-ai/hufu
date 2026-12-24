@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use hufu_contract::time::{now_ms, now_rfc3339, parse_rfc3339, rfc3339};
 use hufu_contract::{AdapterRegistry, FORMAT_VERSION, Profile, Quota};
@@ -22,6 +23,10 @@ const UNKNOWN_RESET_MS: u64 = 15 * 60 * 1000;
 
 /// How long a report is kept after nothing was heard about the account.
 pub const KEEP_MS: u64 = 30 * 24 * 3600 * 1000;
+
+/// How long a job that was limited waits for the agent to say when the limit ends. The next member
+/// of a pool, or the caller, waits as long.
+const ASK_LIMIT: Duration = Duration::from_secs(15);
 
 /// The last report on one profile's account.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -90,24 +95,28 @@ pub fn update(home: &Home, profile: &Profile, news: &Quota) {
 }
 
 /// After a job ended because the account was limited: asks the agent for its limits when it can
-/// say, else notes the limit without an end.
+/// say, else notes the limit without an end. `stop`: the job is being cancelled.
 pub fn limited(
     home: &Home,
     adapters: &dyn AdapterRegistry,
     profile: &Profile,
     env: &BTreeMap<String, String>,
     cwd: &Path,
+    stop: &dyn Fn() -> bool,
 ) {
+    let began = Instant::now();
+    let stop = || stop() || began.elapsed() >= ASK_LIMIT;
     let asked = adapters
         .get(&profile.adapter)
         .filter(|a| a.capabilities(profile).reports_quota)
-        .and_then(|a| a.quota(profile, env, cwd).ok());
+        .and_then(|a| a.quota(profile, env, cwd, &stop).ok());
     let mut quota = match asked {
         Some(q) => q,
         // It may have said how much is left just now, while it worked.
         None => match known(home, profile) {
             Some(k) if k.used_up_until().is_some() => return,
-            Some(k) => k.quota,
+            // What it says about an earlier limit is over, its reset time as well.
+            Some(k) => Quota { exhausted: false, resets_at: None, ..k.quota },
             None => Quota::default(),
         },
     };
@@ -135,8 +144,9 @@ pub fn served(home: &Home, profile: &Profile, since_ms: u64) {
     }
 }
 
-/// Moves the members whose account is used up behind the others, and says so.
-pub fn used_up_last(home: &Home, members: Vec<Profile>, warnings: &mut Vec<String>) -> Vec<Profile> {
+/// Splits the members of a pool into those to try first and those whose account is used up, and says
+/// which those are.
+pub fn split_used_up(home: &Home, members: Vec<Profile>, warnings: &mut Vec<String>) -> (Vec<Profile>, Vec<Profile>) {
     let mut first = Vec::new();
     let mut last = Vec::new();
     for p in members {
@@ -153,8 +163,7 @@ pub fn used_up_last(home: &Home, members: Vec<Profile>, warnings: &mut Vec<Strin
             ));
         }
     }
-    first.extend(last.into_iter().map(|(p, _)| p));
-    first
+    (first, last.into_iter().map(|(p, _)| p).collect())
 }
 
 /// Files of profiles that are gone, and reports nobody has renewed for long. For the cleanup.
@@ -245,7 +254,7 @@ pub fn usage(
 fn view(home: &Home, adapters: &dyn AdapterRegistry, profile: &Profile, cwd: &Path) -> UsageView {
     let asked = match adapters.get(&profile.adapter) {
         Some(a) if a.capabilities(profile).reports_quota => {
-            a.quota(profile, &crate::submit::env_for(adapters, profile), cwd).map_err(|e| e.0)
+            a.quota(profile, &crate::submit::env_for(adapters, profile), cwd, &|| false).map_err(|e| e.0)
         }
         Some(_) => Err(format!(
             "adapter `{}` has no command that says how much is left; Hufu learns it from jobs, where the agent reports it",
@@ -290,7 +299,8 @@ mod tests {
         let home = Home::at(std::env::temp_dir().join(format!("hufu-quota-{}", hufu_contract::time::new_id("t"))));
         let all = || vec![profile("a"), profile("b"), profile("c")];
         let order = |warnings: &mut Vec<String>| -> Vec<String> {
-            used_up_last(&home, all(), warnings).into_iter().map(|p| p.name).collect()
+            let (first, last) = split_used_up(&home, all(), warnings);
+            first.into_iter().chain(last).map(|p| p.name).collect()
         };
         remember(&home, &profile("a"), used_up(Some(3_600_000)));
         // Nothing is known about the end: it counts for a while.
@@ -302,6 +312,18 @@ mod tests {
         remember(&home, &profile("a"), used_up(Some(-1000)));
         served(&home, &profile("b"), now_ms() + 1000);
         assert_eq!(order(&mut Vec::new()), ["a", "b", "c"]);
+        // Limited again after a reset, by an agent that cannot say more: the old reset time is over.
+        struct NoAdapters;
+        impl AdapterRegistry for NoAdapters {
+            fn get(&self, _: &str) -> Option<&dyn hufu_contract::Adapter> {
+                None
+            }
+            fn kinds(&self) -> Vec<&'static str> {
+                Vec::new()
+            }
+        }
+        limited(&home, &NoAdapters, &profile("a"), &BTreeMap::new(), Path::new("."), &|| false);
+        assert_eq!(order(&mut Vec::new()), ["b", "c", "a"]);
         // The profile stands for another account now.
         remember(&home, &profile("a"), used_up(Some(3_600_000)));
         let moved = Profile { home: Some("/elsewhere".into()), ..profile("a") };

@@ -378,8 +378,14 @@ impl Adapter for CodexCli {
         Ok(list)
     }
 
-    fn quota(&self, profile: &Profile, env: &BTreeMap<String, String>, cwd: &Path) -> Result<Quota, AdapterError> {
-        crate::codex_app::read_quota(profile, env, cwd)
+    fn quota(
+        &self,
+        profile: &Profile,
+        env: &BTreeMap<String, String>,
+        cwd: &Path,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Quota, AdapterError> {
+        crate::codex_app::read_quota(profile, env, cwd, stop)
     }
 
     fn run(&self, profile: &Profile, req: &RunRequest, sink: &dyn EventSink, cancel: &CancelToken) -> RunOutcome {

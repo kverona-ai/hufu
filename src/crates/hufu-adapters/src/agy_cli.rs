@@ -378,9 +378,15 @@ impl Adapter for AgyCli {
 
     /// `agy usage --json` (since 1.5.22) prints what is left per model group. It starts no
     /// conversation, and an account that pays by API key has no such limits.
-    fn quota(&self, profile: &Profile, env: &BTreeMap<String, String>, cwd: &Path) -> Result<Quota, AdapterError> {
+    fn quota(
+        &self,
+        profile: &Profile,
+        env: &BTreeMap<String, String>,
+        cwd: &Path,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Quota, AdapterError> {
         let (out, from) =
-            common::run_listing(profile, DEFAULT, env, cwd, &["usage", "--json"], Duration::from_secs(60))?;
+            common::run_listing_until(profile, DEFAULT, env, cwd, &["usage", "--json"], Duration::from_secs(60), stop)?;
         parse_quota(&out, from)
     }
 
