@@ -69,7 +69,7 @@ Hufu does not spread work by itself, so every job names one of them.
 
 | Tier | For |
 |---|---|
-| `read-only` (default) | Reviews, analysis, questions. The agent can run hardly any commands, so it cannot run the tests |
+| `read-only` (default) | Reviews, analysis, questions. Most agents may run only a few commands that read, so do not ask for a build or a test run |
 | `workspace-write` | Changes inside `cwd`, builds and tests |
 | `full-access` | Only when the user asked for it for this task |
 

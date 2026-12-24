@@ -122,11 +122,13 @@ Go through:
 - `doc/guide/user-guide.md`, `doc/guide/agent-install.md`, `doc/deployment/deployment.md`,
   `doc/roadmap.md` (a section for the new version), and the status headers of
   `requirements`, `architecture` and `technical-design` where they changed.
-- `README.md` and `README.zh-CN.md`: release badge, the agent and model tables, effort notes,
-  roadmap row, install lines. Keep the two in step; examples lead with what to say to an agent,
+- `README.md` and `README.zh-CN.md`: release badge, "What you can say", the "New in ..." list and its
+  link to the release notes, the agent and capability tables, what was tried with real agents,
+  roadmap row, install lines. Details of a feature go in the user guide, not here. Keep the two in step; examples lead with what to say to an agent,
   then the `hufu_*` tool call, then the command line.
-- `AGENTS.md`, `llms.txt`, `src/README.md`, `src/integrations/claude-code/SKILL.md` where they list
-  agents.
+- `AGENTS.md`, `llms.txt`, `src/README.md` where they list agents.
+- `src/integrations/claude-code/SKILL.md`, the skill that teaches agents to use Hufu: every new tool,
+  argument, capability and failure `reason` an agent should know about.
 - `doc/releases/v<version>.md`: release text in English, then Chinese (same shape as the previous
   one). `doc/README.md` links it.
 
