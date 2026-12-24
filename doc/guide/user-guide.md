@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Describes Hufu 1.4 as implemented. The examples in it are checked by the test suite where they are files under `doc/examples/` |
+| **Status** | Describes Hufu 1.5 as implemented. The examples in it are checked by the test suite where they are files under `doc/examples/` |
 | **Last updated** | 2026-12-24. What changed in each version is in the [release notes](../releases/) |
 | **Related** | [Agent install guide](agent-install.md), [Deployment](../deployment/deployment.md), [Technical design](../technical/technical-design.md), [Adapter contract](../technical/adapter-contract.md) |
 
