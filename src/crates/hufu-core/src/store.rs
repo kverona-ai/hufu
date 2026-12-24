@@ -291,6 +291,20 @@ fn replace(path: &Path, bytes: &[u8], sync: impl Fn(&std::fs::File) -> std::io::
     })
 }
 
+/// Like [`write_atomic`], for a file that belongs to the user, such as an agent's settings: a
+/// symbolic link (dotfiles kept in a repository) stays one and its target gets the new text, and
+/// the file keeps its permissions, as it may hold keys.
+pub fn write_user_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mode = std::fs::metadata(&real).ok().map(|m| m.permissions());
+    replace(&real, bytes, |f| {
+        if let Some(mode) = mode.clone().filter(|m| !m.readonly()) {
+            let _ = f.set_permissions(mode);
+        }
+        f.sync_all()
+    })
+}
+
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| HufuError::internal(e.to_string()))?;
     write_atomic(path, &bytes)
@@ -367,7 +381,7 @@ pub fn load_state(home: &Home, id: &str) -> Result<JobState> {
         return Err(HufuError::usage(format!("no such job `{id}`; list jobs with `hufu status --all`")));
     }
     let mut state: JobState = read_json(&path)?;
-    if is_lost(&state) {
+    if is_lost(home, &state) {
         state.state = State::Lost;
         state.reason = Some(hufu_contract::reason::RUNNER_DIED.into());
         state.detail = Some("the runner process is gone and its heartbeat stopped".into());
@@ -380,7 +394,45 @@ pub fn load_state(home: &Home, id: &str) -> Result<JobState> {
     Ok(state)
 }
 
-fn is_lost(state: &JobState) -> bool {
+/// Takes the lock at `path` for as long as the returned file is open. The system lets go of it when
+/// the process ends, however it ends. `Ok(None)`: another process holds it. An error: this file
+/// system has no locks.
+pub fn hold(path: &Path) -> std::io::Result<Option<std::fs::File>> {
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
+    // Whoever looks whether the lock is held takes it for a moment (see [`held`]).
+    for _ in 0..20 {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
+/// Whether a process holds the lock at `path`. `None` when that cannot be told: nothing ever took
+/// it (a process from before Hufu had these locks), or the file system has none.
+fn held(path: &Path) -> Option<bool> {
+    let file = std::fs::OpenOptions::new().write(true).open(path).ok()?;
+    match file.try_lock() {
+        Ok(()) => Some(false),
+        Err(std::fs::TryLockError::WouldBlock) => Some(true),
+        Err(std::fs::TryLockError::Error(_)) => None,
+    }
+}
+
+/// Whether the process `pid`, which took the lock at `path`, still runs. The process id alone does
+/// not say: after a restart of the machine another program can have it.
+pub fn holder_alive(path: &Path, pid: u32) -> bool {
+    proc::pid_alive(pid) && held(path) != Some(false)
+}
+
+/// The lock a job's runner holds while it runs.
+pub fn runner_lock(home: &Home, id: &str) -> PathBuf {
+    home.job(id).join("runner.lock")
+}
+
+fn is_lost(home: &Home, state: &JobState) -> bool {
     if state.state.is_terminal() {
         return false;
     }
@@ -390,7 +442,7 @@ fn is_lost(state: &JobState) -> bool {
     };
     let beat = state.heartbeat_at.as_deref().and_then(parse_rfc3339).unwrap_or(0);
     let stale = now_ms().saturating_sub(beat) > stale_after().as_millis() as u64;
-    stale && !proc::pid_alive(pid)
+    stale && !holder_alive(&runner_lock(home, &state.id), pid)
 }
 
 fn release_slots_of(home: &Home, id: &str) {
@@ -659,6 +711,11 @@ pub fn request_cancel(home: &Home, id: &str) -> Result<()> {
 
 pub fn cancel_requested(home: &Home, id: &str) -> bool {
     cancel_marker(home, id).exists()
+}
+
+/// Whether the job's directory is no longer there.
+pub fn is_gone(home: &Home, id: &str) -> bool {
+    std::fs::metadata(home.job(id)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Jobs that name `id` as their parent.

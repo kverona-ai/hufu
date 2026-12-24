@@ -44,6 +44,10 @@ const REFUSED: &[&str] = &[
     "antigravity",
     "kimi",
     "kimi code",
+    // Bundle ids that do not end in the application's name.
+    "com.anthropic.claudefordesktop",
+    "com.openai.chat",
+    "dev.warp.warp-stable",
 ];
 
 /// Applications that are allowed but deserve a warning.
@@ -67,8 +71,19 @@ const SENSITIVE: &[&str] = &[
     "passwords",
 ];
 
+/// An application's name as two mentions of it compare: `Figma`, `figma.app` and
+/// `/Applications/Figma.app` are one application.
 fn norm(app: &str) -> String {
-    app.trim().trim_end_matches(".app").trim_end_matches(".exe").to_lowercase()
+    let name = app.trim().trim_end_matches(['/', '\\']).to_lowercase();
+    let name = name.rsplit(['/', '\\']).next().unwrap_or("");
+    name.trim_end_matches(".app").trim_end_matches(".exe").trim().to_string()
+}
+
+/// Whether an application is on `list`, by its name or by a bundle id that ends in it
+/// (`com.apple.Terminal`).
+fn listed(list: &[&str], name: &str) -> bool {
+    let last = name.rsplit_once('.').filter(|_| !name.contains(' ')).map(|(_, last)| last);
+    list.contains(&name) || last.is_some_and(|last| list.contains(&last))
 }
 
 /// The result of routing: the plan, if the task uses computer use, and things worth saying.
@@ -108,12 +123,12 @@ fn check_scope(grant: &Grant) -> Result<Vec<String>> {
                 "`{app}` is not an application name; a `computer_use` grant names each application, without wildcards"
             )));
         }
-        if REFUSED.contains(&n.as_str()) {
+        if listed(REFUSED, &n) {
             return Err(HufuError::usage(format!(
                 "a `computer_use` grant cannot cover `{app}`: terminals and agent host applications would let the agent step outside every other limit"
             )));
         }
-        if SENSITIVE.contains(&n.as_str()) {
+        if listed(SENSITIVE, &n) {
             warnings.push(format!("computer use covers `{app}`, which can reach accounts and saved credentials; grant it only for tasks that need it"));
         }
     }
@@ -429,7 +444,15 @@ mod tests {
     fn scope_rules_refuse_terminals_and_wildcards() {
         let c = config("capabilities: {computer_use: {route: executor}}\n");
         let hands = &c.profiles["hands"];
-        for bad in [&["Terminal"][..], &["Codex.app"], &["*"], &[]] {
+        for bad in [
+            &["Terminal"][..],
+            &["Codex.app"],
+            &["Terminal.APP"],
+            &["/Applications/Utilities/Terminal.app/"],
+            &["com.apple.Terminal"],
+            &["*"],
+            &[],
+        ] {
             assert!(resolve(&c, &Reg, hands, &grant(bad), None).is_err(), "{bad:?} must be refused");
         }
         let ok = resolve(&c, &Reg, hands, &grant(&["Figma", "Safari"]), None).unwrap();

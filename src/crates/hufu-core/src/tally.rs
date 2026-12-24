@@ -33,22 +33,24 @@ pub struct Evidence<'a> {
 }
 
 /// Runs every check in order. A failed check does not stop the later ones, so that the caller
-/// sees everything that is wrong at once.
-pub fn run(checks: &[Check], evidence: &Evidence) -> Vec<CheckOutcome> {
-    checks.iter().map(|c| run_one(c, evidence)).collect()
+/// sees everything that is wrong at once. When `stop` answers true, a command that runs is ended
+/// and the checks after it are left out.
+pub fn run(checks: &[Check], evidence: &Evidence, stop: &dyn Fn() -> bool) -> Vec<CheckOutcome> {
+    checks.iter().take_while(|_| !stop()).map(|c| run_one(c, evidence, stop)).collect()
 }
 
 pub fn all_passed(outcomes: &[CheckOutcome]) -> bool {
     outcomes.iter().all(|o| o.passed)
 }
 
-fn run_one(check: &Check, ev: &Evidence) -> CheckOutcome {
+fn run_one(check: &Check, ev: &Evidence, stop: &dyn Fn() -> bool) -> CheckOutcome {
     let started = Instant::now();
     let (kind, description, passed, detail) = if let Some(line) = &check.command {
         let limit = check.timeout.as_deref().and_then(|t| parse_duration(t).ok()).unwrap_or(Duration::from_secs(600));
         let mut cmd = proc::shell_command(line);
         cmd.current_dir(ev.workspace);
-        match proc::run_capture(cmd, limit) {
+        match proc::run_capture_until(cmd, limit, stop) {
+            Ok(out) if out.stopped => ("command", line.clone(), false, "stopped: the job was cancelled".into()),
             Ok(out) if out.timed_out => {
                 ("command", line.clone(), false, format!("timed out after {}s", limit.as_secs()))
             }
@@ -135,7 +137,7 @@ mod tests {
             Check { schema: Some(SchemaRef::Inline(json!({"type": "array"}))), ..Check::default() },
             Check { no_denied_actions: Some(true), ..Check::default() },
         ];
-        let out = run(&checks, &ev);
+        let out = run(&checks, &ev, &|| false);
         let passed: Vec<bool> = out.iter().map(|o| o.passed).collect();
         assert_eq!(passed, [true, false, false, true, true, false, false]);
         assert!(out[1].detail.contains("exit 7") && out[1].detail.contains("broken"));
@@ -148,7 +150,18 @@ mod tests {
         let tmp = std::env::temp_dir();
         let ev = Evidence { workspace: &tmp, changed_files: &[], structured_output: None, denied_actions: &[] };
         let sleep = if cfg!(windows) { "ping -n 6 127.0.0.1 > NUL" } else { "sleep 5" };
-        let out = run(&[Check { command: Some(sleep.into()), timeout: Some("300ms".into()), ..Check::default() }], &ev);
+        let out = run(
+            &[Check { command: Some(sleep.into()), timeout: Some("300ms".into()), ..Check::default() }],
+            &ev,
+            &|| false,
+        );
         assert!(!out[0].passed && out[0].detail.contains("timed out"));
+
+        // Cancelled while the first command runs: it is ended, and the second one never starts.
+        let started = Instant::now();
+        let slow = || Check { command: Some(sleep.into()), ..Check::default() };
+        let out = run(&[slow(), slow()], &ev, &|| started.elapsed() > Duration::from_millis(200));
+        assert_eq!(out.len(), 1);
+        assert!(!out[0].passed && out[0].detail.contains("cancelled"), "{}", out[0].detail);
     }
 }

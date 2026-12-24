@@ -766,7 +766,7 @@ pub fn write_raw(path: &Path, raw: &Value, base: Option<&Value>, adapters: &dyn 
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).at(parent)?;
     }
-    crate::store::write_atomic(path, text.as_bytes())
+    crate::store::write_user_file(path, text.as_bytes())
 }
 
 /// Puts top-level sections in the order a reader expects.

@@ -263,7 +263,7 @@ fn cmd_run(app: &App, a: RunArgs) -> Result<i32> {
     let loaded = app.load()?;
     let (task, base) = task_from(app, &loaded, &a)?;
     let ctx = Context { home: &app.home, config: &loaded.config, adapters: &app.adapters };
-    let opts = Options { base_dir: base, ..Options::default() };
+    let opts = Options { base_dir: base, check_only: a.dry_run, ..Options::default() };
     let spec = submit::prepare(&ctx, &task, &opts)?;
     if a.dry_run {
         let plan = submit::launch_plan(&ctx, &spec)?;
@@ -487,9 +487,14 @@ fn cmd_logs(app: &App, a: LogsArgs) -> Result<i32> {
         }
         let path = raw.join(if a.stderr { "stderr.log" } else { "stdout.log" });
         let mut offset = 0u64;
+        let mut kicks = submit::Kicks::default();
         loop {
             // Whether the job had ended is read first, so that what it wrote before is still shown.
-            let ended = !a.follow || store::load_state(&app.home, &id)?.state.is_terminal();
+            let state = store::load_state(&app.home, &id)?;
+            if a.follow {
+                kicks.due(&app.home, &state);
+            }
+            let ended = !a.follow || state.state.is_terminal();
             let (mut bytes, next) = store::read_lines_from(&path, offset);
             offset = next;
             if ended {
@@ -512,8 +517,10 @@ fn cmd_logs(app: &App, a: LogsArgs) -> Result<i32> {
         // Events go to stdout here: following is the whole point of the command.
         let mut after = a.since;
         let mut offset = 0u64;
+        let mut kicks = submit::Kicks::default();
         loop {
             let state = store::load_state(&app.home, &id)?;
+            kicks.due(&app.home, &state);
             let (events, next) = store::read_events_from(&app.home, &id, offset);
             offset = next;
             let since = after;
@@ -883,7 +890,7 @@ fn cmd_mission(app: &App, c: MissionCommand) -> Result<i32> {
                     ));
                 }
             };
-            let note = mission::answer_note(&m);
+            let note = mission::answer_note(&app.home, &m);
             app.out(&json!({"mission": id, "answered": true, "note": note}), || {
                 println!("{id}: answer given. Follow with: hufu mission wait {id}");
                 if let Some(note) = &note {

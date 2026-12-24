@@ -59,8 +59,10 @@ pub fn start_queued(
             let _ = hufu_core::runner::cancel(home, &job.id);
             continue;
         }
-        if busy >= config.limits.max_concurrent_jobs.max(1) {
-            break;
+        // A computer-use step belongs to a job that already holds a slot.
+        let counted = !job.labels.contains_key(hufu_core::runner::OPERATOR_LABEL);
+        if counted && busy >= config.limits.max_concurrent_jobs.max(1) {
+            continue;
         }
         match submit::launch(home, &job.id) {
             Ok(_) => {
@@ -69,7 +71,7 @@ pub fn start_queued(
                     .unwrap_or(0);
                 log(format_args!("started {} after {queued}s in the queue ({busy} running before it)", job.id));
                 launched.insert(job.id.clone(), Instant::now());
-                busy += 1;
+                busy += usize::from(counted);
                 started += 1;
             }
             Err(e) => log(format_args!("could not start {}: {}", job.id, e.message)),

@@ -169,3 +169,84 @@ fn the_daemon_restarts_a_lost_job_that_may_be_retried() {
     std::thread::sleep(std::time::Duration::from_millis(1200));
     assert_eq!(env.state(&once)["state"], "lost");
 }
+
+/// Changes some fields of a job's state file, as if its runner had written them.
+fn rewrite(env: &Env, job: &str, fields: Value) {
+    let mut state = state_file(env, job);
+    crate::common::merge(&mut state, fields);
+    std::fs::write(env.job_file(job, "state.json"), state.to_string()).unwrap();
+}
+
+#[test]
+fn whoever_waits_for_a_job_starts_it_when_the_daemon_goes_away() {
+    let env = Env::new("daemon-dies");
+    env.config(json!({"limits": {"max_concurrent_jobs": 1}}));
+    let _guard = Daemon(&env);
+    let pid = env.json(&["daemon", "start"]).1["daemon"]["pid"].as_u64().unwrap();
+    let busy = env.start(&["-a", "codex", "[[fake:slow=3000]]"]);
+    env.until(&busy, "running", |s| s["state"] == "running");
+    let left = env.start(&["-a", "codex", "left in the queue"]);
+    let next = env.start(&["-a", "codex", "--depends-on", &left, "waits for the other"]);
+    let mut waiting = env
+        .command(&env.work)
+        .args(["wait", &next, "--timeout", "60s"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    kill(pid);
+    assert_eq!(waiting.wait().unwrap().code(), Some(0), "{} {}", env.state(&left), env.state(&next));
+    assert_eq!(env.state(&left)["state"], "succeeded");
+}
+
+#[test]
+fn a_lost_job_goes_on_in_its_worktree_and_counts_its_attempts() {
+    let env = Env::new("daemon-worktree");
+    env.git_init();
+    let _guard = Daemon(&env);
+    env.hufu(&["daemon", "start"]).expect(0);
+    let args = ["-a", "codex", "-p", "workspace-write", "--isolation", "worktree", "--retry", "2", "[[fake:hang]]"];
+    let job = env.start(&args);
+    env.until(&job, "its agent runs", |_| state_file(&env, &job)["agent_pid"].is_u64());
+    let first = state_file(&env, &job);
+    let runner = first["runner_pid"].as_u64().unwrap();
+    let worktree = std::path::PathBuf::from(first["workspace"]["path"].as_str().unwrap());
+    std::fs::write(worktree.join("half-done.txt"), "half").unwrap();
+    kill_job(runner, first["agent_pid"].as_u64().unwrap());
+
+    let started = std::time::Instant::now();
+    let second = loop {
+        let _ = env.state(&job); // reading the state is what notices the dead runner
+        let now = state_file(&env, &job);
+        if now["state"] == "running" && now["runner_pid"] != runner && now["agent_pid"].is_u64() {
+            break now;
+        }
+        assert!(started.elapsed().as_secs() < 60, "the job was not restarted: {now}");
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    };
+    assert_eq!(second["attempt"], 2, "{second}");
+    assert_eq!(second["workspace"]["path"], first["workspace"]["path"]);
+    assert!(worktree.join("half-done.txt").exists(), "what the job did before is still there");
+
+    // That was its last attempt: when this runner dies too, the job stays lost.
+    kill_job(second["runner_pid"].as_u64().unwrap(), second["agent_pid"].as_u64().unwrap());
+    env.hufu(&["wait", &job, "--timeout", "30s"]).expect(7);
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    assert_eq!(env.state(&job)["state"], "lost");
+}
+
+#[test]
+fn a_job_is_lost_even_when_its_process_id_belongs_to_another_program_by_now() {
+    let env = Env::new("pid-reuse");
+    env.config(json!({"limits": {"max_concurrent_jobs": 1}}));
+    let job = env.start(&["-a", "codex", "[[fake:hang]]"]);
+    let s = env.until_agent_runs(&job);
+    kill_job(s["runner_pid"].as_u64().unwrap(), s["agent_pid"].as_u64().unwrap());
+    // The machine restarted, and this very process got the runner's number.
+    rewrite(&env, &job, json!({"runner_pid": std::process::id(), "heartbeat_at": "2026-01-01T00:00:00Z"}));
+    env.hufu(&["wait", &job, "--timeout", "30s"]).expect(7);
+    // Its slot is free again.
+    let (code, r) = env.run(&["-a", "codex", "next"]);
+    assert_eq!((code, r["state"].as_str()), (0, Some("succeeded")), "{r}");
+}

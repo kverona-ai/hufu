@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hufu_contract::time::{new_id, now_rfc3339, parse_duration};
 use hufu_contract::{
@@ -38,6 +38,8 @@ pub struct Options {
     pub resume_session: Option<String>,
     /// Create the job but do not start a runner (the caller runs it itself).
     pub hold: bool,
+    /// Only look whether the task could run. It takes no turn in a round-robin pool.
+    pub check_only: bool,
 }
 
 /// `run/daemon.json`: written by a running daemon.
@@ -195,23 +197,26 @@ fn fit(ctx: &Context, profile: &Profile, task: &TaskSpec, opts: &Options) -> Res
     Ok(Fit { permission, effort, model, warnings })
 }
 
-fn rotate(home: &Home, pool: &str, len: usize) -> usize {
+/// Whose turn it is in a round-robin pool. `take` moves the turn on to the next member.
+fn rotate(home: &Home, pool: &str, len: usize, take: bool) -> usize {
     if len == 0 {
         return 0;
     }
     let path = home.run().join(format!("rr-{pool}"));
-    let _ = std::fs::create_dir_all(home.run());
     let n: usize = std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
-    let _ = store::write_atomic(&path, (n.wrapping_add(1)).to_string().as_bytes());
+    if take {
+        let _ = std::fs::create_dir_all(home.run());
+        let _ = store::write_atomic(&path, (n.wrapping_add(1)).to_string().as_bytes());
+    }
     n % len
 }
 
 /// Orders the members of a pool for one job.
-fn order_members(home: &Home, name: &str, strategy: Strategy, mut members: Vec<Profile>) -> Vec<Profile> {
+fn order_members(home: &Home, name: &str, strategy: Strategy, mut members: Vec<Profile>, take: bool) -> Vec<Profile> {
     match strategy {
         Strategy::Failover => {}
         Strategy::RoundRobin => {
-            let start = rotate(home, name, members.len());
+            let start = rotate(home, name, members.len(), take);
             members.rotate_left(start);
         }
         Strategy::LeastBusy => {
@@ -274,7 +279,8 @@ fn seconds(field: &str, text: &str) -> Result<u64> {
     Ok(d.as_secs())
 }
 
-/// Validates a task and resolves it into the job spec that would run. Nothing is written.
+/// Validates a task and resolves it into the job spec that would run. Nothing is written, except
+/// that the task takes its turn in a round-robin pool unless `opts.check_only` is set.
 pub fn prepare(ctx: &Context, task: &TaskSpec, opts: &Options) -> Result<JobSpec> {
     ctx.config.ensure_valid(ctx.adapters)?;
     if let Some(v) = task.version
@@ -303,7 +309,7 @@ pub fn prepare(ctx: &Context, task: &TaskSpec, opts: &Options) -> Result<JobSpec
             if members.is_empty() {
                 return Err(HufuError::usage(format!("pool `{name}` has no members")));
             }
-            order_members(ctx.home, &name, strategy, members)
+            order_members(ctx.home, &name, strategy, members, !opts.check_only)
         }
     };
     let is_pool = candidates.len() > 1 || ctx.config.pools.contains_key(&task.agent);
@@ -538,18 +544,34 @@ pub fn launch(home: &Home, id: &str) -> Result<u32> {
 
 /// Starts a job that was left for a daemon which is no longer running.
 pub fn kick(home: &Home, id: &str) {
-    let Ok(mut state) = store::load_state(home, id) else {
-        return;
-    };
+    if let Ok(state) = store::load_state(home, id) {
+        kick_left(home, &state);
+    }
+}
+
+/// Calls [`kick`] now and then for a job somebody waits for: the daemon may go away meanwhile.
+#[derive(Default)]
+pub struct Kicks(Option<Instant>);
+
+impl Kicks {
+    /// `state` is the job's, as just read.
+    pub fn due(&mut self, home: &Home, state: &JobState) {
+        if self.0.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)) {
+            kick_left(home, state);
+            self.0 = Some(Instant::now());
+        }
+    }
+}
+
+/// Several callers may do this at once, or again before the runner is up: a job takes one runner,
+/// and any other ends at once.
+fn kick_left(home: &Home, state: &JobState) {
     if state.state == State::Queued
         && state.runner_pid.is_none()
         && state.queue.as_deref() == Some("daemon")
         && daemon_info(home).is_none()
     {
-        state.queue = None;
-        if store::save_state(home, &state).is_ok() {
-            let _ = launch(home, id);
-        }
+        let _ = launch(home, &state.id);
     }
 }
 
@@ -561,14 +583,22 @@ pub fn submit(ctx: &Context, task: &TaskSpec, opts: &Options) -> Result<JobState
 
 /// Stores a prepared job and starts it, unless a daemon will or the caller holds it.
 pub fn submit_spec(home: &Home, spec: &JobSpec, hold: bool) -> Result<JobState> {
-    let mut state = store::create_job(home, spec)?;
+    let state = store::create_job(home, spec)?;
     if let Some(parent) = &spec.parent {
         let _ = store::add_child(home, parent, &spec.id);
     }
     if hold {
         return Ok(state);
     }
-    if daemon_info(home).is_some() {
+    start(home, spec, state)
+}
+
+/// Leaves a stored job to the daemon when one runs, else starts a runner of its own.
+fn start(home: &Home, spec: &JobSpec, mut state: JobState) -> Result<JobState> {
+    // A computer-use step works for a job that holds a slot meanwhile: in the daemon's queue it
+    // would wait for its own parent once every slot is taken.
+    let operator = spec.labels.contains_key(crate::runner::OPERATOR_LABEL);
+    if !operator && daemon_info(home).is_some() {
         state.queue = Some("daemon".into());
         store::save_state(home, &state)?;
         return Ok(state);
@@ -654,14 +684,8 @@ pub fn resume(
 
 /// Stores a job and starts it: through the daemon when one runs, else with a runner of its own.
 pub fn start_created(home: &Home, spec: &JobSpec) -> Result<JobState> {
-    let mut state = store::create_job(home, spec)?;
-    if daemon_info(home).is_some() {
-        state.queue = Some("daemon".into());
-        store::save_state(home, &state)?;
-    } else {
-        launch(home, &spec.id)?;
-    }
-    Ok(state)
+    let state = store::create_job(home, spec)?;
+    start(home, spec, state)
 }
 
 /// The environment an agent process gets for one profile.

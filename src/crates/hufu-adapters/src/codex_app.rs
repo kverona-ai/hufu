@@ -108,6 +108,7 @@ impl Adapter for CodexApp {
             Err(e) => return RunOutcome::failed(reason::AGENT_UNAVAILABLE, format!("could not start the agent: {e}")),
         };
         let mut s = Session::new(req, sink);
+        s.c = Collected::for_run(req, self.capabilities(profile));
         let mailbox = req.mailbox.clone().unwrap_or_default();
         s.drive(&mut p, cancel, &mailbox);
         let ended = p.finish(cancel);

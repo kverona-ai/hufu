@@ -273,13 +273,31 @@ pub fn create_worktree(home: &Home, cwd: &Path, job: &str) -> Result<Worktree> {
     if !out.ok() {
         return Err(HufuError::internal(format!("git worktree add failed: {}", proc::tail(&out.stderr, 500))));
     }
-    let real_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    let real_repo = std::fs::canonicalize(&repo).unwrap_or_else(|_| repo.clone());
-    let run_dir = match real_cwd.strip_prefix(&real_repo) {
-        Ok(rel) if !rel.as_os_str().is_empty() => path.join(rel),
-        _ => path.clone(),
-    };
+    let run_dir = run_dir_in(&path, &repo, cwd);
     Ok(Worktree { repo, path, run_dir, branch, base })
+}
+
+/// The worktree [`create_worktree`] made for `job` from `base`, for a job that is started again.
+/// Checked out anew from its branch when only that is left. `None` when neither is there.
+pub fn reopen_worktree(home: &Home, cwd: &Path, job: &str, base: &str) -> Option<Worktree> {
+    let repo = repo_root(cwd)?;
+    let path = home.worktrees().join(job);
+    let branch = format!("hufu/{job}");
+    if !reattach_worktree(&repo, &path, &branch) || !path.join(".git").exists() {
+        return None;
+    }
+    let run_dir = run_dir_in(&path, &repo, cwd);
+    Some(Worktree { repo, path, run_dir, branch, base: base.to_string() })
+}
+
+/// The directory in the worktree at `path` that is `cwd` in `repo`.
+fn run_dir_in(path: &Path, repo: &Path, cwd: &Path) -> PathBuf {
+    let real_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let real_repo = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+    match real_cwd.strip_prefix(&real_repo) {
+        Ok(rel) if !rel.as_os_str().is_empty() => path.join(rel),
+        _ => path.to_path_buf(),
+    }
 }
 
 /// Commits whatever the agent left uncommitted, so that the branch holds the whole result.
@@ -291,7 +309,8 @@ pub fn commit_all(worktree: &Path, message: &str) -> Option<String> {
     }
     git(worktree, &["add", "-A"])?;
     let has_identity = git_ok(worktree, &["config", "user.email"]).map(|e| !e.is_empty()).unwrap_or(false);
-    let mut args: Vec<&str> = Vec::new();
+    // Nobody is there to unlock a signing key, and Hufu's commit is not one of the user's own.
+    let mut args: Vec<&str> = vec!["-c", "commit.gpgsign=false"];
     if !has_identity {
         args.extend(["-c", "user.name=hufu", "-c", "user.email=hufu@localhost"]);
     }

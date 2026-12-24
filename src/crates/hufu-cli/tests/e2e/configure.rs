@@ -838,3 +838,37 @@ fn a_cursor_agent_that_became_grok_build_is_named_as_such() {
     let session = args.windows(2).find(|w| w[0] == "--session-id").map(|w| w[1].clone()).unwrap();
     assert_eq!(r["session"]["id"], session.as_str(), "{r}");
 }
+
+#[test]
+fn setup_leaves_a_file_it_cannot_read_alone_and_keeps_what_the_file_is() {
+    let mut env = Env::new("setup-careful");
+    let (cursor, codex) = (env.root.join("cursor"), env.root.join("codex"));
+    env.set("CURSOR_CONFIG_DIR", &cursor.display().to_string());
+    env.set("CODEX_HOME", &codex.display().to_string());
+    std::fs::create_dir_all(&cursor).unwrap();
+    std::fs::create_dir_all(&codex).unwrap();
+    // Latin-1 text: not something to take for an empty file and write over.
+    for file in [cursor.join("mcp.json"), codex.join("config.toml")] {
+        std::fs::write(&file, b"# caf\xe9\n").unwrap();
+    }
+    let (_, done) = env.json(&["setup", "--agent", "cursor", "--agent", "codex"]);
+    assert!(done["actions"].as_array().unwrap().iter().all(|a| a["action"] == "failed"), "{done}");
+    for file in [cursor.join("mcp.json"), codex.join("config.toml")] {
+        assert_eq!(std::fs::read(&file).unwrap(), b"# caf\xe9\n");
+    }
+
+    // A file with keys in it stays private, and a link into the user's dotfiles stays a link.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dotfile = env.root.join("dotfiles.toml");
+        std::fs::write(&dotfile, "model = \"gpt-x\"\n").unwrap();
+        std::fs::set_permissions(&dotfile, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::remove_file(codex.join("config.toml")).unwrap();
+        std::os::unix::fs::symlink(&dotfile, codex.join("config.toml")).unwrap();
+        env.hufu(&["setup", "--agent", "codex"]).expect(0);
+        assert!(codex.join("config.toml").symlink_metadata().unwrap().is_symlink());
+        assert!(std::fs::read_to_string(&dotfile).unwrap().contains("[mcp_servers.hufu]"));
+        assert_eq!(std::fs::metadata(&dotfile).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
