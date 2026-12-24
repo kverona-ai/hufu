@@ -854,14 +854,16 @@ pub trait Adapter: Send + Sync {
 
     /// How much of the usage limits of this profile's account is left, asked from the agent itself.
     /// `env` and `cwd` as for [`Adapter::models`]. Never sends a prompt and never reads a stored
-    /// login. Only for adapters with `Capabilities::reports_quota`.
+    /// login. Gives up as soon as `stop` answers true. Only for adapters with
+    /// `Capabilities::reports_quota`.
     fn quota(
         &self,
         profile: &Profile,
         env: &BTreeMap<String, String>,
         cwd: &std::path::Path,
+        stop: &dyn Fn() -> bool,
     ) -> Result<Quota, AdapterError> {
-        let _ = (env, cwd);
+        let _ = (env, cwd, stop);
         Err(AdapterError(format!(
             "adapter `{}` (profile `{}`) has no way to ask for the account's usage limits",
             self.kind(),

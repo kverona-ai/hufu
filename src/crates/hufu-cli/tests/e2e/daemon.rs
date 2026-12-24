@@ -137,6 +137,25 @@ fn a_job_left_for_a_daemon_that_is_gone_still_runs() {
 }
 
 #[test]
+fn following_a_job_starts_it_when_the_daemon_goes_away_meanwhile() {
+    let env = Env::new("daemon-gone-follow");
+    env.config(json!({"limits": {"max_concurrent_jobs": 1}}));
+    let _guard = Daemon(&env);
+    let (_, started) = env.json(&["daemon", "start"]);
+    let busy = env.start(&["-a", "codex", "[[fake:slow=4000]]"]);
+    env.until(&busy, "running", |s| s["state"] == "running");
+    std::thread::scope(|scope| {
+        let follower =
+            scope.spawn(|| env.hufu(&["run", "-a", "codex", "--wait", "--follow", "--wait-timeout", "60s", "next"]));
+        // Followed, and still in the daemon's queue, when the daemon dies.
+        env.until(&busy, "a second job", |_| std::fs::read_dir(env.home.join("jobs")).unwrap().count() == 2);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        kill(started["daemon"]["pid"].as_u64().unwrap());
+        follower.join().unwrap().expect(0);
+    });
+}
+
+#[test]
 fn the_daemon_restarts_a_lost_job_that_may_be_retried() {
     let env = Env::new("daemon-lost");
     let _guard = Daemon(&env);

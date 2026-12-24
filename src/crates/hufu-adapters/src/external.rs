@@ -44,10 +44,15 @@ fn profile_json(profile: &Profile) -> Value {
 }
 
 fn ask<T: serde::de::DeserializeOwned>(profile: &Profile, verb: &str) -> Result<T, String> {
-    ask_in(profile, verb, None)
+    ask_in(profile, verb, None, &|| false)
 }
 
-fn ask_in<T: serde::de::DeserializeOwned>(profile: &Profile, verb: &str, cwd: Option<&Path>) -> Result<T, String> {
+fn ask_in<T: serde::de::DeserializeOwned>(
+    profile: &Profile,
+    verb: &str,
+    cwd: Option<&Path>,
+    stop: &dyn Fn() -> bool,
+) -> Result<T, String> {
     let program = common::resolve(profile, &[], &proc::profile_env(profile, None))?;
     let mut cmd = proc::command_for(&program.path);
     cmd.args(&program.prefix).arg(verb);
@@ -55,12 +60,17 @@ fn ask_in<T: serde::de::DeserializeOwned>(profile: &Profile, verb: &str, cwd: Op
         cmd.current_dir(dir);
     }
     let input = json!({"v": 1, "profile": profile_json(profile)}).to_string();
-    let out = run_with_input(cmd, &input, Duration::from_secs(20))?;
+    let out = run_with_input(cmd, &input, Duration::from_secs(20), stop)?;
     serde_json::from_str(out.trim())
         .map_err(|e| format!("`{} {verb}` did not print the expected JSON: {e}", program.path.display()))
 }
 
-fn run_with_input(mut cmd: std::process::Command, input: &str, timeout: Duration) -> Result<String, String> {
+fn run_with_input(
+    mut cmd: std::process::Command,
+    input: &str,
+    timeout: Duration,
+    stop: &dyn Fn() -> bool,
+) -> Result<String, String> {
     use std::io::Write;
     use std::process::Stdio;
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -74,7 +84,7 @@ fn run_with_input(mut cmd: std::process::Command, input: &str, timeout: Duration
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() > timeout => {
+            Ok(None) if started.elapsed() > timeout || stop() => {
                 proc::kill_tree(pid);
                 let _ = child.kill();
                 return Err("the adapter program did not answer in time".into());
@@ -181,8 +191,14 @@ impl Adapter for External {
         Ok(plan)
     }
 
-    fn quota(&self, profile: &Profile, _: &BTreeMap<String, String>, cwd: &Path) -> Result<Quota, AdapterError> {
-        ask_in::<Quota>(profile, "quota", Some(cwd)).map(Quota::judged).map_err(AdapterError)
+    fn quota(
+        &self,
+        profile: &Profile,
+        _: &BTreeMap<String, String>,
+        cwd: &Path,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Quota, AdapterError> {
+        ask_in::<Quota>(profile, "quota", Some(cwd), stop).map(Quota::judged).map_err(AdapterError)
     }
 
     fn run(&self, profile: &Profile, req: &RunRequest, sink: &dyn EventSink, cancel: &CancelToken) -> RunOutcome {

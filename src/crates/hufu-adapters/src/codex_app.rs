@@ -97,8 +97,14 @@ impl Adapter for CodexApp {
         CodexCli.models(profile, env, cwd)
     }
 
-    fn quota(&self, profile: &Profile, env: &BTreeMap<String, String>, cwd: &Path) -> Result<Quota, AdapterError> {
-        read_quota(profile, env, cwd)
+    fn quota(
+        &self,
+        profile: &Profile,
+        env: &BTreeMap<String, String>,
+        cwd: &Path,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Quota, AdapterError> {
+        read_quota(profile, env, cwd, stop)
     }
 
     fn run(&self, profile: &Profile, req: &RunRequest, sink: &dyn EventSink, cancel: &CancelToken) -> RunOutcome {
@@ -579,7 +585,12 @@ impl<'a> Session<'a> {
 
 /// Asks a Codex app server for the account's limits (`account/rateLimits/read`) and ends it. No
 /// thread is started, so nothing is spent.
-pub(crate) fn read_quota(profile: &Profile, env: &BTreeMap<String, String>, cwd: &Path) -> Result<Quota, AdapterError> {
+pub(crate) fn read_quota(
+    profile: &Profile,
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    stop: &dyn Fn() -> bool,
+) -> Result<Quota, AdapterError> {
     let program = common::resolve(profile, DEFAULT, env).map_err(AdapterError)?;
     let from = format!("`{} app-server` (account/rateLimits/read)", common::command_of(profile, DEFAULT).join(" "));
     let mut cmd = proc::command_for(&program.path);
@@ -590,6 +601,10 @@ pub(crate) fn read_quota(profile: &Profile, env: &BTreeMap<String, String>, cwd:
     let until = Instant::now() + QUOTA_TIMEOUT;
     let mut answer = Err(format!("no answer within {}s", QUOTA_TIMEOUT.as_secs()));
     while Instant::now() < until {
+        if stop() {
+            answer = Err("stopped before it answered".into());
+            break;
+        }
         let line = match p.next(&Quiet, Duration::from_millis(100)) {
             Step::Line(RawStream::Stdout, line) => line,
             Step::Line(RawStream::Stderr, _) | Step::Idle => continue,

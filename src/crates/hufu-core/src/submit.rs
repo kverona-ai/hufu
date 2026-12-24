@@ -376,8 +376,14 @@ pub fn prepare(ctx: &Context, task: &TaskSpec, opts: &Options) -> Result<JobSpec
             if members.is_empty() {
                 return Err(HufuError::usage(format!("pool `{name}` has no members")));
             }
-            let members = order_members(ctx.home, &name, strategy, members, !opts.check_only);
-            quota::used_up_last(ctx.home, members, &mut warnings)
+            // Apart from each other, so that the turn of a used-up account in a round-robin pool goes
+            // to the others evenly and not always to the one after it.
+            let (first, last) = quota::split_used_up(ctx.home, members, &mut warnings);
+            let take = !opts.check_only;
+            let last = order_members(ctx.home, &name, strategy, last, take && first.is_empty());
+            let mut members = order_members(ctx.home, &name, strategy, first, take);
+            members.extend(last);
+            members
         }
     };
     let is_pool = candidates.len() > 1 || ctx.config.pools.contains_key(&task.agent);

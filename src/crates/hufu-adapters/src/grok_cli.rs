@@ -359,9 +359,15 @@ impl Adapter for GrokCli {
 
     /// `grok usage --json` prints the account's limit for the current period. A team whose limits
     /// are managed gets a sentence instead.
-    fn quota(&self, profile: &Profile, env: &BTreeMap<String, String>, cwd: &Path) -> Result<Quota, AdapterError> {
+    fn quota(
+        &self,
+        profile: &Profile,
+        env: &BTreeMap<String, String>,
+        cwd: &Path,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Quota, AdapterError> {
         let (out, from) =
-            common::run_listing(profile, DEFAULT, env, cwd, &["usage", "--json"], Duration::from_secs(60))?;
+            common::run_listing_until(profile, DEFAULT, env, cwd, &["usage", "--json"], Duration::from_secs(60), stop)?;
         parse_quota(&out, from)
     }
 

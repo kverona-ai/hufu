@@ -440,8 +440,9 @@ impl End {
             if !self.totals.contains_key(&session.id)
                 && let Some(parent) = &spec.parent
                 && let Ok(Some(previous)) = store::load_result(home, parent)
-                // A copy of a session starts with the running total of the original.
-                && previous.session.is_some_and(|s| s.id == session.id || spec.fork && self.totals.is_empty())
+                // A copy of a session starts with the running total of the original, and every attempt
+                // makes a copy of its own.
+                && previous.session.is_some_and(|s| s.id == session.id || spec.fork)
                 && let Some(total) = previous.session_usage
             {
                 self.totals.insert(session.id.clone(), total);
@@ -489,9 +490,9 @@ fn acquire(shared: &Shared, config: &Config, spec: &JobSpec, profile: &Profile) 
             slots::leave(shared.home, &spec.id);
             return None;
         }
-        let waits = match slots::ask(shared.home, &want) {
+        let (waits, ahead) = match slots::ask(shared.home, &want) {
             slots::Turn::Go(slot) => return Some(slot),
-            slots::Turn::Wait { limit, ahead } => waiting_for(limit, ahead, &profile.name),
+            slots::Turn::Wait { limit, ahead } => (waiting_for(limit, ahead, &profile.name), ahead),
         };
         if waits != told {
             shared.update(|s| {
@@ -500,7 +501,17 @@ fn acquire(shared: &Shared, config: &Config, spec: &JobSpec, profile: &Profile) 
             });
             told = waits;
         }
-        std::thread::sleep(Duration::from_millis(300));
+        shared.sleep(look_again(ahead));
+    }
+}
+
+/// How long a waiting job lets pass before it looks at the slots again. A freed slot stays empty until
+/// the first in line looks, so those look often. Every look reads the whole queue, so the others
+/// look less often the more jobs are ahead.
+fn look_again(ahead: usize) -> Duration {
+    match ahead {
+        0..=3 => Duration::from_millis(100),
+        _ => Duration::from_millis((100 + 25 * ahead as u64).min(1500)),
     }
 }
 
@@ -1010,7 +1021,7 @@ fn run_once(
     if out.status == RunStatus::Succeeded {
         quota::served(shared.home, profile, began);
     } else if out.reason.as_deref() == Some(reason::RATE_LIMITED) && !token.is_cancelled() {
-        quota::limited(shared.home, adapters, profile, &req.env, run_dir);
+        quota::limited(shared.home, adapters, profile, &req.env, run_dir, &|| shared.cancelled());
     }
     let mut talk = lock(&shared.talk);
     talk.running = false;
@@ -1680,6 +1691,7 @@ mod tests {
                 reports_denials: true,
                 accepts_mcp_servers: true,
                 command_rules: stops,
+                fork: true,
                 stops_at_approval: stops,
                 ..Capabilities::default()
             }
@@ -1716,6 +1728,20 @@ mod tests {
                         detail: String::new(),
                         allow: None,
                     }];
+                }
+                // Counts its whole session, and copies one that is forked. The first copy's turn fails.
+                "copies" => {
+                    let tried = req.scratch_dir.join("tried");
+                    let id = if req.fork { hufu_contract::time::new_id("copy") } else { "s-1".into() };
+                    let total = if req.fork { 110 } else { 100 };
+                    out.usage = None;
+                    out.session = Some(SessionRef { id, resumable: true });
+                    out.session_usage = Some(Usage { input_tokens: Some(total), ..Usage::default() });
+                    if req.fork && !tried.exists() {
+                        std::fs::write(tried, "").unwrap();
+                        out.status = RunStatus::Failed;
+                        out.reason = Some(reason::RATE_LIMITED.into());
+                    }
                 }
                 "json" => {
                     out.final_message = Some("{\"ok\": true}".into());
@@ -1773,7 +1799,7 @@ mod tests {
         std::fs::create_dir_all(&work).unwrap();
         let home = Home::at(dir.join("home"));
         home.ensure().unwrap();
-        let yaml = "profiles:\n  ok: {adapter: scripted}\n  auth: {adapter: scripted, model: auth, account: a}\n  hang: {adapter: scripted, model: hang}\n  write: {adapter: scripted, model: write}\n  deny: {adapter: scripted, model: deny}\n  json: {adapter: scripted, model: json}\n  refuse: {adapter: scripted, model: refuse}\n  refuse-always: {adapter: scripted, model: refuse-always}\n  delegate: {adapter: scripted, model: delegate}\npools:\n  team: {members: [auth, ok]}\n";
+        let yaml = "profiles:\n  ok: {adapter: scripted}\n  auth: {adapter: scripted, model: auth, account: a}\n  hang: {adapter: scripted, model: hang}\n  write: {adapter: scripted, model: write}\n  deny: {adapter: scripted, model: deny}\n  json: {adapter: scripted, model: json}\n  refuse: {adapter: scripted, model: refuse}\n  refuse-always: {adapter: scripted, model: refuse-always}\n  delegate: {adapter: scripted, model: delegate}\n  copies: {adapter: scripted, model: copies}\npools:\n  team: {members: [auth, ok]}\n";
         std::fs::write(home.config_file(), yaml).unwrap();
         let mut config: Config = serde_json::from_value(parse_yaml(yaml).unwrap()).unwrap();
         for (name, p) in config.profiles.iter_mut() {
@@ -1852,6 +1878,26 @@ mod tests {
             "{answer}"
         );
         assert!(!answer.contains("[Hufu:"), "only agents that stop at approvals get the note: {answer}");
+    }
+
+    #[test]
+    fn a_fork_that_is_tried_again_pays_only_for_its_own_turns() {
+        let b = bench();
+        let (first, _) = run(&b, "prompt: start\nagent: copies\nretry: {max_attempts: 2, backoff: 1ms}\n");
+        let ctx = Context { home: &b.home, config: &b.config, adapters: &Reg };
+        let fork = submit::resume(&ctx, &first.id, "the other way", true, |s| s.fork = true).unwrap();
+        run_job(&b.home, &Reg, &fork.id).unwrap();
+        let result = result_of(&b.home, &fork.id).unwrap().unwrap();
+        assert_eq!((result.state, result.attempts), (State::Succeeded, 2));
+        // Each copy began with the 100 of the original and added 10.
+        assert_eq!(result.usage.unwrap().input_tokens, Some(20));
+    }
+
+    #[test]
+    fn those_in_front_of_the_queue_look_often() {
+        assert!(look_again(0) < look_again(10) && look_again(10) < look_again(40));
+        // A ticket has to stay fresh, and a freed slot must not wait long for a job far back.
+        assert_eq!(look_again(10_000), Duration::from_millis(1500));
     }
 
     #[test]
