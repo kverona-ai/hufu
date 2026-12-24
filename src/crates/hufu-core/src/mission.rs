@@ -711,6 +711,9 @@ fn review_prompt(mission: &Mission, task: &PlanTask, record: &TaskRecord, result
                 let list: Vec<String> = r.denied_actions.iter().map(|d| format!("{} {}", d.kind, d.tool)).collect();
                 text.push_str(&format!("Actions skipped for lack of permission: {}\n", list.join(", ")));
             }
+            for f in &r.tool_failures {
+                text.push_str(&format!("MCP tool {} failed ({}x): {}\n", f.tool, f.count, clip(&f.error, 300)));
+            }
             text.push_str(&format!(
                 "\n### The executor's final message\n{}\n",
                 clip(r.final_message.as_deref().unwrap_or("(none)"), 6000)

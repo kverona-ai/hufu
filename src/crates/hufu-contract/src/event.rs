@@ -34,6 +34,7 @@ pub enum EventBody {
         kind: String,
         title: String,
         status: String,
+        /// For a failed call `{"error": "..."}`: what the tool said.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<Value>,
     },
@@ -116,6 +117,17 @@ impl EventBody {
         }
     }
 
+    /// A tool call that failed, with what it said when the agent tells.
+    pub fn tool_failed(id: impl Into<String>, kind: &str, title: impl Into<String>, error: &str) -> EventBody {
+        EventBody::ToolCall {
+            id: id.into(),
+            kind: kind.to_string(),
+            title: title.into(),
+            status: "failed".to_string(),
+            detail: (!error.is_empty()).then(|| serde_json::json!({ "error": error })),
+        }
+    }
+
     /// A one-line rendering for `hufu logs` and for the "last activity" column.
     pub fn summary(&self) -> String {
         fn clip(s: &str, n: usize) -> String {
@@ -135,8 +147,10 @@ impl EventBody {
                 format!("{} {}", if *is_final { "answer" } else { "says" }, clip(text, 160))
             }
             EventBody::AgentThought { text } => format!("thinks {}", clip(text, 120)),
-            EventBody::ToolCall { kind, title, status, .. } => {
-                format!("{kind} {} [{status}]", clip(title, 120))
+            EventBody::ToolCall { kind, title, status, detail, .. } => {
+                let error = detail.as_ref().and_then(|d| d.get("error")).and_then(Value::as_str);
+                let error = error.map(|e| format!(": {}", clip(e, 160))).unwrap_or_default();
+                format!("{kind} {} [{status}]{error}", clip(title, 120))
             }
             EventBody::PermissionRequest { tool, kind, decision, .. } => {
                 format!("permission {kind} {} -> {decision}", clip(tool, 100))
@@ -192,5 +206,8 @@ mod tests {
         assert_eq!(back, e);
         let m = serde_json::to_value(EventBody::message("done", true)).unwrap();
         assert_eq!(m["final"], true);
+        let failed = EventBody::tool_failed("c8", "other", "mcp: db/query", "no such\ntable");
+        assert_eq!(failed.summary(), "other mcp: db/query [failed]: no such table");
+        assert!(!serde_json::to_string(&EventBody::tool_failed("c9", "read", "a", "")).unwrap().contains("detail"));
     }
 }

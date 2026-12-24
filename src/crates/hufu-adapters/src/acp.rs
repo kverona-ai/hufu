@@ -693,7 +693,11 @@ impl Client<'_> {
                     self.open_tools.remove(&id);
                     self.boundary = self.open_tools.is_empty();
                 }
-                self.c.tool(self.sink, &id, &kind, &title, status);
+                if status == "failed" {
+                    self.c.tool_failed(self.sink, &id, &kind, &title, &common::content_text(u));
+                } else {
+                    self.c.tool(self.sink, &id, &kind, &title, status);
+                }
                 if status == "completed" && matches!(kind.as_str(), "edit" | "delete" | "move") {
                     for path in paths_of(u) {
                         self.c.touch(&path);

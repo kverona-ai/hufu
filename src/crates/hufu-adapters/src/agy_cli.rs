@@ -488,17 +488,25 @@ fn parse_line(s: &mut State, sink: &dyn EventSink, line: &str) {
                     // 1.5.25 names a file `Path`; earlier versions used `AbsolutePath` or `TargetFile`.
                     let file =
                         params.get("Path").or_else(|| params.get("AbsolutePath")).or_else(|| params.get("TargetFile"));
+                    let param = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or("");
                     let title = match params.get("CommandLine").or(file) {
+                        // Every MCP server's tool is called through this one.
+                        _ if name == "call_mcp_tool" && !param("ToolName").is_empty() => {
+                            common::mcp_title(param("ServerName"), param("ToolName"))
+                        }
                         Some(x) => format!("{name}: {}", common::title_of(x)),
                         None => name.to_string(),
                     };
                     let error = info.get("error").filter(|e| !e.is_null());
-                    let status = match (done, error.is_some() || (done && state != "DONE")) {
-                        (false, _) => "in_progress",
-                        (true, true) => "failed",
-                        (true, false) => "completed",
-                    };
-                    s.c.tool(sink, &format!("step{index}"), kind, &title, status);
+                    let id = format!("step{index}");
+                    if !done {
+                        s.c.tool(sink, &id, kind, &title, "in_progress");
+                    } else if error.is_some() || state != "DONE" {
+                        let why = error.map(common::error_text).unwrap_or_default();
+                        s.c.tool_failed(sink, &id, kind, &title, &why);
+                    } else {
+                        s.c.tool(sink, &id, kind, &title, "completed");
+                    }
                     if let Some(err) = error {
                         let message = err.get("message").and_then(Value::as_str).unwrap_or("");
                         let text = format!("{} {message}", err.get("type").and_then(Value::as_str).unwrap_or(""));

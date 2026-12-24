@@ -239,6 +239,19 @@ install scripts and `hufu update` now serve it.
 | Exact change lists in a directory that holds several repositories; a warning when jobs write to one directory at the same time | Past 20,000 files outside the repositories, or 15 seconds, the list is what the agent reported |
 | `usage` counts only what the job itself used; `session_usage` holds the session's totals | Codex and Antigravity count tokens for the whole session, Claude Code and ACP agents the cost |
 
+## After 1.4.0. Clear failures, fair queues, less disk
+
+**State: on `main`.**
+
+| Delivered | Notes |
+|---|---|
+| A failed tool call says why in the job's events, for every agent; a tool of an MCP server is named `mcp: server/tool`, and its failures reach the result as `tool_failures` with a warning | From real jobs: an MCP server that did not start in the agent's environment was invisible to the caller, who sent the job again |
+| Waiting jobs start in submission order without the daemon, and say which limit holds them back and how many are ahead | [ADR-0011](adr/0011-the-daemon-is-optional.md), amended |
+| An agent's raw output goes 7 days after its job ended (`retention.raw_max_age`), events and results stay; the cleanup also takes what killed daemons, runners and writes left behind | It was over three quarters of the disk space on a machine with 234 jobs. [Storage](technical/storage.md) |
+| Less work in the background: an idle daemon reads only live jobs, `hufu run --wait` reads each event once, and a running job's heartbeat no longer flushes the whole disk cache on macOS | With 2,000 finished jobs an idle daemon went from about 9% of a core to under 1% |
+| Stopping a job no longer logs the agent's own "interrupted" as an error | |
+| Codex 0.180: the approval reviewer is pinned as well as the approval policy. Claude Code: Opus 5.6 and Sonnet 5.6 | [Agent landscape](research/agent-landscape.md), 2026-12-24 |
+
 ## Later
 
 Ideas that are deliberately not scheduled:

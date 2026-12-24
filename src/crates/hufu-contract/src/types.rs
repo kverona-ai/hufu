@@ -591,9 +591,37 @@ pub struct RunOutcome {
     /// Paths the agent reported editing, for workspaces that are not git repositories.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub touched_paths: Vec<String>,
+    /// Tools from MCP servers that failed for the agent, with what each one said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_failures: Vec<ToolFailure>,
     /// The turn ended without the agent's answer, for a reason another turn can get past.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfinished: Option<Unfinished>,
+}
+
+/// A tool of an MCP server that failed for the agent: the server did not start, does not offer the
+/// tool, or answered with an error. The agent often works around it, so the run can still succeed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolFailure {
+    /// `server/tool`.
+    pub tool: String,
+    pub error: String,
+    /// How often it failed with this error.
+    pub count: u32,
+}
+
+impl ToolFailure {
+    /// The most different failures one result lists.
+    pub const MAX: usize = 20;
+
+    /// Adds `other` to `list`, counting one that is already there.
+    pub fn add(list: &mut Vec<ToolFailure>, other: ToolFailure) {
+        if let Some(known) = list.iter_mut().find(|f| f.tool == other.tool && f.error == other.error) {
+            known.count += other.count;
+        } else if list.len() < Self::MAX {
+            list.push(other);
+        }
+    }
 }
 
 impl RunOutcome {
@@ -611,6 +639,7 @@ impl RunOutcome {
             exit_code: None,
             retryable: false,
             touched_paths: Vec::new(),
+            tool_failures: Vec::new(),
             unfinished: None,
         }
     }

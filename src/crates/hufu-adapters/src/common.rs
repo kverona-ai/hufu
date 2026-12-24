@@ -9,7 +9,7 @@ use hufu_contract::proc::{self, StreamResult};
 pub use hufu_contract::proc::{expand_tilde, home_dir};
 use hufu_contract::{
     AdapterError, Capabilities, DeniedAction, EventBody, EventSink, LaunchPlan, ProbeResult, Profile, RunOutcome,
-    RunRequest, RunStatus, SessionRef, Tier, Usage, headless, json::extract_json, reason,
+    RunRequest, RunStatus, SessionRef, Tier, ToolFailure, Usage, headless, json::extract_json, reason,
 };
 use serde_json::Value;
 
@@ -572,18 +572,57 @@ pub fn tool_kind(name: &str) -> &'static str {
 
 /// Clips a value for use as an event title.
 pub fn title_of(value: &Value) -> String {
-    let text = match value {
-        Value::String(s) => s.clone(),
+    match value {
+        Value::String(s) => clip(s, 200),
         Value::Null => String::new(),
-        other => other.to_string(),
-    };
+        other => clip(&other.to_string(), 200),
+    }
+}
+
+/// Text on one line, cut after `max` characters.
+fn clip(text: &str, max: usize) -> String {
     let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one_line.chars().count() > 200 {
-        format!("{}…", one_line.chars().take(200).collect::<String>())
+    if one_line.chars().count() > max {
+        format!("{}…", one_line.chars().take(max).collect::<String>())
     } else {
         one_line
     }
 }
+
+/// What a failed call says of itself: the `message` of an error object, or the value as text.
+pub fn error_text(error: &Value) -> String {
+    match error {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => match other.get("message").and_then(Value::as_str) {
+            Some(message) => message.to_string(),
+            None => other.to_string(),
+        },
+    }
+}
+
+/// What starts the title of a call to an MCP server's tool, whichever agent made it.
+const MCP: &str = "mcp: ";
+
+/// The title of a call to an MCP server's tool: `mcp: server/tool`.
+pub fn mcp_title(server: &str, tool: &str) -> String {
+    match (server.is_empty(), tool.is_empty()) {
+        (false, false) => format!("{MCP}{server}/{tool}"),
+        _ => format!("{MCP}{server}{tool}"),
+    }
+}
+
+/// A tool call's title, with the name `mcp__server__tool`, which several agents give an MCP
+/// server's tool, in the form of [`mcp_title`].
+fn plain_title(title: &str) -> String {
+    match title.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
+        Some((server, tool)) if !server.is_empty() && !tool.is_empty() => mcp_title(server, tool),
+        _ => title.to_string(),
+    }
+}
+
+/// The most of a failed call's own words kept in its event, in characters.
+const MAX_TOOL_ERROR: usize = 500;
 
 /// What a CLI adapter gathers while it reads an agent's output.
 #[derive(Default)]
@@ -615,6 +654,9 @@ pub struct Collected {
     pub hints: Option<(Tier, Capabilities)>,
     /// The names of the MCP servers Hufu handed to the run.
     pub servers: Vec<String>,
+    /// The kind and title of each open tool call, for agents that name a call only when it starts.
+    open: BTreeMap<String, (String, String)>,
+    failures: Vec<ToolFailure>,
 }
 
 impl Collected {
@@ -663,9 +705,37 @@ impl Collected {
         self.final_message = Some(text.to_string());
     }
 
+    /// Reports that a tool call started or changed. An empty `title` stands for the one the call
+    /// started with.
     pub fn tool(&mut self, sink: &dyn EventSink, id: &str, kind: &str, title: &str, status: &str) {
         self.flush(sink);
-        sink.emit(EventBody::tool(id, kind, title, status));
+        let (kind, title) = self.named(id, kind, title, matches!(status, "pending" | "in_progress"));
+        sink.emit(EventBody::tool(id, &kind, title, status));
+    }
+
+    /// Reports that a tool call failed and what the tool said, as far as the agent tells. The
+    /// result also lists the failures of MCP servers' tools: whoever gave the task can mend those.
+    pub fn tool_failed(&mut self, sink: &dyn EventSink, id: &str, kind: &str, title: &str, error: &str) {
+        self.flush(sink);
+        let (kind, title) = self.named(id, kind, title, false);
+        let error = clip(error, MAX_TOOL_ERROR);
+        if let Some(tool) = title.strip_prefix(MCP) {
+            let error = if error.is_empty() { "it gave no reason".to_string() } else { error.clone() };
+            ToolFailure::add(&mut self.failures, ToolFailure { tool: tool.to_string(), error, count: 1 });
+        }
+        sink.emit(EventBody::tool_failed(id, &kind, title, &error));
+    }
+
+    fn named(&mut self, id: &str, kind: &str, title: &str, open: bool) -> (String, String) {
+        let known = self.open.remove(id);
+        let named = match known {
+            Some(known) if title.is_empty() => known,
+            _ => (kind.to_string(), plain_title(title)),
+        };
+        if open {
+            self.open.insert(id.to_string(), named.clone());
+        }
+        named
     }
 
     pub fn deny(&mut self, sink: &dyn EventSink, tool: &str, kind: &str, detail: &str) {
@@ -676,6 +746,10 @@ impl Collected {
     /// (`hufu_contract::headless::allow_hint`).
     pub fn deny_with(&mut self, sink: &dyn EventSink, tool: &str, kind: &str, detail: &str, allow: Option<String>) {
         self.flush(sink);
+        // A refused call is listed as refused, not as failed too.
+        if let Some(refused) = plain_title(tool).strip_prefix(MCP) {
+            self.failures.retain(|f| f.tool != refused);
+        }
         let action = DeniedAction { tool: tool.to_string(), kind: kind.to_string(), detail: detail.to_string(), allow };
         sink.emit(EventBody::PermissionDenied {
             tool: action.tool.clone(),
@@ -753,6 +827,7 @@ impl Collected {
             exit_code: ended.exit_code,
             retryable: self.retryable,
             touched_paths: std::mem::take(&mut self.touched),
+            tool_failures: std::mem::take(&mut self.failures),
             unfinished: None,
         };
         let fail = |out: &mut RunOutcome, why: &str, detail: String| {
@@ -874,6 +949,12 @@ pub fn text_of(content: &Value) -> String {
         Value::Object(_) => content.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
         _ => String::new(),
     }
+}
+
+/// The text of an ACP-style tool update's `content`: a list of `{"type": "content", "content": {"text": ...}}`.
+pub fn content_text(v: &Value) -> String {
+    let items = v.get("content").and_then(Value::as_array).into_iter().flatten();
+    items.filter_map(|i| i.pointer("/content/text").or_else(|| i.get("text"))?.as_str()).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]
@@ -1018,6 +1099,29 @@ mod tests {
             })
             .collect();
         assert_eq!(finals, [false, true]);
+    }
+
+    #[test]
+    fn failed_tools_say_why_and_mcp_failures_reach_the_result() {
+        let sink = Memory::default();
+        let mut c = Collected::default();
+        for id in ["1", "2"] {
+            // Named when it starts, by the name several agents share; only its id when it ends.
+            c.tool(&sink, id, "other", "mcp__db__run_query", "in_progress");
+            c.tool_failed(&sink, id, "other", "", "server failed to load:\n npx: not found");
+        }
+        c.tool_failed(&sink, "3", "execute", "npm test", "exit code 1");
+        c.tool_failed(&sink, "4", "other", &mcp_title("web", "open"), "requires approval");
+        c.deny(&sink, "mcp: web/open", "other", "requires approval");
+        c.message(&sink, "done");
+        let out = c.outcome(&sink, ended(0), &request(Tier::ReadOnly), true, "log in");
+        assert_eq!(out.status, RunStatus::Succeeded);
+        let error = "server failed to load: npx: not found".to_string();
+        assert_eq!(out.tool_failures, [ToolFailure { tool: "db/run_query".into(), error, count: 2 }]);
+        let said: Vec<String> = sink.events.lock().unwrap().iter().map(EventBody::summary).collect();
+        assert_eq!(said[0], "other mcp: db/run_query [in_progress]");
+        assert_eq!(said[1], "other mcp: db/run_query [failed]: server failed to load: npx: not found");
+        assert_eq!(said[4], "execute npm test [failed]: exit code 1");
     }
 
     #[test]

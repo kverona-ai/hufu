@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hufu_contract::time::{now_ms, now_rfc3339, parse_rfc3339};
-use hufu_contract::{DeniedAction, Effort, Event, SessionRef, Tier, Usage, proc};
+use hufu_contract::{DeniedAction, Effort, Event, SessionRef, Tier, ToolFailure, Usage, proc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -219,6 +219,9 @@ pub struct JobResult {
     pub changes: Changes,
     #[serde(default)]
     pub denied_actions: Vec<DeniedAction>,
+    /// Tools of MCP servers that failed for the agent, and what they said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_failures: Vec<ToolFailure>,
     #[serde(default)]
     pub warnings: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -264,8 +267,13 @@ pub(crate) fn retry<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::R
     Err(last.unwrap_or_else(|| std::io::Error::other("retry failed")))
 }
 
-/// Writes a file by writing a temporary sibling and renaming it over the target.
+/// Writes a file by writing a temporary sibling and renaming it over the target. The bytes are on
+/// the disk itself when this returns.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    replace(path, bytes, |f| f.sync_all())
+}
+
+fn replace(path: &Path, bytes: &[u8], sync: impl Fn(&std::fs::File) -> std::io::Result<()>) -> Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // The counter keeps two threads of one process apart within the same millisecond.
@@ -275,7 +283,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     {
         let mut f = std::fs::File::create(&tmp).at(&tmp)?;
         f.write_all(bytes).at(&tmp)?;
-        f.sync_all().ok();
+        sync(&f).ok();
     }
     retry(|| std::fs::rename(&tmp, path)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
@@ -339,6 +347,13 @@ pub fn create_job(home: &Home, spec: &JobSpec) -> Result<JobState> {
 
 pub fn save_state(home: &Home, state: &JobState) -> Result<()> {
     write_json(&home.job(&state.id).join("state.json"), state)
+}
+
+/// Saves the state of a job that runs, for its heartbeat and its last activity: once a second at
+/// most, and the next one replaces it, so it does not wait for the disk.
+pub fn save_heartbeat(home: &Home, state: &JobState) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(state).map_err(|e| HufuError::internal(e.to_string()))?;
+    replace(&home.job(&state.id).join("state.json"), &bytes, proc::sync_in_order)
 }
 
 pub fn load_spec(home: &Home, id: &str) -> Result<JobSpec> {
@@ -408,6 +423,39 @@ pub fn list_jobs(home: &Home) -> Vec<JobState> {
     // Ids only sort to the second; the creation time breaks ties.
     jobs.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
     jobs
+}
+
+/// Reads the jobs that have not ended again and again without reading every finished one each time:
+/// a store holds a few live jobs among thousands of finished ones. A job never leaves its final
+/// state, except that the daemon starts a lost one again, which it does before it settles it here.
+#[derive(Default)]
+pub struct OpenJobs {
+    settled: std::collections::HashSet<String>,
+}
+
+impl OpenJobs {
+    /// Every job that is not settled yet, oldest first.
+    pub fn load(&mut self, home: &Home) -> Vec<JobState> {
+        let mut present = std::collections::HashSet::new();
+        let mut jobs = Vec::new();
+        for entry in std::fs::read_dir(home.jobs()).into_iter().flatten().flatten() {
+            let id = entry.file_name().to_string_lossy().into_owned();
+            if !self.settled.contains(&id)
+                && let Ok(state) = load_state(home, &id)
+            {
+                jobs.push(state);
+            }
+            present.insert(id);
+        }
+        self.settled.retain(|id| present.contains(id));
+        jobs.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
+        jobs
+    }
+
+    /// Leaves a finished job out from now on.
+    pub fn settle(&mut self, id: &str) {
+        self.settled.insert(id.to_string());
+    }
 }
 
 /// Accepts a full job id or an unambiguous prefix.

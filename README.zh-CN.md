@@ -274,6 +274,9 @@ Antigravity 还能在自己的沙箱里运行其他任何命令，所以编译�
 `workspace-write` 范围的那些，涵盖 Codex、Antigravity、Claude Code、Grok Build 和 Cursor 旧版 CLI。Antigravity、Grok
 Build 和 Kimi Code 作为已核实的 ACP Agent 使用时也会检查，因为它们按自己的规则放行的操作不会来问虎符。
 
+Agent 调用 MCP 服务器的工具失败时（比如服务器没启动，或没有这个工具），结果的 `tool_failures` 会写明是哪个
+工具、报了什么错，你可以直接去修服务器，不用反复重派作业。
+
 **工作区之外的更多目录。** `--add-dir <目录>`（任务文件或 `hufu_submit` 里写 `add_dirs`）让 Agent 在作业的权限
 档位内也能用另一个目录，比如需要读取的同级仓库。Antigravity、Claude Code、Codex、Kimi Code、自身支持这一点的
 ACP Agent，以及声明了 `extra_dirs` 的适配器程序都可以用。
@@ -545,7 +548,7 @@ $ hufu logs j_3n8c5w1zte -f | grep --line-buffered -E 'state|answer|error'
 
 **并发限制在任何情况下都生效。** 同时运行的作业不超过 `limits.max_concurrent_jobs`（默认 4），
 `limits.per_profile.<name>` 限制单个 profile。超出限制的作业处于 `queued` 状态等待，不会被转给
-别的执行者。
+别的执行者。等待的作业按提交顺序启动，`hufu status` 会说明它卡在哪个限制、前面还有几个作业。
 
 更多细节见用户指南：[账号池](doc/guide/user-guide.md#pools)、
 [模型和思考强度](doc/guide/user-guide.md#model-and-effort)、
@@ -600,7 +603,8 @@ $ hufu send --queue j_7k2m9x4qpd "after that, update the changelog"
 
 使用 `isolation: worktree` 的作业或 mission 会在自己的 git worktree 里工作，也就是
 `~/.hufu/worktrees` 下的一份完整仓库副本。一个 worktree 连续 30 天没有作业用过，虎符就会自动删除它，
-超过 30 天的作业记录也一并清理。你也可以随时手动清理，或者让 Agent 来做：
+超过 30 天的作业记录也一并清理。作业占的磁盘大多是 Agent 的原始输出，它在作业结束 7 天后删除，
+作业的事件和结果照常保留。你也可以随时手动清理，或者让 Agent 来做：
 
 > 虎符现在占了多少磁盘？把一周没人动过的 worktree 清理掉。
 
@@ -614,6 +618,7 @@ $ hufu send --queue j_7k2m9x4qpd "after that, update the changelog"
 ```console
 $ hufu prune --dry-run                    # 看看会删什么、虎符占了多少磁盘
 $ hufu prune --worktrees-older-than 7d
+$ hufu prune --raw-older-than 0s          # 立即删除已结束作业的 Agent 原始输出
 ```
 
 - 还在进行的工作一概不碰：运行中或排队中的作业、没有结束的 mission，以及它们正在用的 worktree。
@@ -625,7 +630,8 @@ $ hufu prune --worktrees-older-than 7d
   （作业的事件记录始终完整保留）。自检和更新留下的临时文件也会被清掉。守护进程的日志里，它启动的每个
   作业（以及该作业排队等了多久）和每次清理（以及花了多久）都各有一行带时间的记录。
 - 清理每小时运行一次：有守护进程时由守护进程执行，没有时在作业结束后执行。30 天由
-  `retention.worktree_max_age` 设置，设为 `off` 则保留 worktree，直到你手动删除。
+  `retention.worktree_max_age` 设置，设为 `off` 则保留 worktree，直到你手动删除。原始输出的 7 天由
+  `retention.raw_max_age` 设置。
 
 详见用户指南：[Freeing disk space](doc/guide/user-guide.md#freeing-disk-space)。虎符写下的每个文件、
 以及它什么时候被删除，见[落盘文件](doc/technical/storage.md)。

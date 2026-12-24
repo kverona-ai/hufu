@@ -433,6 +433,23 @@ pub fn expand_tilde(path: &str) -> PathBuf {
 // Running and capturing
 // ---------------------------------------------------------------------------------------------
 
+/// Makes sure a file's bytes reach the disk before anything written later does, without waiting for
+/// the disk where the system allows that. A power cut can then cost the newest version of a file
+/// that is replaced by a rename, never the whole file.
+pub fn sync_in_order(file: &std::fs::File) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // `sync_all` empties the drive's whole cache on macOS (`F_FULLFSYNC`), which holds up every
+        // program that writes. A barrier only keeps the order.
+        // SAFETY: the descriptor is open for as long as `file` is borrowed; no pointer is passed.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } != -1 {
+            return Ok(());
+        }
+    }
+    file.sync_all()
+}
+
 /// Output of a short helper command.
 #[derive(Clone, Debug, Default)]
 pub struct Captured {

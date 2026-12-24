@@ -267,11 +267,12 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "hufu_prune",
         title: "Free disk space",
-        description: "Removes what Hufu keeps on disk for finished work: git worktrees of isolated jobs and missions that no job has used for `worktrees_older_than` (default retention.worktree_max_age, 30d), records of finished jobs and missions older than `older_than` (default retention.max_age, 30d), and leftovers whose record is gone. Jobs and missions that have not ended are never touched. Branches hufu/<id> are kept, and uncommitted changes in a worktree are committed to its branch before it goes, so no work is lost. Returns what was removed, `freed_bytes` and `disk`, what Hufu uses now. Call it with `dry_run` first and tell the user what would go and how much space that frees. The same cleanup also runs on its own once an hour.",
+        description: "Removes what Hufu keeps on disk for finished work: git worktrees of isolated jobs and missions that no job has used for `worktrees_older_than` (default retention.worktree_max_age, 30d), records of finished jobs and missions older than `older_than` (default retention.max_age, 30d), the untouched agent output inside younger records older than `raw_older_than` (default retention.raw_max_age, 7d; events and results stay), and leftovers whose record is gone. Jobs and missions that have not ended are never touched. Branches hufu/<id> are kept, and uncommitted changes in a worktree are committed to its branch before it goes, so no work is lost. Returns what was removed, `freed_bytes` and `disk`, what Hufu uses now. Call it with `dry_run` first and tell the user what would go and how much space that frees. The same cleanup also runs on its own once an hour.",
         schema: || {
             obj(
                 json!({
                     "worktrees_older_than": {"type": "string", "description": "Remove worktrees unused this long, for example 7d or 0s for all of them; `off` keeps every worktree."},
+                    "raw_older_than": {"type": "string", "description": "Remove the untouched agent output of jobs that finished longer ago, for example 1d or 0s for all of it; their events and results stay. `off` keeps it."},
                     "older_than": {"type": "string", "description": "Remove records of finished jobs and missions older than this, for example 30d."},
                     "keep": {"type": "integer", "minimum": 0, "description": "Keep at most this many finished jobs."},
                     "worktrees": {"type": "boolean", "description": "Also remove the worktree of every record this run removes, however recently it was used."},
@@ -843,11 +844,10 @@ pub fn call(server: &Server, name: &str, args: &Value, ctl: &Ctl) -> Result<Valu
                     .map(|t| parse_duration(t).map_err(|e| HufuError::usage(format!("{key}: {e}"))))
                     .transpose()
             };
-            let worktrees_older_than = match text(args, "worktrees_older_than") {
-                Some(t) => {
-                    Some(config::parse_limit(t).map_err(|e| HufuError::usage(format!("worktrees_older_than: {e}")))?)
-                }
-                None => None,
+            let limit_or_off = |key: &str| {
+                text(args, key)
+                    .map(|t| config::parse_limit(t).map_err(|e| HufuError::usage(format!("{key}: {e}"))))
+                    .transpose()
             };
             let keep = match args.get("keep") {
                 None | Some(Value::Null) => None,
@@ -858,7 +858,8 @@ pub fn call(server: &Server, name: &str, args: &Value, ctl: &Ctl) -> Result<Valu
             let opts = PruneOptions {
                 older_than: limit("older_than")?,
                 keep,
-                worktrees_older_than,
+                worktrees_older_than: limit_or_off("worktrees_older_than")?,
+                raw_older_than: limit_or_off("raw_older_than")?,
                 worktrees: flag(args, "worktrees"),
                 measure: true,
                 dry_run: flag(args, "dry_run"),

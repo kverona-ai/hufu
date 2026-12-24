@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.4 as implemented. Per-agent details follow each vendor's documentation, release notes and, where it is public, source code as read on 2026-12-15: Codex 0.177.4, Antigravity 1.5.31, Claude Code 2.1.347, Grok Build 1.0.112 (unified line 2.0.21), Cursor 2026.12.14, Kimi Code 2.10.0, pi 1.10.0, ACP v1.25.0 and MCP 2026-07-28. Codex, Antigravity (print and ACP mode) and the flags of Claude Code were tried on the real programs, Claude Code without a model run; of Grok 1.0.112 only the flags and the login answer over ACP were checked. Grok 2.x, Cursor, Kimi Code and pi were not run: what this document says about them comes from source code and documentation. Before these changes every adapter had been verified against the real, logged-in agent on the maintainer's own Mac |
-| **Last updated** | 2026-12-16 (Cursor is Grok Build now: `successor`, sections 1 and 5.3); 2026-12-15 (every adapter brought in line with the agents' current releases, section 5: `sandboxed_commands`, `examine` beside `probe`, `inactivity`, `session_usage`, allowed commands joined with `&&`, refusals that end an ACP turn, effort for Kimi's logged-in models, Grok's streaming output); 2026-12-15 (rules in an agent's own settings, for every agent whose files Hufu can read, section 3.4: the shared classifier and readers in `own_rules`, and warnings for Codex, Grok Build, Cursor and verified ACP profiles beside Antigravity and Claude Code); 2026-12-14 (`ProbeResult::warnings` for what an agent's own settings allow that Hufu cannot narrow, shown by `hufu doctor`; headless runs below `full-access` as one layer for every agent, section 3.3: `Capabilities::command_rules` and `stops_at_approval`, `RunRequest::allowed_commands`, `RunOutcome::unfinished` continued by the runner, `DeniedAction::allow` in Hufu's terms; Antigravity `command(...)` rules in a per-run `--settings`, Claude Code `--allowedTools` rules, ACP answers by the run's allowed commands at both lower tiers, adapter programs get `add_dirs` and `allowed_commands`; `RunRequest::add_dirs` and `Capabilities::extra_dirs` for `--add-dir`); 2026-12-09 (status for 1.3, which changes no adapter; 2026-12-08: messages to a running job: `live_input`, `resume_after_stop`, the mailbox and the `redirect` cancel reason; Claude Code with streamed input, pi in RPC mode, the new `codex-app` adapter for Codex's app server; 2026-12-07: Grok Build adapter `grok-cli` and preset `grok-acp`; Cursor's move to Grok Build detected; Codex lower tiers pin `approval_policy="never"`; Claude Code Fable 5.2; ACP `speed` option and auth methods tried in order) |
+| **Last updated** | 2026-12-24 (failed tool calls and `tool_failures`, sections 1 and 1.1; Codex's approval reviewer pinned, section 5.1; Claude Code's 5.6 models; read again: Codex 0.180.0, Antigravity 1.6.3, Claude Code 2.1.357, Grok Build 1.0.119, Kimi Code 2.10.2 and pi 1.11.0, none of them run); 2026-12-16 (Cursor is Grok Build now: `successor`, sections 1 and 5.3); 2026-12-15 (every adapter brought in line with the agents' current releases, section 5: `sandboxed_commands`, `examine` beside `probe`, `inactivity`, `session_usage`, allowed commands joined with `&&`, refusals that end an ACP turn, effort for Kimi's logged-in models, Grok's streaming output); 2026-12-15 (rules in an agent's own settings, for every agent whose files Hufu can read, section 3.4: the shared classifier and readers in `own_rules`, and warnings for Codex, Grok Build, Cursor and verified ACP profiles beside Antigravity and Claude Code); 2026-12-14 (`ProbeResult::warnings` for what an agent's own settings allow that Hufu cannot narrow, shown by `hufu doctor`; headless runs below `full-access` as one layer for every agent, section 3.3: `Capabilities::command_rules` and `stops_at_approval`, `RunRequest::allowed_commands`, `RunOutcome::unfinished` continued by the runner, `DeniedAction::allow` in Hufu's terms; Antigravity `command(...)` rules in a per-run `--settings`, Claude Code `--allowedTools` rules, ACP answers by the run's allowed commands at both lower tiers, adapter programs get `add_dirs` and `allowed_commands`; `RunRequest::add_dirs` and `Capabilities::extra_dirs` for `--add-dir`); 2026-12-09 (status for 1.3, which changes no adapter; 2026-12-08: messages to a running job: `live_input`, `resume_after_stop`, the mailbox and the `redirect` cancel reason; Claude Code with streamed input, pi in RPC mode, the new `codex-app` adapter for Codex's app server; 2026-12-07: Grok Build adapter `grok-cli` and preset `grok-acp`; Cursor's move to Grok Build detected; Codex lower tiers pin `approval_policy="never"`; Claude Code Fable 5.2; ACP `speed` option and auth methods tried in order) |
 | **Related** | [Agent landscape](../research/agent-landscape.md), [Technical design](technical-design.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md), [ADR-0005](../adr/0005-explicit-permission-and-effort-mapping.md), [ADR-0009](../adr/0009-synchronous-core-and-own-protocol-clients.md) |
 
 An adapter is the only code that knows how one kind of agent is driven. This document defines what
@@ -118,6 +118,7 @@ pub struct RunOutcome {
     pub exit_code: Option<i32>,
     pub retryable: bool,
     pub touched_paths: Vec<String>,           // paths the agent said it changed
+    pub tool_failures: Vec<ToolFailure>,      // tools of MCP servers that failed: tool, error, count
     pub unfinished: Option<Unfinished>,       // no answer yet; the runner continues the turn (3.3)
 }
 
@@ -189,7 +190,9 @@ The shapes are the serialized forms of the types above. The run request carries 
 declares `extra_dirs` and `command_rules` in its capabilities (both `false` when left out); one
 whose agent ends its turn at an action that needs approval declares `stops_at_approval`, and its
 outcome may carry `unfinished` (`{"why": "refused"}`, or `{"why": "delegated", "roles": [...]}`) for
-the runner to continue (section 3.3). One whose agent runs any command in a sandbox of its own at
+the runner to continue (section 3.3). A failed `tool.call` event may carry `"detail": {"error": "..."}`,
+and the outcome `tool_failures` (`[{"tool": "server/tool", "error": "...", "count": 1}]`) for tools of
+MCP servers. One whose agent runs any command in a sandbox of its own at
 `workspace-write` may declare `sandboxed_commands` (`false` when left out), and figures that count
 for the whole session go in the outcome's `session_usage`. The request does not carry `inactivity`.
 `probe` answers for `examine` too, so it may carry `authenticated` and `warnings`; it is asked
@@ -609,9 +612,11 @@ codex exec --cd <cwd> [--add-dir <dir>]... \
   keys Hufu passes are on it. An unknown key ends the run with "unknown configuration field".
 - **Approvals are pinned.** Since Codex 0.174, `codex exec` honours the approval policy and the
   approval reviewer of the user's `config.toml`, and an `auto_review` reviewer can approve a step
-  outside the sandbox. `read-only` and `workspace-write` therefore pass
-  `-c approval_policy="never"`, the value Codex's configuration reference gives for non-interactive
-  runs, and a profile's `args` may not set `approval_policy`, `approvals_reviewer`, `sandbox_mode`,
+  outside the sandbox. Since 0.180 that reviewer is the default for OpenAI sessions when none is
+  configured. `read-only` and `workspace-write` therefore pass `-c approval_policy="never"`, the
+  value Codex's configuration reference gives for non-interactive runs and one that never reaches the
+  reviewer, and `-c approvals_reviewer="user"`. A profile's `args` may not name `--approvals-reviewer`
+  or `--remote`, nor set `approval_policy`, `approvals_reviewer`, `sandbox_mode`,
   `sandbox_workspace_write.*` or `default_permissions` with `-c`, in either spelling
   (`-c key=value`, `-ckey=value`).
 - **Own rules.** Allowed commands in `rules/*.rules`, MCP tools approved in advance and
@@ -1011,10 +1016,10 @@ claude -p --output-format stream-json --verbose [--input-format stream-json] [--
   project's own settings then do not load either.
 - Models: an alias (`best`, `fable`, `opus`, `sonnet`, `haiku`, `opus[1m]`, `sonnet[1m]`,
   `opusplan`) or a full id. `fable` is Fable 5.2 (`claude-fable-5-2`, default effort `medium`) and
-  `best` is the same as `opus`, which is Opus 5.5 everywhere. `sonnet` means an older model on
-  Amazon Bedrock and Claude Platform on AWS, and `haiku` on every cloud platform. Claude Code cannot
+  `best` is the same as `opus`, which is Opus 5.6; `sonnet` is Sonnet 5.6. On cloud platforms `haiku`
+  means an older model, and in some regions `sonnet` does. Claude Code cannot
   list models, so `hufu models` shows Hufu's copy of its model configuration page (checked
-  2026-12-15).
+  2026-12-24).
 - **Errors.** The kind of an API error decides the reason: a rate limit, a used-up plan, spend limit
   or credit balance, and an overloaded service are `rate_limited`, so a pool moves on; a failed,
   revoked or expired login is `auth_required`. A failed result without text gives its `errors`.

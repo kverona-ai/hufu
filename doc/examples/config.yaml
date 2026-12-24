@@ -130,3 +130,4 @@ retention:
   max_age: 30d
   max_jobs: 2000
   worktree_max_age: 30d   # `off` keeps worktrees of finished work; branches are always kept
+  raw_max_age: 7d         # the agents' untouched output; events and results stay for max_age

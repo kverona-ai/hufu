@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current |
-| **Last updated** | 2026-12-08 |
+| **Last updated** | 2026-12-24 |
 | **Related** | [Technical design](technical-design.md), [user guide: Freeing disk space](../guide/user-guide.md#freeing-disk-space), [ADR-0006](../adr/0006-file-based-job-store.md), [ADR-0015](../adr/0015-talking-to-a-running-job.md) |
 
 Hufu keeps everything in plain files under its home, `~/.hufu` or `$HUFU_HOME`. This page lists
@@ -21,8 +21,8 @@ Two rules hold throughout:
 
 The cleanup is `hufu prune` (and `hufu_prune`). It also runs on its own once an hour: in the
 daemon, or without one in the runner of a job that ends. `retention.max_age` (30 days),
-`retention.max_jobs` (2000) and `retention.worktree_max_age` (30 days, `off` to keep) set its
-limits.
+`retention.max_jobs` (2000), `retention.worktree_max_age` (30 days, `off` to keep) and
+`retention.raw_max_age` (7 days, `off` to keep) set its limits.
 
 ## Configuration
 
@@ -40,11 +40,11 @@ a backup of the original next to it. Those files belong to the host and are not 
 | File | Written by | Lifetime |
 |---|---|---|
 | `spec.json` | `hufu run`, `hufu_submit`, a continuation | The job's record |
-| `state.json` | The runner, as the job moves | The job's record |
+| `state.json` | The runner, as the job moves, and once a second at most while the agent works | The job's record |
 | `events.ndjson` | The runner: every normalized event | The job's record, kept whole |
 | `result.json` | The runner, once the job ends | The job's record |
 | `tally.json` | The runner, after the acceptance checks | The job's record |
-| `raw/stdout.log`, `raw/stderr.log` | The runner: the agent's own output | The job's record. At most 64 MiB each (`HUFU_RAW_LOG_LIMIT` in bytes); past that a note says so and the rest is not kept |
+| `raw/stdout.log`, `raw/stderr.log` | The runner: the agent's own output, untouched | `retention.raw_max_age` after the job ended, before the rest of its record: it is most of what a job takes on disk, and the events hold what matters of it. At most 64 MiB each (`HUFU_RAW_LOG_LIMIT` in bytes); past that a note says so and the rest is not kept |
 | `runner.log` | The runner's own output, for crashes | The job's record |
 | `children.ndjson` | The runner of a job that started helper jobs (computer use) | The job's record |
 | `cancel.request` | `hufu cancel`, `hufu_cancel` | The job's record |
@@ -59,7 +59,7 @@ but not while its worktree is still there, so that every worktree can be traced 
 (`hufu prune --worktrees` removes both). A job that is still queued with no runner and no daemon to
 start it, untouched for longer than `retention.max_age`, is ended as `abandoned` and removed one
 retention period later. A record directory that a crash left without a readable state is removed
-too.
+too, and so is a half-written `.<file>.….tmp` older than a day, here and in `run/`.
 
 ## Missions: `missions/<id>/`
 
@@ -92,8 +92,9 @@ removed brings it back from the branch.
 
 | File | Written by | Lifetime |
 |---|---|---|
-| `slots/<job>.json`, `slots/.lock` | The runner: one slot per running job, for the concurrency limits | Deleted when the job ends; a slot whose process is gone is taken over by the next job that looks |
-| `daemon.json` | The daemon: its pid and start time | Deleted when the daemon stops; ignored once its process is gone |
+| `slots/<job>.slot`, `slots/.lock` | The runner: one slot per running job, for the concurrency limits | Deleted when the job ends; one whose process is gone is deleted by the next job that looks, and by the cleanup |
+| `slots/<job>.wait` | The runner of a job that waits for a slot: its place in the queue | Deleted when the job starts or is cancelled; one whose process is gone goes like a slot |
+| `daemon.json` | The daemon: its pid and start time | Deleted when the daemon stops; ignored once its process is gone, and removed by the cleanup a day later |
 | `daemon.log` | The daemon's output | Moved to `daemon.log.1` when the daemon starts and the log is over 5 MiB; one old log is kept |
 | `daemon.stop` | `hufu daemon stop` | Deleted once the daemon has stopped, and at the next start |
 | `prune.json` | The automatic cleanup: when it last ran and what it removed | Replaced each run |

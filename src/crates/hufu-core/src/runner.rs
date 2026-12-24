@@ -13,8 +13,8 @@ use hufu_contract::mailbox::note_status;
 use hufu_contract::time::{now_rfc3339, parse_duration, parse_rfc3339};
 use hufu_contract::{
     Adapter, AdapterRegistry, CancelReason, CancelToken, Delivery, Event, EventBody, EventSink, FORMAT_VERSION,
-    Mailbox, Note, Profile, RawStream, RunOutcome, RunStatus, SessionRef, Tier, Unfinished, Usage, headless, proc,
-    reason,
+    Mailbox, Note, Profile, RawStream, RunOutcome, RunStatus, SessionRef, Tier, ToolFailure, Unfinished, Usage,
+    headless, proc, reason,
 };
 
 use crate::config::{self, Config, Home, Isolation, Route};
@@ -78,7 +78,12 @@ impl Shared<'_> {
     fn save(&self) {
         let mut state = lock(&self.state);
         state.heartbeat_at = Some(now_rfc3339());
-        let _ = store::save_state(self.home, &state);
+        // How a job ended must be on the disk; that it still runs need not be.
+        let _ = if state.state.is_terminal() {
+            store::save_state(self.home, &state)
+        } else {
+            store::save_heartbeat(self.home, &state)
+        };
     }
 
     fn update(&self, change: impl FnOnce(&mut JobState)) {
@@ -290,10 +295,11 @@ impl JobSink<'_, '_> {
 impl EventSink for JobSink<'_, '_> {
     fn emit(&self, mut body: EventBody) {
         *lock(&self.shared.last_activity) = Instant::now();
-        // The runner stopped this turn to hand the agent a message. How the agent reports that
-        // stop (agy prints status `ERROR`, error `interrupted`) is the expected end of the turn,
-        // not a failure; the next turn continues the session. The raw log keeps the report.
-        if matches!(body, EventBody::Error { .. }) && self.shared.token().reason() == Some(CancelReason::Redirect) {
+        // The runner stopped this turn: to hand the agent a message, because the requester cancelled
+        // the job, or at a time limit. How the agent reports that stop (agy prints status `ERROR`,
+        // error `interrupted`) is the expected end of the turn, not a failure of its own; the job's
+        // state says why it ended. The raw log keeps the report.
+        if matches!(body, EventBody::Error { .. }) && self.shared.token().is_cancelled() {
             return;
         }
         // An adapter that takes messages live starts its own turns; the job numbers them.
@@ -438,11 +444,12 @@ impl End {
     }
 }
 
-fn wants<'a>(config: &Config, spec: &'a JobSpec, profile: &'a Profile) -> slots::Want<'a> {
+fn wants<'a>(config: &Config, spec: &'a JobSpec, profile: &'a Profile, since: u64) -> slots::Want<'a> {
     let operator = spec.labels.contains_key(OPERATOR_LABEL);
     let own_display = spec.computer_use.as_ref().map(|p| p.route == Route::Executor).unwrap_or(false);
     slots::Want {
         job: &spec.id,
+        since,
         profile: &profile.name,
         // A computer-use step runs while its parent holds a slot; counting it would deadlock a full queue.
         counted: !operator,
@@ -453,24 +460,45 @@ fn wants<'a>(config: &Config, spec: &'a JobSpec, profile: &'a Profile) -> slots:
     }
 }
 
+/// Waits for a slot, in the order jobs were submitted. `None`: the job was cancelled first.
 fn acquire(shared: &Shared, config: &Config, spec: &JobSpec, profile: &Profile) -> Option<slots::Slot> {
-    let want = wants(config, spec, profile);
-    let mut told = false;
+    let since = parse_rfc3339(&lock(&shared.state).created_at).unwrap_or(0);
+    let want = wants(config, spec, profile, since);
+    let mut told = String::new();
     loop {
         if shared.cancelled() {
+            slots::leave(shared.home, &spec.id);
             return None;
         }
-        if let Some(slot) = slots::try_acquire(shared.home, &want) {
-            return Some(slot);
-        }
-        if !told {
-            told = true;
+        let waits = match slots::ask(shared.home, &want) {
+            slots::Turn::Go(slot) => return Some(slot),
+            slots::Turn::Wait { limit, ahead } => waiting_for(limit, ahead, &profile.name),
+        };
+        if waits != told {
             shared.update(|s| {
-                s.last_activity = Some("waiting for a free slot".into());
+                s.last_activity = Some(waits.clone());
                 s.last_activity_at = Some(now_rfc3339());
             });
+            told = waits;
         }
         std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+/// What a queued job says it waits for: the limit to change, and its place in the queue.
+fn waiting_for(limit: Option<slots::Limit>, ahead: usize, profile: &str) -> String {
+    let mut why = match limit {
+        Some(slots::Limit::Jobs(n)) => vec![format!("limits.max_concurrent_jobs is {n}")],
+        Some(slots::Limit::Profile(n)) => vec![format!("limits.per_profile.{profile} is {n}")],
+        Some(slots::Limit::Display) => vec!["another job uses the desktop".to_string()],
+        None => Vec::new(),
+    };
+    if ahead > 0 {
+        why.push(format!("{ahead} job(s) ahead"));
+    }
+    match why.is_empty() {
+        true => "waiting for a free slot".to_string(),
+        false => format!("waiting for a free slot ({})", why.join(", ")),
     }
 }
 
@@ -741,8 +769,14 @@ fn drive(shared: &Shared, sink: &JobSink, spec: &JobSpec, config: &Config, adapt
             ));
         }
     }
+    if !outcome.tool_failures.is_empty() {
+        let calls: u32 = outcome.tool_failures.iter().map(|f| f.count).sum();
+        end.warnings.push(format!("{calls} call(s) to MCP tools failed for the agent; see `tool_failures`"));
+    }
+    // Only a snapshot can hold another job's changes. Without one (a very large directory outside
+    // git) the list is what this agent itself reported.
     let other_writers =
-        if !files.is_empty() && worktree.is_none() { overlapping_writers(shared, spec) } else { Vec::new() };
+        if !files.is_empty() && before.is_some() { overlapping_writers(shared, spec) } else { Vec::new() };
     if spec.permission >= Tier::WorkspaceWrite && !other_writers.is_empty() {
         // Their changes and this job's land in one directory, and so in one change list.
         end.warnings.push(format!(
@@ -930,6 +964,7 @@ fn run_once(
 #[derive(Default)]
 struct Seen {
     denied: Vec<hufu_contract::DeniedAction>,
+    failures: Vec<ToolFailure>,
     touched: Vec<String>,
     message: Option<String>,
     session: Option<SessionRef>,
@@ -938,6 +973,9 @@ struct Seen {
 impl Seen {
     fn absorb(&mut self, o: &RunOutcome) {
         self.denied.extend(o.denied_actions.iter().cloned());
+        for failure in &o.tool_failures {
+            ToolFailure::add(&mut self.failures, failure.clone());
+        }
         for p in &o.touched_paths {
             if !self.touched.contains(p) {
                 self.touched.push(p.clone());
@@ -1096,6 +1134,7 @@ fn converse(
     }
     seen.absorb(&outcome);
     outcome.denied_actions = seen.denied;
+    outcome.tool_failures = seen.failures;
     outcome.touched_paths = seen.touched;
     // A turn still unfinished when the job ends: say why, and what would have let it through.
     match outcome.unfinished.clone() {
@@ -1222,6 +1261,7 @@ fn write_end(shared: &Shared, sink: &JobSink, spec: &JobSpec, mut end: End) -> J
         structured_output: outcome.as_ref().and_then(|o| o.structured_output.clone()),
         changes: end.changes,
         denied_actions: outcome.as_ref().map(|o| o.denied_actions.clone()).unwrap_or_default(),
+        tool_failures: outcome.as_ref().map(|o| o.tool_failures.clone()).unwrap_or_default(),
         warnings: end.warnings,
         usage: (!end.usage.is_empty()).then_some(end.usage),
         session_usage: session.as_ref().and_then(|s| end.totals.get(&s.id).cloned()),
@@ -1332,6 +1372,7 @@ fn synthesize(spec: &JobSpec, state: &JobState) -> JobResult {
         structured_output: None,
         changes: Changes::default(),
         denied_actions: Vec::new(),
+        tool_failures: Vec::new(),
         warnings: spec.warnings.clone(),
         usage: None,
         session_usage: None,
@@ -1570,6 +1611,8 @@ mod tests {
                     while !cancel.is_cancelled() {
                         std::thread::sleep(Duration::from_millis(20));
                     }
+                    // As agy does when it is stopped.
+                    sink.emit(EventBody::error("agy ended with status ERROR: interrupted"));
                     out.status = RunStatus::Cancelled;
                 }
                 "write" => {
@@ -1755,6 +1798,8 @@ mod tests {
         let state = run_job(&b.home, &Reg, &queued.id).unwrap();
         canceller.join().unwrap();
         assert_eq!(state.state, State::Cancelled);
+        let events = store::read_events(&b.home, &queued.id, 0);
+        assert!(!events.is_empty() && !events.iter().any(|e| matches!(e.body, EventBody::Error { .. })), "{events:?}");
 
         // A job nobody started is cancelled on the spot.
         let idle = submit::submit(&ctx, &task, &Options { base_dir: b.dir.clone(), hold: true, ..Options::default() })

@@ -726,13 +726,13 @@ fn parse_line(s: &mut State, sink: &dyn EventSink, line: &str) {
         "tool_execution_end" => {
             let name = text("toolName");
             let failed = v.get("isError").and_then(Value::as_bool).unwrap_or(false);
-            s.c.tool(
-                sink,
-                text("toolCallId"),
-                common::tool_kind(name),
-                name,
-                if failed { "failed" } else { "completed" },
-            );
+            let (id, kind) = (text("toolCallId"), common::tool_kind(name));
+            if failed {
+                let said = common::text_of(v.pointer("/result/content").unwrap_or(&Value::Null));
+                s.c.tool_failed(sink, id, kind, name, &said);
+            } else {
+                s.c.tool(sink, id, kind, name, "completed");
+            }
             let input = s.c.calls.remove(text("toolCallId"));
             if !failed && let Some(path) = input.as_ref().and_then(|i| i.get("path")).and_then(Value::as_str) {
                 s.c.touch(path);
@@ -857,6 +857,15 @@ mod tests {
         assert_eq!((s.c.usage.total_tokens, s.c.usage.reasoning_tokens), (Some(1015), Some(3)));
         assert_eq!(s.c.touched, ["a.rs"]);
         assert_eq!(s.stop.as_deref(), Some("length"));
+    }
+
+    #[test]
+    fn a_failed_tool_says_why() {
+        let sink = Memory::default();
+        let mut s = State::default();
+        let line = r#"{"type":"tool_execution_end","toolCallId":"c","toolName":"read","result":{"content":[{"type":"text","text":"ENOENT: no such file"}]},"isError":true}"#;
+        parse_line(&mut s, &sink, line);
+        assert_eq!(sink.events.lock().unwrap()[0].summary(), "read read [failed]: ENOENT: no such file");
     }
 
     #[test]

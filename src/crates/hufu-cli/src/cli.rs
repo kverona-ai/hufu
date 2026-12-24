@@ -287,6 +287,10 @@ pub struct PruneArgs {
     /// retention.worktree_max_age. Branches are kept.
     #[arg(long = "worktrees-older-than", value_name = "AGE")]
     pub worktrees_older_than: Option<String>,
+    /// Remove the untouched agent output (`hufu logs --raw`) of jobs that finished longer ago than
+    /// this, or `off` to keep it. Default: retention.raw_max_age. Events and results stay.
+    #[arg(long = "raw-older-than", value_name = "AGE")]
+    pub raw_older_than: Option<String>,
     /// Also remove the worktree of every record this run removes, however recently it was used.
     /// Branches are kept.
     #[arg(long)]

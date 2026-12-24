@@ -83,12 +83,8 @@ impl Adapter for CodexApp {
         }
         // The tier is also the server's default, so a thread is never looser than the job even if
         // the per-thread settings below were ignored.
-        a.extend([
-            "-c".into(),
-            format!("sandbox_mode=\"{}\"", sandbox(req.permission)),
-            "-c".into(),
-            "approval_policy=\"never\"".into(),
-        ]);
+        a.extend(["-c".into(), format!("sandbox_mode=\"{}\"", sandbox(req.permission))]);
+        a.extend(codex_cli::no_approvals());
         a.push("app-server".into());
         a.extend(profile.args.iter().cloned());
         Ok(plan)

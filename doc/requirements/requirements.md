@@ -218,7 +218,7 @@ theme a requirement belongs to; all of them are in Hufu 0.1 and later.
 | FR-43 | Every command supports `--json` with a documented, versioned output shape | P0 | M1 |
 | FR-44 | Exit codes are documented and stable | P0 | M1 |
 | FR-45 | An MCP server (`hufu mcp`) exposing submit, status, result, logs, wait, cancel and resume. Submit returns a job id immediately | P1 | M4 |
-| FR-46 | An optional long-running daemon that starts queued jobs in order, restarts lost jobs whose retry policy allows it, and prunes. Limits hold without it. It can run under launchd, systemd or a scheduled task | P1 | M4 |
+| FR-46 | An optional long-running daemon that starts queued jobs, restarts lost jobs whose retry policy allows it, and prunes. Limits and the order of submission hold without it. It can run under launchd, systemd or a scheduled task | P1 | M4 |
 | FR-47 | Configuration in a global file and an optional per-project file, with the project overriding the global | P0 | M1 |
 | FR-58 | The MCP server also exposes missions (start, status, pause, resume, abort), the agent list and the health check | P1 | M4 |
 | FR-59 | Hufu can be configured through MCP tools: roles, limits and any other key, profiles, pools, the first configuration and host registration. A change is validated against the whole configuration before it is written; an invalid one changes nothing | P0 | M4 |

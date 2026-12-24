@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Research snapshot, refreshed on 2026-12-15 for the agents' current releases, with Claude Code's MCP background tasks for 1.3 (section 3.11); the flags each adapter passes are in the [adapter contract](../technical/adapter-contract.md) |
-| **Verified on** | 2026-12-15 against vendor documentation, release notes and, where it is public, source code: Codex 0.177.4, Claude Code 2.1.347, Antigravity 1.5.31, Grok Build 1.0.112 and 2.0.21, Cursor 2026.12.14, Kimi Code 2.10.0, pi 1.10.0, ACP v1.25.0, MCP 2026-07-28. Codex, Antigravity (print and ACP mode) and Claude Code's flags were tried on the installed programs, Claude Code without a model run; of Grok 1.0.112 only the flags were checked. Grok 2.x, Cursor, Kimi Code and pi were not run. 2026-12-09 for Claude Code's MCP background tasks (section 3.11), against its MCP documentation and changelog, the tasks extension's specification and the Claude Code 2.1.337 binary bundled with the Claude desktop app; 2026-12-08 for messages while an agent works (section 3.10), against the newest documentation and changelogs (Antigravity 1.5.26, Kimi Code 2.9.1) and the open protocol sources; 2026-12-07, against vendor documentation and changelogs (Codex 0.174.0, Claude Code 2.1.337, Antigravity 1.5.20, Kimi Code 2.9.0, pi 1.8.0, Grok Build 2.x). On 2026-11-20, on one macOS machine, the installed CLIs were asked for `--version`, `--help` and their model lists only: Codex 0.170.0, Claude Code 2.1.328, Antigravity 1.5.12. Kimi Code, pi, Cursor and Grok Build 2.x were not installed there. On 2026-12-07 the maintainer verified every adapter against the real, logged-in agents on their own Mac (section 6), and Hufu's job logs there showed Antigravity 1.5.25's `stream-json` output |
+| **Status** | Research snapshot, refreshed on 2026-12-24 for the agents' current releases, with Claude Code's MCP background tasks for 1.3 (section 3.11); the flags each adapter passes are in the [adapter contract](../technical/adapter-contract.md) |
+| **Verified on** | 2026-12-24, read and not run: Codex 0.180.0 (release notes and source), Claude Code 2.1.357, Antigravity 1.6.3, Grok Build 1.0.119, Kimi Code 2.10.2 and pi 1.11.0 (changelogs and documentation); 2026-12-15 against vendor documentation, release notes and, where it is public, source code: Codex 0.177.4, Claude Code 2.1.347, Antigravity 1.5.31, Grok Build 1.0.112 and 2.0.21, Cursor 2026.12.14, Kimi Code 2.10.0, pi 1.10.0, ACP v1.25.0, MCP 2026-07-28. Codex, Antigravity (print and ACP mode) and Claude Code's flags were tried on the installed programs, Claude Code without a model run; of Grok 1.0.112 only the flags were checked. Grok 2.x, Cursor, Kimi Code and pi were not run. 2026-12-09 for Claude Code's MCP background tasks (section 3.11), against its MCP documentation and changelog, the tasks extension's specification and the Claude Code 2.1.337 binary bundled with the Claude desktop app; 2026-12-08 for messages while an agent works (section 3.10), against the newest documentation and changelogs (Antigravity 1.5.26, Kimi Code 2.9.1) and the open protocol sources; 2026-12-07, against vendor documentation and changelogs (Codex 0.174.0, Claude Code 2.1.337, Antigravity 1.5.20, Kimi Code 2.9.0, pi 1.8.0, Grok Build 2.x). On 2026-11-20, on one macOS machine, the installed CLIs were asked for `--version`, `--help` and their model lists only: Codex 0.170.0, Claude Code 2.1.328, Antigravity 1.5.12. Kimi Code, pi, Cursor and Grok Build 2.x were not installed there. On 2026-12-07 the maintainer verified every adapter against the real, logged-in agents on their own Mac (section 6), and Hufu's job logs there showed Antigravity 1.5.25's `stream-json` output |
 | **Feeds into** | [Requirements](../requirements/requirements.md), [Adapter contract](../technical/adapter-contract.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md) |
 
 Hufu drives other coding agents as subprocesses. This document records what each target agent
@@ -98,7 +98,14 @@ several, alongside workspace isolation (see [Architecture, section 8](../archite
 Source: `learn.chatgpt.com/docs/non-interactive-mode`, `…/models`, `…/developer-commands`,
 `…/config-file/config-reference` and `…/changelog?type=codex-cli` (the former
 `developers.openai.com/codex/*` pages redirect here), the release notes, and the `codex-rs` sources
-at 0.177.4. Latest release 0.177.4 (2026-12-12). Evidence ✅ unless marked.
+at 0.177.4 and 0.180.0. Latest release 0.180.0 (2026-12-23). Evidence ✅ unless marked.
+
+- **Changes 0.179.0 to 0.180.0 that matter to Hufu.** `codex exec` gained flags of its own, among
+  them `--effort`, `--verbosity`, `--approvals-reviewer` and `--remote`; `-c model_reasoning_effort`
+  still works, on older versions too, so Hufu keeps it. The automatic approval reviewer is the default
+  for OpenAI sessions that configure none. In the source it is asked only under the policies
+  `on-request` and `granular`, not under `never`, which Hufu pins; Hufu also pins the reviewer to
+  `user`. `mcp_tool_call` items report progress on `item.updated`.
 
 - **Changes 0.175 to 0.177.4 that matter to Hufu.** `-c/--config` is deprecated (0.175) and accepts
   a fixed list of keys; any other key ends the run with "unknown configuration field". Every key
@@ -231,7 +238,17 @@ covers Grok Build. What follows describes Cursor's own CLI as it was on 2026-11-
 
 Source: `antigravity.google/docs/cli/headless`, `…/docs/models?app=cli`,
 `…/docs/cli/commands/effort`, the CLI changelog, and `agy --help` 🖥 (version 1.5.31). Latest release
-1.5.31 (2026-12-15). Evidence ✅ unless marked.
+1.6.3. Evidence ✅ unless marked.
+
+- **Changes 1.5.32 to 1.6.3 that matter to Hufu.** An `ask` rule of the user now always beats an
+  `allow` rule (1.6.2), so a command the user wants to be asked about is refused in a headless run even
+  when Hufu allows it. An MCP tool is allowed with `mcp(<server>/<tool>)` (1.6.2). Up to 16 tool calls
+  run at once (1.6.2). `agy -p` no longer keeps background tasks and pipes open at its end (1.6.1), and
+  several hangs of print mode were fixed (1.6.2). Errors say whether a retry can help, and an
+  unavailable model, TLS and time-out errors are named clearly (1.6.3).
+- **MCP tools** are all called through one tool, `call_mcp_tool`, whose parameters name the server and
+  the tool (`ServerName`, `ToolName`) 🖥. A server that did not start or a tool it does not offer
+  fails that step with the reason in `tool_info.error.message`; the turn goes on 🖥.
 
 - **Changes 1.5.21 to 1.5.31 that matter to Hufu.** Before 1.5.24 every start of `agy -p` could
   resume an unrelated interrupted conversation in the background, and `agy acp` until 1.5.28, so
@@ -317,7 +334,10 @@ subscription accounts.
 
 Source: the Kimi Code documentation under `www.kimi.com/code/docs/en/` (command reference,
 configuration files, environment variables, models, changelog) and the source at tag 2.10.0. Latest
-release 2.10.0 (2026-12-10). Not run. Evidence ✅ unless marked.
+release with notes 2.10.2. Not run. Evidence ✅ unless marked.
+
+- **Changes 2.10.1 and 2.10.2.** Fixes for context compaction and background commands; a changed MCP
+  configuration applies by itself. Print mode did not change.
 
 - **Changes 2.9.1 and 2.10.0.** Over ACP, MCP servers and background commands are stopped on exit,
   and a cancel right after a prompt works (2.10.0). No flag and no exit code that Hufu uses changed.
@@ -369,8 +389,11 @@ release 2.10.0 (2026-12-10). Not run. Evidence ✅ unless marked.
 ### 3.6 pi
 
 Source: `docs.pi.dev/latest` (CLI, providers, JSON events, environment variables, quickstart) and
-`pi.dev/changelog`, and the source at tag 1.10.0. Latest release 1.10.0 (2026-12-11). Not run.
+`pi.dev/changelog`, and the source at tag 1.10.0. Latest release 1.11.0 (2026-12-21). Not run.
 Evidence ✅.
+
+- **Changes in 1.11.0.** Claude Opus 5.6 and Sonnet 5.6 with the levels `low` to `max`, and fixes for
+  tool paths. The flags Hufu passes did not change.
 
 - **Changes 1.9.0 to 1.10.0.** New provider `google-ai-ultra`, a plan login without an API key
   (1.9.0); GPT-6.3 Astra on `openai` and `openai-codex`, without the levels `off` and `minimal`
@@ -419,8 +442,14 @@ so one adapter covers OpenRouter, DeepSeek, Z.ai's and Kimi's coding plans, and 
 ### 3.7 Claude Code
 
 Source: `code.claude.com/docs/en/cli-reference`, `…/headless`, `…/model-config`, `…/changelog`,
-and `claude --help` 🖥 (version 2.1.347). Latest release 2.1.347 (2026-12-14). Evidence ✅ unless
+and `claude --help` 🖥 (version 2.1.347). Latest release 2.1.357. Evidence ✅ unless
 marked.
+
+- **Changes 2.1.348 to 2.1.357 that matter to Hufu.** Opus 5.6 and Sonnet 5.6 (`claude-opus-5-6`,
+  `claude-sonnet-5-6`, default effort `medium`) are what `opus`, `best` and `sonnet` mean now. A chat
+  started on a Claude plan needs `--allow-account-switch` or `--fork-session` to go on with a Console
+  API key (2.1.348). Print mode ends subagents that still work ten minutes after the answer and says so
+  on stderr.
 
 - **Changes 2.1.338 to 2.1.347 that matter to Hufu.** Accept-edits mode asks before every `mv`, so a
   headless run needs an allow rule for it (2.1.340; two documentation pages still list `mv` as
@@ -449,19 +478,18 @@ marked.
   read-only runs. "Yes, don't ask again" saves a rule in the repository's
   `.claude/settings.local.json`, and print mode applies it.
 - **Models.** `--model` takes an alias (`default`, `best`, `fable`, `opus`, `sonnet`, `haiku`,
-  `opus[1m]`, `sonnet[1m]`, `opusplan`) or a full id such as `claude-opus-5-5`, `claude-haiku-5-5`
-  or `claude-fable-5-2`. On the Anthropic API `opus`, `sonnet` and `haiku` are the 5.5 models and
-  `default` is Opus 5.5 on every plan (Sonnet 5.5 on Microsoft Foundry); `best` is the same as
-  `opus` (until 2026-11 it meant Fable where the account had it). On cloud platforms `opus` is Opus
-  5.5 as well, `sonnet` is an older model on Amazon Bedrock and Claude Platform on AWS only, and
-  `haiku` is an older one on all of them. When a request is refused, Claude Code may go on with
+  `opus[1m]`, `sonnet[1m]`, `opusplan`) or a full id such as `claude-opus-5-6`, `claude-haiku-5-5`
+  or `claude-fable-5-2`. On the Anthropic API `opus` is Opus 5.6, `sonnet` Sonnet 5.6 and `haiku`
+  Haiku 5.5. `default` is Opus 5.6 (Opus 5.5 on Enterprise, Sonnet 5.6 on Microsoft Foundry); `best`
+  is the same as `opus` (until 2026-11 it meant Fable where the account had it). On cloud platforms
+  `haiku` is an older model, and in some regions `sonnet` is. When a request is refused, Claude Code may go on with
   another model and reports it (`model_refusal_fallback`). Claude Code has **no command that lists
   models**, so `hufu models` shows Hufu's copy of the model configuration page. `--fallback-model`
   takes a comma-separated list.
 - **Effort.** `--effort low | medium | high | xhigh | max | ultracode` (`ultracode` is `xhigh` with
-  ultracode on, 2.1.203 or later). Fable 5.2 and 5.1, Opus 5.5, Sonnet 5.5, Haiku 5.5, Opus 5, Sonnet 5,
+  ultracode on, 2.1.203 or later). Fable 5.2 and 5.1, Opus and Sonnet 5.6 and 5.5, Haiku 5.5, Opus 5, Sonnet 5,
   Opus 4.8 and 4.7 have all five levels; Opus 4.6 and Sonnet 4.6 have no `xhigh`. A missing level
-  falls back to the highest one below it. Defaults: `medium` for Fable 5.2 and the 5.5 models,
+  falls back to the highest one below it. Defaults: `medium` for Fable 5.2 and the 5.5 and 5.6 models,
   `xhigh` for Opus 4.7, `high` for most others.
 - `--resume <id>`, `--json-schema`, `--mcp-config`, `--strict-mcp-config`, `--add-dir`,
   `--max-turns`, `--max-budget-usd`, `--no-session-persistence`, `--worktree`, `--bare`. There is
@@ -495,7 +523,8 @@ and commands, permissions, sandbox, settings reference, MCP servers, enterprise,
 guide shipped with the CLI (`docs/user-guide` in `GROK_HOME`), the public source of 2026-09-29 and
 the Cursor forum's announcement, read on 2026-12-07 and 2026-12-15. Evidence ✅ unless marked.
 
-- **Two lines are maintained**: the classic 1.x (1.0.112, 2026-12-12) and the unified 2.x (2.0.21).
+- **Two lines are maintained**: the classic 1.x (1.0.119, 2026-12-22) and the unified 2.x. The notes for 1.0.113 to 1.0.119 change
+  nothing in headless runs.
   `grok update --channel unified` switches from the first to the second. The flags Hufu passes were
   checked on 1.0.112 🖥; 2.x was not run.
 
@@ -697,6 +726,14 @@ The 2026-12-15 refresh corrected these points:
 | An ACP login method that is not `terminal` needs nobody | Some open a browser, or replace the saved login | Only methods known to need nobody are called |
 | An ACP agent goes on after a rejected request | OpenCode, Grok and Qwen Code end the turn | The turn is reported unfinished, and the runner continues the session |
 | pi's only tool that reads is `read` | `grep`, `find` and `ls` read as well | Read-only jobs can search and list |
+
+The 2026-12-24 refresh corrected these points:
+
+| Earlier statement | What the sources say now | Consequence |
+|---|---|---|
+| A Codex reviewer answers only where `config.toml` names one | Since 0.180 it is the default for OpenAI sessions | The lower tiers pin `approvals_reviewer="user"` beside `approval_policy="never"` |
+| Claude Code's `opus` and `sonnet` are the 5.5 models | They are Opus 5.6 and Sonnet 5.6 | Hufu's copy of the model page updated |
+| A failed MCP tool shows in `agy`'s stream as `call_mcp_tool` | The step's parameters name server and tool, its error says why 🖥 | Every adapter titles such a call `mcp: server/tool` and passes the reason on; the result lists it under `tool_failures` |
 
 ## 5. Implications for Hufu
 

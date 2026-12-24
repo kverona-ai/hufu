@@ -187,6 +187,13 @@ pub fn result(r: &JobResult, max_chars: Option<usize>) {
             println!("{} {} {}", d.kind, d.tool, d.detail);
         }
     }
+    if !r.tool_failures.is_empty() {
+        println!("\n--- MCP tools that failed for the agent ---");
+        for f in &r.tool_failures {
+            let times = if f.count > 1 { format!(" ({} times)", f.count) } else { String::new() };
+            println!("{}{times}: {}", f.tool, f.error);
+        }
+    }
     if !r.tally.is_empty() {
         println!("\n--- tally ---");
         for t in &r.tally {
@@ -446,12 +453,15 @@ pub fn prune(r: &PruneReport) {
             r.abandoned.join(", ")
         );
     }
+    if !r.removed_raw.is_empty() {
+        println!("{verb} the raw agent output of {} job(s); their events and results stay", r.removed_raw.len());
+    }
     for path in &r.removed_leftovers {
         println!("  leftover {path}");
     }
     println!(
-        "limits: worktrees unused for {}, records older than {}, at most {} finished jobs",
-        r.limits.worktrees, r.limits.records, r.limits.keep_jobs
+        "limits: worktrees unused for {}, records older than {}, at most {} finished jobs, raw output older than {}",
+        r.limits.worktrees, r.limits.records, r.limits.keep_jobs, r.limits.raw
     );
     if !r.saved_worktrees.is_empty() {
         println!(
@@ -467,12 +477,13 @@ pub fn prune(r: &PruneReport) {
     }
     if let Some(d) = &r.disk {
         println!(
-            "Hufu {} {} in {}: worktrees {}, jobs {}, missions {}, other {}",
+            "Hufu {} {} in {}: worktrees {}, jobs {} (raw agent output {}), missions {}, other {}",
             if r.dry_run { "uses" } else { "now uses" },
             human_bytes(d.total_bytes),
             d.home,
             human_bytes(d.worktrees_bytes),
             human_bytes(d.jobs_bytes),
+            human_bytes(d.raw_bytes),
             human_bytes(d.missions_bytes),
             human_bytes(d.other_bytes)
         );
