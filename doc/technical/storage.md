@@ -46,6 +46,7 @@ a backup of the original next to it. Those files belong to the host and are not 
 | `tally.json` | The runner, after the acceptance checks | The job's record |
 | `raw/stdout.log`, `raw/stderr.log` | The runner: the agent's own output, untouched | `retention.raw_max_age` after the job ended, before the rest of its record: it is most of what a job takes on disk, and the events hold what matters of it. At most 64 MiB each (`HUFU_RAW_LOG_LIMIT` in bytes); past that a note says so and the rest is not kept |
 | `runner.log` | The runner's own output, for crashes | The job's record |
+| `runner.lock` | Empty: the runner holds a lock on it while it runs, which tells a live runner from a dead one | The job's record |
 | `children.ndjson` | The runner of a job that started helper jobs (computer use) | The job's record |
 | `cancel.request` | `hufu cancel`, `hufu_cancel` | The job's record |
 | `output-schema.json`, `last-message.txt` | Adapters that hand these to their agent as files | Replaced on each attempt; the job's record |
@@ -69,6 +70,7 @@ too, and so is a half-written `.<file>.….tmp` older than a day, here and in `r
 | `plan.json` | The driver, once a plan is accepted | The mission's record |
 | `ledger.ndjson` | The driver: every step and verdict | The mission's record |
 | `report.md` | The driver, when the mission ends | The mission's record |
+| `driver.lock` | Empty: the driver holds a lock on it while it runs | The mission's record |
 | `driver.log` | The driver's own output | The mission's record |
 | `caller-plan.json`, `caller-review-<task>.json` | `hufu mission answer`, `hufu_mission_answer` | Deleted by the driver once the answer has taken effect |
 | `pause.request` | `hufu mission pause`, `hufu_mission_pause` | Deleted when the mission is resumed or its driver starts again; otherwise the mission's record |

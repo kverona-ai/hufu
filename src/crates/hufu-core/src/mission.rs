@@ -768,7 +768,7 @@ pub fn check_plan(plan: &Plan, mission: &Mission, ctx: &Context) -> Vec<String> 
                     let ok = p.acceptance_commands.iter().any(|prefix| {
                         command.trim() == prefix.trim() || command.trim().starts_with(&format!("{} ", prefix.trim()))
                     });
-                    let chained = ["&&", "||", ";", "|", "`", "$(", ">", "<", "\n"].iter().any(|t| command.contains(t));
+                    let chained = ["&", ";", "|", "`", "$(", ">", "<", "\n", "\r"].iter().any(|t| command.contains(t));
                     if !ok || chained {
                         errors.push(format!(
                             "{at}: acceptance command `{command}` is not allowed; a command must start with one of [{}] and must not chain or redirect",
@@ -784,11 +784,12 @@ pub fn check_plan(plan: &Plan, mission: &Mission, ctx: &Context) -> Vec<String> 
             errors.push(format!("{at}: {e}"));
         }
         // The same validation a task gets on `hufu run`.
-        let spec = task_spec(mission, task, None);
+        let spec = task_spec(mission, task, None, ctx.config);
         let opts = Options {
             base_dir: PathBuf::from(&mission.workdir),
             mission: Some(mission.id.clone()),
             max_tier: Some(p.max_tier),
+            check_only: true,
             ..Options::default()
         };
         if let Err(e) = submit::prepare(ctx, &spec, &opts) {
@@ -827,7 +828,26 @@ pub fn check_plan(plan: &Plan, mission: &Mission, ctx: &Context) -> Vec<String> 
     errors
 }
 
-fn task_spec(mission: &Mission, task: &PlanTask, follow_up: Option<(&str, Option<&JobResult>)>) -> TaskSpec {
+/// The tier a task of a plan runs at: its own, else that of its profile, or of any member of its
+/// pool, else the default.
+fn tier_of(task: &PlanTask, config: &Config) -> Tier {
+    let named = match (task.permission, config.agent(&task.agent)) {
+        (Some(tier), _) => return tier,
+        (None, Ok(AgentRef::Profile(p))) => p.permission,
+        (None, Ok(AgentRef::Pool { members, .. })) => {
+            members.iter().map(|m| m.permission.unwrap_or(config.defaults.permission)).max()
+        }
+        (None, Err(_)) => None,
+    };
+    named.unwrap_or(config.defaults.permission)
+}
+
+fn task_spec(
+    mission: &Mission,
+    task: &PlanTask,
+    follow_up: Option<(&str, Option<&JobResult>)>,
+    config: &Config,
+) -> TaskSpec {
     let mut prompt = task.prompt.clone();
     if let Some((feedback, previous)) = follow_up {
         prompt.push_str("\n\n## A reviewer looked at the previous attempt and asks for changes\n");
@@ -837,7 +857,7 @@ fn task_spec(mission: &Mission, task: &PlanTask, follow_up: Option<(&str, Option
             prompt.push_str(&clip(message, 3000));
         }
     }
-    let writes = task.permission.map(|t| t >= Tier::WorkspaceWrite).unwrap_or(false);
+    let writes = tier_of(task, config) >= Tier::WorkspaceWrite;
     let mut acceptance = task.acceptance.clone();
     if writes {
         acceptance.extend(mission.policy.acceptance.iter().cloned());
@@ -1169,7 +1189,12 @@ impl Driver<'_> {
         let id = match started {
             Some(id) => id,
             None => {
-                let spec = task_spec(&self.mission, task, follow_up.as_ref().map(|(f, r)| (f.as_str(), r.as_ref())));
+                let spec = task_spec(
+                    &self.mission,
+                    task,
+                    follow_up.as_ref().map(|(f, r)| (f.as_str(), r.as_ref())),
+                    self.ctx.config,
+                );
                 let opts = Options {
                     base_dir: PathBuf::from(&self.mission.workdir),
                     mission: Some(self.mission.id.clone()),
@@ -1212,8 +1237,13 @@ impl Driver<'_> {
                     let Some(job) = self.mission.tasks[index].jobs.last().cloned() else {
                         continue;
                     };
-                    let Ok(state) = store::load_state(self.home(), &job) else {
-                        continue;
+                    let state = match store::load_state(self.home(), &job) {
+                        Ok(state) => state,
+                        Err(_) if self.home().job(&job).join("state.json").exists() => continue,
+                        Err(_) => {
+                            self.settle(index, TaskState::Failed, Some(format!("the record of job {job} is gone")));
+                            continue;
+                        }
                     };
                     if !state.state.is_terminal() {
                         continue;
@@ -1470,14 +1500,32 @@ impl Driver<'_> {
     }
 }
 
+/// The lock a mission's driver holds while it runs.
+fn driver_lock(home: &Home, id: &str) -> PathBuf {
+    file(home, id, "driver.lock")
+}
+
+/// Whether a process drives the mission now.
+pub fn driven(home: &Home, mission: &Mission) -> bool {
+    mission.state != MissionState::Paused
+        && mission.driver_pid.is_some_and(|pid| store::holder_alive(&driver_lock(home, &mission.id), pid))
+}
+
 /// Runs a mission until it ends or is paused. This is the body of `hufu __mission <id>`.
 pub fn run(home: &Home, config: &Config, adapters: &dyn AdapterRegistry, id: &str, start: Starter) -> Result<Mission> {
+    let taken = |by: String| HufuError::usage(format!("mission `{id}` already has a driver{by}"));
+    // Held until the driver returns. Where the file system has no locks, the process id has to do.
+    let only = match store::hold(&driver_lock(home, id)) {
+        Ok(Some(held)) => Some(held),
+        Ok(None) => return Err(taken(String::new())),
+        Err(_) => None,
+    };
     let mut mission = load(home, id)?;
     if mission.state.is_terminal() {
         return Ok(mission);
     }
     let me = std::process::id();
-    if let Some(pid) = mission.driver_pid {
+    if let Some(pid) = mission.driver_pid.filter(|_| only.is_none()) {
         let fresh = mission
             .heartbeat_at
             .as_deref()
@@ -1485,7 +1533,7 @@ pub fn run(home: &Home, config: &Config, adapters: &dyn AdapterRegistry, id: &st
             .map(|t| hufu_contract::time::now_ms().saturating_sub(t) < 30_000)
             .unwrap_or(false);
         if pid != me && proc::pid_alive(pid) && fresh {
-            return Err(HufuError::usage(format!("mission `{id}` already has a driver (pid {pid})")));
+            return Err(taken(format!(" (pid {pid})")));
         }
     }
     mission.driver_pid = Some(me);
@@ -1583,7 +1631,7 @@ pub fn resume(home: &Home, id: &str) -> Result<()> {
     if mission.state.is_terminal() {
         return Err(HufuError::usage(format!("mission `{id}` has already ended ({})", mission.state.as_str())));
     }
-    if mission.state != MissionState::Paused && mission.driver_pid.map(proc::pid_alive).unwrap_or(false) {
+    if driven(home, &mission) {
         return Err(HufuError::usage(format!("mission `{id}` is already being driven")));
     }
     let _ = std::fs::remove_file(file(home, id, "pause.request"));
@@ -1603,8 +1651,7 @@ pub fn abort(home: &Home, id: &str) -> Result<Mission> {
     }
     let path = file(home, id, "abort.request");
     std::fs::write(&path, now_rfc3339()).at(&path)?;
-    let driver_alive = mission.driver_pid.map(proc::pid_alive).unwrap_or(false);
-    if !driver_alive {
+    if !driven(home, &mission) {
         // Nobody is driving it: end it here.
         for task in &mission.tasks {
             for job in task.jobs.last().into_iter().chain(task.reviews.last()) {
@@ -1809,14 +1856,14 @@ pub fn answer_review(
 }
 
 /// What the caller should know after answering, when the answer will not be taken up at once.
-pub fn answer_note(mission: &Mission) -> Option<String> {
+pub fn answer_note(home: &Home, mission: &Mission) -> Option<String> {
     if mission.state == MissionState::Paused {
         return Some(format!(
             "the mission is paused; it takes the answer up once it is resumed (hufu_mission_resume, or: hufu mission resume {})",
             mission.id
         ));
     }
-    if mission.driver_pid.map(|pid| !proc::pid_alive(pid)).unwrap_or(false) {
+    if mission.driver_pid.is_some() && !driven(home, mission) {
         return Some(format!(
             "the mission's driver has stopped, for example after a restart; continue it with hufu_mission_resume, or: hufu mission resume {}",
             mission.id

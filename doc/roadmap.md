@@ -251,6 +251,9 @@ install scripts and `hufu update` now serve it.
 | Less work in the background: an idle daemon reads only live jobs, `hufu run --wait` reads each event once, and a running job's heartbeat no longer flushes the whole disk cache on macOS | With 2,000 finished jobs an idle daemon went from about 9% of a core to under 1% |
 | Stopping a job no longer logs the agent's own "interrupted" as an error | |
 | Codex 0.180: the approval reviewer is pinned as well as the approval policy. Claude Code: Opus 5.6 and Sonnet 5.6 | [Agent landscape](research/agent-landscape.md), 2026-12-24 |
+| A full code and behaviour review: checks required for a mission also hold where the plan leaves the tier open; an advisor's check cannot put a second command behind `&`; terminals and agents are refused for computer use by path and bundle id too | |
+| Lost and waiting jobs: a restarted job goes on in its worktree and keeps its attempt count, a process id that was given out again no longer keeps a job, its slot or a mission alive, a computer-use step no longer waits for its own job behind a full queue, and whoever waits for a job starts it when the daemon went away | [Technical design, sections 8 and 14](technical/technical-design.md#8-runner-mechanics) |
+| `hufu setup` leaves a file it cannot read alone, keeps its permissions and follows a link; cancelling reaches acceptance commands; `--dry-run` takes no turn in a round-robin pool; a prompt too long for the command line says so | |
 
 ## Later
 

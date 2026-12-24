@@ -98,10 +98,29 @@ pub fn generic_snippet(exe: &Path) -> String {
     serde_json::to_string_pretty(&json!({"mcpServers": {"hufu": server_entry(exe)}})).unwrap_or_default()
 }
 
+/// An agent's settings file, or nothing when there is none yet. A file that is there and cannot be
+/// read is an error: writing would replace what it holds.
+fn read_settings(path: &Path) -> std::io::Result<String> {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        other => other,
+    }
+}
+
+fn unreadable(host: &str, path: &Path, e: &std::io::Error) -> SetupAction {
+    SetupAction {
+        host: host.into(),
+        action: "failed",
+        path: Some(path.display().to_string()),
+        detail: format!("the file cannot be read ({e}); nothing was changed"),
+    }
+}
+
 /// Adds or removes `mcpServers.hufu` in a JSON file, keeping everything else.
 fn json_file(host: &str, path: &Path, opts: &SetupOptions) -> SetupAction {
     let shown = Some(path.display().to_string());
-    let mut doc: Value = match std::fs::read_to_string(path) {
+    let mut doc: Value = match read_settings(path) {
+        Err(e) => return unreadable(host, path, &e),
         Ok(text) if text.trim().is_empty() => json!({}),
         Ok(text) => match serde_json::from_str(&text) {
             Ok(v) => v,
@@ -117,7 +136,6 @@ fn json_file(host: &str, path: &Path, opts: &SetupOptions) -> SetupAction {
                 };
             }
         },
-        Err(_) => json!({}),
     };
     if !doc.is_object() {
         return SetupAction {
@@ -170,7 +188,7 @@ fn json_file(host: &str, path: &Path, opts: &SetupOptions) -> SetupAction {
         let _ = std::fs::create_dir_all(parent);
     }
     backup(path);
-    match store::write_atomic(path, text.as_bytes()) {
+    match store::write_user_file(path, text.as_bytes()) {
         Ok(()) => SetupAction {
             host: host.into(),
             action: if opts.remove { "removed" } else { "registered" },
@@ -194,7 +212,10 @@ fn mcp_toml(host: &str, path: &Path, opts: &SetupOptions) -> SetupAction {
     let host = host.to_string();
     let agent = if host == "grok" { "Grok Build" } else { "Codex" };
     let shown = Some(path.display().to_string());
-    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let text = match read_settings(path) {
+        Ok(text) => text,
+        Err(e) => return unreadable(&host, path, &e),
+    };
     let block = format!(
         "{BEGIN}\n[mcp_servers.hufu]\ncommand = {}\nargs = [\"mcp\"]\n{END}\n",
         toml_string(&opts.exe.display().to_string())
@@ -234,7 +255,7 @@ fn mcp_toml(host: &str, path: &Path, opts: &SetupOptions) -> SetupAction {
         let _ = std::fs::create_dir_all(parent);
     }
     backup(path);
-    match store::write_atomic(path, next.as_bytes()) {
+    match store::write_user_file(path, next.as_bytes()) {
         Ok(()) => SetupAction {
             host,
             action: if opts.remove { "removed" } else { "registered" },

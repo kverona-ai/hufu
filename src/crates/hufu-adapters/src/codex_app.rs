@@ -117,6 +117,7 @@ impl Adapter for CodexApp {
             sink.emit(EventBody::warning(note.clone()));
         }
         let mut s = Session::new(req, sink);
+        s.c = Collected::for_run(req, self.capabilities(profile));
         let mailbox = req.mailbox.clone().unwrap_or_default();
         s.drive(&mut p, cancel, &mailbox);
         let ended = p.finish(cancel);

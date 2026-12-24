@@ -130,7 +130,10 @@ fn watchdog(shared: &Shared, sink: &JobSink) {
     let mut last_save = Instant::now();
     while !shared.done.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(150));
-        if !shared.cancelled() && store::cancel_requested(shared.home, shared.id) {
+        // A job whose directory was removed can take no cancel and give no result any more.
+        if !shared.cancelled()
+            && (store::cancel_requested(shared.home, shared.id) || store::is_gone(shared.home, shared.id))
+        {
             shared.user_cancelled.store(true, Ordering::SeqCst);
             shared.token().cancel(CancelReason::User);
             for child in store::children_of(shared.home, shared.id) {
@@ -511,18 +514,27 @@ fn fails_over(why: &str) -> bool {
 fn drive(shared: &Shared, sink: &JobSink, spec: &JobSpec, config: &Config, adapters: &dyn AdapterRegistry) -> End {
     let home = shared.home;
     let mut end = End::new(spec);
+    // A job the daemon started again after its runner died goes on counting its attempts, so that
+    // `retry.max_attempts` holds for it as well.
+    let earlier = lock(&shared.state).clone();
+    end.attempts = earlier.attempt;
+    let restarted = earlier.attempt > 0;
 
     // 0. A continuation waits for the job it continues to end, then goes on where it left off.
     let resolved;
     let spec = match &spec.continues {
         None => spec,
         Some(previous) => {
+            let mut kicks = submit::Kicks::default();
             loop {
                 if shared.cancelled() {
                     return end.cancelled();
                 }
                 match store::load_state(home, previous) {
-                    Ok(p) if !p.state.is_terminal() => std::thread::sleep(Duration::from_millis(300)),
+                    Ok(p) if !p.state.is_terminal() => {
+                        kicks.due(home, &p);
+                        std::thread::sleep(Duration::from_millis(300));
+                    }
                     // Ended, or its record is gone: go on with what is known.
                     _ => break,
                 }
@@ -534,6 +546,7 @@ fn drive(shared: &Shared, sink: &JobSink, spec: &JobSpec, config: &Config, adapt
 
     // 1. Dependencies.
     for dep in &spec.depends_on {
+        let mut kicks = submit::Kicks::default();
         loop {
             if shared.cancelled() {
                 return end.cancelled();
@@ -550,7 +563,10 @@ fn drive(shared: &Shared, sink: &JobSink, spec: &JobSpec, config: &Config, adapt
                     }
                     break;
                 }
-                Ok(_) => std::thread::sleep(Duration::from_millis(400)),
+                Ok(d) => {
+                    kicks.due(home, &d);
+                    std::thread::sleep(Duration::from_millis(400));
+                }
                 Err(_) => {
                     return end.fail(reason::DEPENDENCY_FAILED, format!("dependency `{dep}` no longer exists"));
                 }
@@ -575,7 +591,13 @@ fn drive(shared: &Shared, sink: &JobSink, spec: &JobSpec, config: &Config, adapt
     let mut worktree = None;
     let mut before = None;
     let run_dir: PathBuf = if spec.isolation == Isolation::Worktree {
-        match workspace::create_worktree(home, &spec.cwd, &spec.id) {
+        // A restarted job goes on in the worktree it already has, with what it did there.
+        let base = earlier.workspace.as_ref().filter(|w| w.worktree).and_then(|w| w.base.clone());
+        let opened = match base.and_then(|base| workspace::reopen_worktree(home, &spec.cwd, &spec.id, &base)) {
+            Some(wt) => Ok(wt),
+            None => workspace::create_worktree(home, &spec.cwd, &spec.id),
+        };
+        match opened {
             Ok(wt) => {
                 let dir = wt.run_dir.clone();
                 shared.update(|s| {
@@ -593,6 +615,12 @@ fn drive(shared: &Shared, sink: &JobSink, spec: &JobSpec, config: &Config, adapt
             Err(e) => return end.fail(reason::WORKSPACE_ERROR, e.message),
         }
     } else {
+        if restarted && spec.permission >= Tier::WorkspaceWrite {
+            end.warnings.push(
+                "the job was started again after its runner died; the change list holds only what changed since then"
+                    .into(),
+            );
+        }
         before = workspace::snapshot(&spec.cwd);
         shared.update(|s| {
             s.workspace = Some(store::WorkspaceInfo {
@@ -608,7 +636,7 @@ fn drive(shared: &Shared, sink: &JobSink, spec: &JobSpec, config: &Config, adapt
 
     // 4. Attempts.
     let backoff = parse_duration(&spec.retry.backoff).unwrap_or(Duration::from_secs(15));
-    let mut tries_on_member = 0u32;
+    let mut tries_on_member = earlier.attempt;
     let mut first_started = Instant::now();
     let outcome = loop {
         let profile = members[member];
@@ -834,7 +862,11 @@ fn drive(shared: &Shared, sink: &JobSink, spec: &JobSpec, config: &Config, adapt
             structured_output: outcome.structured_output.as_ref(),
             denied_actions: &outcome.denied_actions,
         };
-        end.tally = tally::run(&spec.acceptance, &evidence);
+        end.tally = tally::run(&spec.acceptance, &evidence, &|| shared.cancelled());
+        if shared.cancelled() {
+            end.outcome = Some(outcome);
+            return end.cancelled();
+        }
         end.verdict = if tally::all_passed(&end.tally) { Verdict::Accepted } else { Verdict::Rejected };
         let _ = store::write_json(&home.job(&spec.id).join("tally.json"), &end.tally);
     }
@@ -1292,12 +1324,20 @@ fn write_end(shared: &Shared, sink: &JobSink, spec: &JobSpec, mut end: End) -> J
 /// Runs one job to its end. This is the body of `hufu __runner <job>`.
 pub fn run_job(home: &Home, adapters: &dyn AdapterRegistry, id: &str) -> Result<JobState> {
     let spec = store::load_spec(home, id)?;
+    let lock_file = store::runner_lock(home, id);
+    // Held to the end of the job. Where the file system has no locks, the process id has to do.
+    let only = match store::hold(&lock_file) {
+        Ok(Some(held)) => Some(held),
+        Ok(None) => return Err(HufuError::usage(format!("job `{id}` already has a runner"))),
+        Err(_) => None,
+    };
     let mut state = store::load_state(home, id)?;
     if state.state.is_terminal() {
         return Ok(state);
     }
     let me = std::process::id();
     if let Some(pid) = state.runner_pid
+        && only.is_none()
         && pid != me
         && proc::pid_alive(pid)
     {
@@ -1479,11 +1519,12 @@ pub fn wait_jobs(
 ) -> Result<(Vec<JobState>, WaitEnd)> {
     let started = Instant::now();
     let mut pause = Duration::from_millis(50);
-    for id in ids {
-        submit::kick(home, id);
-    }
+    let mut kicks: Vec<submit::Kicks> = ids.iter().map(|_| submit::Kicks::default()).collect();
     loop {
         let states: Vec<JobState> = ids.iter().map(|id| store::load_state(home, id)).collect::<Result<_>>()?;
+        for (state, kicks) in states.iter().zip(&mut kicks) {
+            kicks.due(home, state);
+        }
         let ended = states.iter().filter(|s| s.state.is_terminal()).count();
         if ended == states.len() || (any && ended > 0) {
             return Ok((states, WaitEnd::Settled));
@@ -1531,12 +1572,13 @@ pub fn clip_start(text: &str, max: usize) -> Option<String> {
 pub fn wait(home: &Home, id: &str, limit: Option<Duration>) -> Result<JobState> {
     let started = Instant::now();
     let mut pause = Duration::from_millis(50);
-    submit::kick(home, id);
+    let mut kicks = submit::Kicks::default();
     loop {
         let state = store::load_state(home, id)?;
         if state.state.is_terminal() {
             return Ok(state);
         }
+        kicks.due(home, &state);
         if let Some(limit) = limit {
             if started.elapsed() >= limit {
                 return Ok(state);

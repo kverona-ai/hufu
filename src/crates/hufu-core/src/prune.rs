@@ -369,9 +369,7 @@ fn abandon(home: &Home, jobs: &mut [JobState], limit: Duration, dry_run: bool) -
         if m.state.is_terminal() {
             continue;
         }
-        let driven =
-            m.state != mission::MissionState::Paused && m.driver_pid.is_some_and(hufu_contract::proc::pid_alive);
-        if driven || !idle(m.heartbeat_at.as_deref(), &m.created_at) {
+        if mission::driven(home, &m) || !idle(m.heartbeat_at.as_deref(), &m.created_at) {
             continue;
         }
         if !dry_run {
@@ -538,10 +536,11 @@ pub fn last_auto(home: &Home) -> Option<LastRun> {
 
 /// Whether the automatic cleanup has not run for [`AUTO_EVERY`].
 pub fn auto_due(home: &Home) -> bool {
-    last_auto(home)
-        .and_then(|l| parse_rfc3339(&l.at))
-        .map(|at| now_ms().saturating_sub(at) >= AUTO_EVERY.as_millis() as u64)
-        .unwrap_or(true)
+    // Not where the whole directory was removed meanwhile: writing the marker would bring it back.
+    home.root.is_dir()
+        && last_auto(home)
+            .and_then(|l| parse_rfc3339(&l.at))
+            .is_none_or(|at| now_ms().saturating_sub(at) >= AUTO_EVERY.as_millis() as u64)
 }
 
 /// The automatic cleanup: what `retention` says, nothing more. Records when it ran, first, so
