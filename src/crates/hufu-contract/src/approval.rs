@@ -97,7 +97,8 @@ mod tests {
 
     #[test]
     fn edits_are_not_asked_about_at_read_only() {
-        let q = |kind: &str| Question { tool: "x".into(), kind: kind.into(), detail: String::new(), why: String::new() };
+        let q =
+            |kind: &str| Question { tool: "x".into(), kind: kind.into(), detail: String::new(), why: String::new() };
         assert!(!q("edit").worth_asking(Tier::ReadOnly) && q("execute").worth_asking(Tier::ReadOnly));
         assert!(q("edit").worth_asking(Tier::WorkspaceWrite) && !q("execute").worth_asking(Tier::FullAccess));
         assert_eq!(Approvals::parse("ask"), Ok(Approvals::Ask));

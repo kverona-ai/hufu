@@ -116,11 +116,13 @@ pub(crate) fn leave_out_servers(req: &RunRequest, notes: &mut Vec<String>) -> Ve
         names.dedup();
         names
     };
-    let project: Vec<String> =
-        req.cwd.ancestors().filter(|d| Some(*d) != home.as_deref().and_then(Path::parent)).fold(Vec::new(), |mut all, d| {
+    let project: Vec<String> = req.cwd.ancestors().filter(|d| Some(*d) != home.as_deref().and_then(Path::parent)).fold(
+        Vec::new(),
+        |mut all, d| {
             all.extend(names(d.join(".codex").join("config.toml")));
             all
-        });
+        },
+    );
     if !project.is_empty() {
         notes.push(format!(
             "`own_mcp: false` leaves out the MCP servers of your own config.toml; the project's `.codex/config.toml` also sets {}, which Codex starts in a folder it trusts",
@@ -810,5 +812,32 @@ mod tests {
         parse_line(&mut c, &sink, r#"{"type":"turn.failed","error":{"message":"stream disconnected"}}"#);
         let out = c.outcome(&sink, ended(0), &request(Tier::ReadOnly), true, "");
         assert_eq!(out.reason.as_deref(), Some(hufu_contract::reason::AGENT_ERROR));
+    }
+
+    #[test]
+    fn a_fork_images_and_own_servers_are_mapped() {
+        let dir = std::env::temp_dir().join(format!("hufu-codex-{}", hufu_contract::time::new_id("t")));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("config.toml"),
+            "[mcp_servers.docs]\ncommand = \"x\"\n[mcp_servers.docs.env]\nA = \"1\"\n",
+        )
+        .unwrap();
+        let mut req = request(Tier::ReadOnly);
+        req.env.insert("CODEX_HOME".into(), dir.display().to_string());
+        req.cwd = dir.join("elsewhere");
+        req.resume_session = Some("s-1".into());
+        req.fork = true;
+        req.images = vec!["/tmp/a.png".into()];
+        let p = profile("codex-cli");
+        let args = CodexCli.plan(&p, &req).unwrap().args;
+        assert!(args.windows(2).any(|w| w == ["fork", "s-1"]) && args.contains(&"--image=/tmp/a.png".to_string()));
+        assert!(!args.iter().any(|a| a.contains("mcp_servers.docs")));
+        req.own_mcp = false;
+        let args = CodexCli.plan(&p, &req).unwrap().args;
+        assert_eq!(args.iter().filter(|a| *a == "mcp_servers.docs.enabled=false").count(), 1, "{args:?}");
+        req.images = vec!["/tmp/a,b.png".into()];
+        assert!(CodexCli.plan(&p, &req).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

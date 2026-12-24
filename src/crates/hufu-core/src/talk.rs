@@ -136,6 +136,8 @@ fn continue_job(ctx: &Context, previous: &str, note: Note) -> Result<Sent> {
     spec.profile = profile;
     spec.alternates = Vec::new();
     spec.resume_session = None;
+    spec.fork = false;
+    spec.images = Vec::new();
     spec.parent = Some(previous.to_string());
     spec.continues = Some(previous.to_string());
     spec.depends_on = Vec::new();
@@ -159,9 +161,9 @@ fn continue_job(ctx: &Context, previous: &str, note: Note) -> Result<Sent> {
     })
 }
 
-/// The task a chain of follow-ups started from, and every message since, oldest first: each
-/// continuation's own message followed by the messages it received.
-pub fn history(home: &Home, job: &str) -> (String, Vec<Note>) {
+/// The task a chain of follow-ups started from with its images, and every message since, oldest
+/// first: each continuation's own message followed by the messages it received.
+pub fn history(home: &Home, job: &str) -> (String, Vec<PathBuf>, Vec<Note>) {
     let mut chain = vec![job.to_string()];
     while chain.len() < 64 {
         let last = chain.last().cloned().unwrap_or_default();
@@ -172,6 +174,7 @@ pub fn history(home: &Home, job: &str) -> (String, Vec<Note>) {
     }
     chain.reverse();
     let mut task = String::new();
+    let mut images = Vec::new();
     let mut notes = Vec::new();
     for (i, id) in chain.iter().enumerate() {
         let Ok(spec) = store::load_spec(home, id) else {
@@ -179,12 +182,13 @@ pub fn history(home: &Home, job: &str) -> (String, Vec<Note>) {
         };
         if i == 0 {
             task = spec.prompt.clone();
+            images = spec.images.iter().filter(|p| p.is_file()).cloned().collect();
         } else {
             notes.push(Note { id: id.clone(), text: spec.prompt.clone(), mode: Delivery::Queue, at: String::new() });
         }
         notes.extend(store::claimed_notes(home, id));
     }
-    (task, notes)
+    (task, images, notes)
 }
 
 /// Where a follow-up of `previous` works, decided once `previous` has ended: the place it worked

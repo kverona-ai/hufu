@@ -976,4 +976,58 @@ mod tests {
         let out = c.outcome(&sink, ended(1), &request(Tier::ReadOnly), true, "sign in");
         assert_eq!(out.reason.as_deref(), Some(hufu_contract::reason::AUTH_REQUIRED));
     }
+
+    #[test]
+    fn a_fork_own_servers_and_images_are_mapped() {
+        let mut req = request(Tier::ReadOnly);
+        req.resume_session = Some("s-1".into());
+        req.fork = true;
+        req.own_mcp = false;
+        let plan = ClaudeCli.plan(&profile("claude-cli"), &req).unwrap();
+        for flag in ["--fork-session", "--strict-mcp-config", "--mcp-config"] {
+            assert!(plan.args.iter().any(|a| a == flag), "{flag}: {:?}", plan.args);
+        }
+        req.images = vec!["/nowhere/a.png".into()];
+        assert!(ClaudeCli.plan(&profile("claude-cli"), &req).unwrap_err().0.contains("a.png"));
+    }
+
+    #[test]
+    fn questions_come_over_the_connection_only_when_somebody_answers() {
+        let mut req = request(Tier::ReadOnly);
+        req.mailbox = Some(Mailbox::new());
+        let has = |req: &RunRequest, flag: &str| {
+            ClaudeCli.plan(&profile("claude-cli"), req).unwrap().args.windows(2).any(|w| w == [flag, "stdio"])
+        };
+        assert!(!has(&req, "--permission-prompt-tool"));
+        req.approver = Some(hufu_contract::Approver::new(|q| match q.detail.as_str() {
+            "npm test" => Answer::Allow,
+            _ => Answer::Deny("no.".into()),
+        }));
+        assert!(has(&req, "--permission-prompt-tool"));
+        let sink = Memory::default();
+        let mut c = Collected::for_run(&req, ClaudeCli.capabilities(&profile("claude-cli")));
+        let mut said = |tool: &str, input: Value| {
+            answer(&mut c, &req, &sink, &json!({"subtype": "can_use_tool", "tool_name": tool, "input": input}))
+        };
+        let yes = said("Bash", json!({"command": "npm test"}));
+        assert_eq!(
+            (yes["behavior"].as_str(), yes["updatedInput"]["command"].as_str()),
+            (Some("allow"), Some("npm test"))
+        );
+        assert_eq!(said("Bash", json!({"command": "npm publish"}))["behavior"], "deny");
+        // An edit fails a read-only job whoever allowed it, and leaving the plan mode is no action.
+        assert_eq!(said("Write", json!({"file_path": "npm test"}))["behavior"], "deny");
+        assert_eq!(said("ExitPlanMode", json!({}))["behavior"], "deny");
+        assert_eq!(sink.types().iter().filter(|t| *t == "permission.request").count(), 4);
+    }
+
+    #[test]
+    fn a_rate_limit_event_says_what_is_left() {
+        let q = quota_of(
+            &json!({"status": "allowed_warning", "rateLimitType": "five_hour", "utilization": 0.9, "resetsAt": 4070908800u64}),
+        );
+        assert_eq!((q.windows[0].name.as_str(), q.windows[0].used_percent, q.exhausted), ("5h", Some(90.0), false));
+        let q = quota_of(&json!({"status": "rejected", "rateLimitType": "seven_day_opus", "resetsAt": 4070908800u64}));
+        assert_eq!((q.windows[0].group.as_deref(), q.exhausted, q.resets_at.is_some()), (Some("opus"), true, true));
+    }
 }

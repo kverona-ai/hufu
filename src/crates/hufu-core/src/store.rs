@@ -149,6 +149,10 @@ pub struct JobState {
     /// requester sends while it runs (`hufu send`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub turn: u32,
+    /// A question to the requester the agent waits with (`approvals: ask`). See
+    /// [`crate::approval::open`] for whether it still needs an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<crate::approval::OpenAsk>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -354,6 +358,7 @@ pub fn create_job(home: &Home, spec: &JobSpec) -> Result<JobState> {
         parent: spec.parent.clone(),
         labels: spec.labels.clone(),
         turn: 0,
+        ask: None,
     };
     save_state(home, &state)?;
     Ok(state)

@@ -389,11 +389,7 @@ fn run_live(
         Ok(images) => prompt["images"] = json!(images),
         Err(e) => return proc::StreamResult { spawn_error: Some(e), ..proc::StreamResult::default() },
     }
-    let start = format!(
-        "{}\n{}\n",
-        prompt,
-        json!({"id": "hufu-state", "type": "get_state"}),
-    );
+    let start = format!("{}\n{}\n", prompt, json!({"id": "hufu-state", "type": "get_state"}),);
     let mut p = match Streamed::spawn(cmd, Some(&start), true, sink) {
         Ok(p) => p,
         Err(e) => return proc::StreamResult { spawn_error: Some(e), ..proc::StreamResult::default() },
@@ -912,5 +908,21 @@ mod tests {
         assert_eq!(s.c.usage.cost_usd, Some(0.01));
         let out = s.c.outcome(&sink, ended(0), &request(Tier::FullAccess), true, "");
         assert_eq!(out.final_message.as_deref(), Some("Looks fine."));
+    }
+
+    #[test]
+    fn a_fork_and_images_are_mapped() {
+        let p = profile("pi");
+        let mut req = request(Tier::FullAccess);
+        req.model = Some("vendor/model".into());
+        req.resume_session = Some("s-1".into());
+        req.fork = true;
+        req.own_mcp = false;
+        let args = Pi.plan(&p, &req).unwrap().args;
+        assert!(args.windows(2).any(|w| w == ["--fork", "s-1"]) && args.contains(&"--no-mcp".to_string()), "{args:?}");
+        assert!(!args.contains(&"--session".to_string()));
+        // Print mode has no way to take an image.
+        let still = Profile { live_input: Some(false), ..profile("pi") };
+        assert!(Pi.capabilities(&p).images && !Pi.capabilities(&still).images);
     }
 }

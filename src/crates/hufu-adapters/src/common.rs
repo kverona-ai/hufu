@@ -9,8 +9,7 @@ use hufu_contract::proc::{self, StreamResult};
 pub use hufu_contract::proc::{expand_tilde, home_dir};
 use hufu_contract::{
     AdapterError, Answer, Capabilities, DeniedAction, EventBody, EventSink, LaunchPlan, ProbeResult, Profile, Question,
-    RunOutcome,
-    RunRequest, RunStatus, SessionRef, Tier, ToolFailure, Usage, headless, json::extract_json, reason,
+    RunOutcome, RunRequest, RunStatus, SessionRef, Tier, ToolFailure, Usage, headless, json::extract_json, reason,
 };
 use serde_json::Value;
 
@@ -121,12 +120,11 @@ pub fn plan_start(profile: &Profile, default: &[&str]) -> LaunchPlan {
 /// argument it would show in the machine's process list and have a length limit.
 pub const PROMPT_FILE: &str = "prompt.txt";
 
-/// Writes the prompt file a plan names with [`PROMPT_FILE`].
-pub fn write_prompt(req: &RunRequest, prompt: &str) -> Result<(), RunOutcome> {
+/// Writes the prompt file a plan names with [`PROMPT_FILE`]. Returns how the run ends when it cannot.
+pub fn write_prompt(req: &RunRequest, prompt: &str) -> Option<RunOutcome> {
     let path = req.scratch_dir.join(PROMPT_FILE);
-    std::fs::write(&path, prompt).map_err(|e| {
-        RunOutcome::failed(hufu_contract::reason::INTERNAL, format!("cannot write {}: {e}", path.display()))
-    })
+    let e = std::fs::write(&path, prompt).err()?;
+    Some(RunOutcome::failed(hufu_contract::reason::INTERNAL, format!("cannot write {}: {e}", path.display())))
 }
 
 /// Whether a prompt is too long to go on the command line: Linux takes 128 KiB per argument, and
@@ -1144,7 +1142,9 @@ mod tests {
         assert!(at_least(Some("fake-kimi 3.0"), [2, 11, 0]) && !at_least(Some("dev"), [0, 0, 1]));
         let time = |v: Value| reset_time(&v).unwrap_or_default();
         let at = "2026-12-24T03:00:00";
-        for v in [json!(1798081200), json!(1798081200000u64), json!("2026-12-24T03:00:00Z"), json!({"seconds": 1798081200})] {
+        for v in
+            [json!(1798081200), json!(1798081200000u64), json!("2026-12-24T03:00:00Z"), json!({"seconds": 1798081200})]
+        {
             assert!(time(v.clone()).starts_with(at), "{v}: {}", time(v.clone()));
         }
         assert_eq!((time(json!(0)), time(json!("1970-01-01T00:00:00Z")), time(json!("soon"))), Default::default());

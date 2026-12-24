@@ -39,10 +39,13 @@ pub struct AgentView {
     /// Pools this profile is a member of.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pools: Vec<String>,
+    /// Set while the account's usage limit is used up, as far as Hufu knows (`hufu usage`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub used_up_until: Option<String>,
 }
 
 /// Every profile and pool, with what each can do. `probe` also checks installation and login.
-pub fn agents(loaded: &Loaded, adapters: &dyn AdapterRegistry, probe: bool) -> Vec<AgentView> {
+pub fn agents(home: &Home, loaded: &Loaded, adapters: &dyn AdapterRegistry, probe: bool) -> Vec<AgentView> {
     let config = &loaded.config;
     let role_of = |name: &str| {
         let mut roles = Vec::new();
@@ -80,6 +83,7 @@ pub fn agents(loaded: &Loaded, adapters: &dyn AdapterRegistry, probe: bool) -> V
             members: Vec::new(),
             strategy: None,
             pools: config.pools.iter().filter(|(_, p)| p.members.contains(name)).map(|(n, _)| n.clone()).collect(),
+            used_up_until: crate::quota::known(home, profile).and_then(|k| k.used_up_until()),
         });
     }
     for (name, pool) in &config.pools {
@@ -97,6 +101,7 @@ pub fn agents(loaded: &Loaded, adapters: &dyn AdapterRegistry, probe: bool) -> V
             members: pool.members.clone(),
             strategy: Some(pool.strategy),
             pools: Vec::new(),
+            used_up_until: None,
         });
     }
     out

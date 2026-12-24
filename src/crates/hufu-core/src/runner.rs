@@ -5,16 +5,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hufu_contract::mailbox::note_status;
-use hufu_contract::time::{now_rfc3339, parse_duration, parse_rfc3339};
+use hufu_contract::time::{now_ms, now_rfc3339, parse_duration, parse_rfc3339};
 use hufu_contract::{
-    Adapter, AdapterRegistry, CancelReason, CancelToken, Delivery, Event, EventBody, EventSink, FORMAT_VERSION,
-    Mailbox, Note, Profile, RawStream, RunOutcome, RunStatus, SessionRef, Tier, ToolFailure, Unfinished, Usage,
-    headless, proc, reason,
+    Adapter, AdapterRegistry, Approver, CancelReason, CancelToken, Delivery, Event, EventBody, EventSink,
+    FORMAT_VERSION, Mailbox, Note, Profile, Quota, RawStream, RunOutcome, RunStatus, SessionRef, Tier, ToolFailure,
+    Unfinished, Usage, headless, proc, reason,
 };
 
 use crate::config::{self, Config, Home, Isolation, Route};
@@ -22,7 +22,7 @@ use crate::error::{HufuError, Result};
 use crate::spec::JobSpec;
 use crate::store::{self, AgentInfo, Changes, HEARTBEAT_EVERY, JobResult, JobState, State, Timing, Verdict};
 use crate::tally::{self, CheckOutcome, Evidence};
-use crate::{schema, slots, submit, talk, workspace};
+use crate::{approval, quota, schema, slots, submit, talk, workspace};
 
 /// The label that marks a job as a computer-use step carried out for another job.
 pub const OPERATOR_LABEL: &str = "hufu.operator_for";
@@ -50,6 +50,10 @@ struct Shared<'a> {
     timeout: Duration,
     inactivity: Duration,
     talk: Mutex<Talk>,
+    /// The agent's questions to the requester.
+    desk: Arc<approval::Desk>,
+    /// What the agent said about its account's limits during the current turn.
+    quota: Mutex<Option<Quota>>,
 }
 
 /// The requester's messages during one job (`hufu send`). See `talk.rs` for the lifecycle.
@@ -144,6 +148,14 @@ fn watchdog(shared: &Shared, sink: &JobSink) {
             shared.token().cancel(CancelReason::Timeout);
         }
         watch_inbox(shared, sink);
+        // The agent waits for the requester, which is not silence. The time limit goes on.
+        let ask = shared.desk.open();
+        if ask.is_some() {
+            *lock(&shared.last_activity) = Instant::now();
+        }
+        if lock(&shared.state).ask.as_ref().map(|a| &a.id) != ask.as_ref().map(|a| &a.id) {
+            shared.update(|s| s.ask = ask);
+        }
         let started = *lock(&shared.attempt_started);
         if let Some(started) = started {
             if started.elapsed() > shared.timeout {
@@ -314,8 +326,11 @@ impl EventSink for JobSink<'_, '_> {
             state.turn = state.turn.max(*n);
             self.shared.dirty.store(true, Ordering::SeqCst);
         }
+        if let EventBody::Quota { quota } = &body {
+            lock(&self.shared.quota).get_or_insert_default().merge(quota);
+        }
         let summary = match &body {
-            EventBody::JobState { .. } | EventBody::Usage { .. } => None,
+            EventBody::JobState { .. } | EventBody::Usage { .. } | EventBody::Quota { .. } => None,
             other => Some(other.summary()),
         };
         let kept = match &body {
@@ -425,7 +440,8 @@ impl End {
             if !self.totals.contains_key(&session.id)
                 && let Some(parent) = &spec.parent
                 && let Ok(Some(previous)) = store::load_result(home, parent)
-                && previous.session.is_some_and(|s| s.id == session.id)
+                // A copy of a session starts with the running total of the original.
+                && previous.session.is_some_and(|s| s.id == session.id || spec.fork && self.totals.is_empty())
                 && let Some(total) = previous.session_usage
             {
                 self.totals.insert(session.id.clone(), total);
@@ -887,7 +903,7 @@ fn continuation(home: &Home, adapters: &dyn AdapterRegistry, spec: &JobSpec, pre
     match session.filter(|_| can && same) {
         Some(s) => next.resume_session = Some(s.id),
         None => {
-            let (task, mut notes) = talk::history(home, previous);
+            let (task, images, mut notes) = talk::history(home, previous);
             notes.push(Note {
                 id: spec.id.clone(),
                 text: spec.prompt.clone(),
@@ -895,6 +911,7 @@ fn continuation(home: &Home, adapters: &dyn AdapterRegistry, spec: &JobSpec, pre
                 at: String::new(),
             });
             next.prompt = talk::fresh_prompt(&task, &notes);
+            next.images = images;
             next.resume_session = None;
         }
     }
@@ -968,6 +985,11 @@ fn run_once(
     let caps = adapter.capabilities(profile);
     let mailbox = caps.live_input.then(Mailbox::new);
     req.mailbox = mailbox.clone();
+    req.agent_version = lock(&shared.state).agent_version.clone();
+    if caps.asks && spec.asks(profile) {
+        let (desk, token, mailbox) = (shared.desk.clone(), token.clone(), mailbox.clone());
+        req.approver = Some(Approver::new(move |q| desk.ask(q, &token, mailbox.as_ref())));
+    }
     {
         let mut talk = lock(&shared.talk);
         talk.running = true;
@@ -979,8 +1001,17 @@ fn run_once(
     }
     *lock(&shared.last_activity) = Instant::now();
     *lock(&shared.attempt_started) = Some(Instant::now());
+    let began = now_ms();
     let out = adapter.run(profile, &req, sink, token);
     *lock(&shared.attempt_started) = None;
+    if let Some(news) = lock(&shared.quota).take() {
+        quota::update(shared.home, profile, &news);
+    }
+    if out.status == RunStatus::Succeeded {
+        quota::served(shared.home, profile, began);
+    } else if out.reason.as_deref() == Some(reason::RATE_LIMITED) && !token.is_cancelled() {
+        quota::limited(shared.home, adapters, profile, &req.env, run_dir);
+    }
     let mut talk = lock(&shared.talk);
     talk.running = false;
     if let Some(mailbox) = mailbox {
@@ -1095,6 +1126,11 @@ fn converse(
         let session = seen.session.clone().filter(|s| s.resumable && caps.resume);
         let resumed = session.is_some();
         let mut next = spec.clone();
+        if resumed {
+            // The session has the images, and is this job's own by now.
+            next.images = Vec::new();
+            next.fork = false;
+        }
         // Nothing from the requester, only a turn to finish: tell the agent how to go on.
         let finishing = unfinished.filter(|_| notes.is_empty() && !redirected);
         let carried: Vec<Note> = match session {
@@ -1158,6 +1194,8 @@ fn converse(
             end.warnings.push(note);
             seen.absorb(&outcome);
             next.resume_session = spec.resume_session.clone();
+            next.fork = spec.fork;
+            next.images = spec.images.clone();
             next.prompt = talk::fresh_prompt(&spec.prompt, &store::claimed_notes(home, shared.id));
             token = fresh_token(shared);
             outcome = run_once(shared, sink, adapters, adapter, &next, profile, primary, run_dir, &token);
@@ -1266,6 +1304,7 @@ fn write_end(shared: &Shared, sink: &JobSink, spec: &JobSpec, mut end: End) -> J
         state.detail = end.detail.clone();
         state.finished_at = Some(finished.clone());
         state.agent_pid = None;
+        state.ask = None;
     };
     let mut state = lock(&shared.state).clone();
     terminal(&mut state);
@@ -1345,10 +1384,15 @@ pub fn run_job(home: &Home, adapters: &dyn AdapterRegistry, id: &str) -> Result<
     }
     state.runner_pid = Some(me);
     state.queue = None;
+    state.ask = None;
     state.heartbeat_at = Some(now_rfc3339());
     store::save_state(home, &state)?;
     let config = config::load(home, &spec.cwd).map(|l| l.config).unwrap_or_default();
 
+    let approval_limit = parse_duration(&config.defaults.approval_timeout)
+        .ok()
+        .filter(|d| !d.is_zero())
+        .unwrap_or(Duration::from_secs(600));
     let shared = Shared {
         home,
         id,
@@ -1363,6 +1407,8 @@ pub fn run_job(home: &Home, adapters: &dyn AdapterRegistry, id: &str) -> Result<
         timeout: Duration::from_secs(spec.timeout_s),
         inactivity: Duration::from_secs(spec.inactivity_timeout_s),
         talk: Mutex::new(Talk::default()),
+        desk: Arc::new(approval::Desk::new(home, id, approval_limit)),
+        quota: Mutex::new(None),
     };
     let sink = JobSink::open(&shared);
     for warning in &spec.warnings {
@@ -1500,6 +1546,8 @@ pub fn force_cancel(home: &Home, id: &str) -> Result<JobState> {
 pub enum WaitEnd {
     /// What was waited for happened: every job ended, or one did when waiting for any.
     Settled,
+    /// The agent of a job waits for an answer from the requester ([`approval::open`]).
+    Asking,
     /// The time ran out first.
     TimedOut,
     /// The caller stopped the wait.
@@ -1508,8 +1556,8 @@ pub enum WaitEnd {
 
 /// Blocks until the jobs reach a terminal state: every one of them, or with `any` the first one
 /// (a job that had already ended counts, so nothing finished stays unseen behind one still
-/// running). Returns early when the time runs out or `stop` answers true, and gives the last state
-/// seen of each job, in the order of `ids`.
+/// running). Returns early when a job waits for an answer from its requester, when the time runs out
+/// or `stop` answers true, and gives the last state seen of each job, in the order of `ids`.
 pub fn wait_jobs(
     home: &Home,
     ids: &[String],
@@ -1528,6 +1576,9 @@ pub fn wait_jobs(
         let ended = states.iter().filter(|s| s.state.is_terminal()).count();
         if ended == states.len() || (any && ended > 0) {
             return Ok((states, WaitEnd::Settled));
+        }
+        if states.iter().any(|s| approval::open(home, s).is_some()) {
+            return Ok((states, WaitEnd::Asking));
         }
         if stop() {
             return Ok((states, WaitEnd::Stopped));

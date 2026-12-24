@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hufu_contract::{Effort, Profile, Tier};
+use hufu_contract::{Approvals, Effort, Profile, Tier};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -116,8 +116,19 @@ pub struct TaskSpec {
     /// More directories the agent may use under its tier, beside `cwd`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub add_dirs: Vec<String>,
+    /// Image files that go with the prompt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<Tier>,
+    /// `ask`: an action the tier does not cover is put to the requester. Default: the profile's
+    /// value, else `deny`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approvals: Option<Approvals>,
+    /// `false`: without the MCP servers of the agent's own configuration. Default: the profile's
+    /// value, else `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_mcp: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,7 +204,15 @@ pub struct JobSpec {
     /// More directories the agent may use under its tier, beside `cwd`. Absolute and existing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub add_dirs: Vec<PathBuf>,
+    /// Image files that go with the prompt. Absolute; they existed at submission.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<PathBuf>,
     pub permission: Tier,
+    /// What the task said; each profile's own value stands in for `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approvals: Option<Approvals>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_mcp: Option<bool>,
     pub effort: Effort,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -214,6 +233,9 @@ pub struct JobSpec {
     pub retry: RetryPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_session: Option<String>,
+    /// Go on in a copy of `resume_session` and leave the session itself as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     /// The job this one continues: it waits for that job to end, then goes on in its session and
@@ -227,6 +249,19 @@ pub struct JobSpec {
     /// Problems found at submission that did not prevent it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+}
+
+impl JobSpec {
+    /// Whether an action the tier does not cover is put to the requester, when `profile` runs the
+    /// job.
+    pub fn asks(&self, profile: &Profile) -> bool {
+        self.approvals.or(profile.approvals).unwrap_or_default() == Approvals::Ask
+    }
+
+    /// Whether `profile` runs the job with the MCP servers of the agent's own configuration.
+    pub fn keeps_own_mcp(&self, profile: &Profile) -> bool {
+        self.own_mcp.or(profile.own_mcp).unwrap_or(true)
+    }
 }
 
 /// The first line of a prompt, clipped, for listings.

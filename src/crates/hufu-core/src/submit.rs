@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use hufu_contract::time::{new_id, now_rfc3339, parse_duration};
 use hufu_contract::{
-    AdapterRegistry, Effort, EffortFallback, FORMAT_VERSION, LaunchPlan, McpServerSpec, Profile, RunRequest, Tier,
-    effort_list, headless, proc, tier_list,
+    AdapterRegistry, Approvals, Effort, EffortFallback, FORMAT_VERSION, LaunchPlan, McpServerSpec, Profile, RunRequest,
+    Tier, effort_list, headless, image, proc, tier_list,
 };
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +17,7 @@ use crate::config::{AgentRef, Config, Home, Isolation, Route, Strategy};
 use crate::error::{HufuError, IoContext, Result};
 use crate::spec::{JobSpec, SchemaRef, TaskSpec, title_from_prompt};
 use crate::store::{self, JobState, State};
-use crate::{slots, workspace};
+use crate::{quota, slots, workspace};
 
 /// What a submission needs besides the task.
 pub struct Context<'a> {
@@ -121,6 +121,34 @@ fn fit(ctx: &Context, profile: &Profile, task: &TaskSpec, opts: &Options) -> Res
             "profile `{name}` (adapter `{}`) cannot be given more directories beside its workspace; the agy-cli, claude-cli, codex-cli, codex-app, kimi-cli and acp adapters can, and adapter programs that declare `extra_dirs`",
             profile.adapter
         )));
+    }
+    if !task.images.is_empty() && !caps.images {
+        return Err(HufuError::usage(format!(
+            "profile `{name}` (adapter `{}`) takes no images with its prompt; `hufu agents --json` shows `images: true` for those that do",
+            profile.adapter
+        )));
+    }
+    if task.own_mcp.or(profile.own_mcp) == Some(false) && !caps.own_mcp_off {
+        return Err(HufuError::usage(format!(
+            "profile `{name}` (adapter `{}`) cannot run without the MCP servers of the agent's own configuration (`own_mcp: false`); `hufu agents --json` shows `own_mcp_off: true` for those that can",
+            profile.adapter
+        )));
+    }
+    if task.approvals == Some(Approvals::Ask) {
+        if opts.mission.is_some() {
+            return Err(HufuError::usage(
+                "`approvals: ask` is for single jobs: a mission runs without anyone who answers",
+            ));
+        }
+        if !caps.asks {
+            return Err(HufuError::usage(format!(
+                "profile `{name}` (adapter `{}`) runs its agent in a way that cannot wait for an answer (`approvals: ask`); `hufu agents --json` shows `asks: true` for those that can",
+                profile.adapter
+            )));
+        }
+        if permission == Tier::FullAccess {
+            warnings.push("`approvals: ask` has no effect at `full-access`, where nothing is refused".into());
+        }
     }
     if !caps.supports_tier(permission) {
         return Err(HufuError::usage(format!(
@@ -258,6 +286,44 @@ fn resolve_add_dirs(task: &TaskSpec, base: &Path, cwd: &Path) -> Result<Vec<Path
     Ok(dirs)
 }
 
+/// The most images one task takes, and the largest one: what the agents' services accept.
+const MAX_IMAGES: usize = 20;
+const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+
+/// The task's images, resolved like `cwd` and looked at, so that a wrong file fails here and not
+/// at the model.
+fn resolve_images(task: &TaskSpec, base: &Path) -> Result<Vec<PathBuf>> {
+    if task.images.len() > MAX_IMAGES {
+        return Err(HufuError::usage(format!("images: {} are given; a task takes {MAX_IMAGES}", task.images.len())));
+    }
+    let mut out: Vec<PathBuf> = Vec::new();
+    for (i, raw) in task.images.iter().enumerate() {
+        let expanded = proc::expand_tilde(raw);
+        let joined = if expanded.is_absolute() { expanded } else { base.join(expanded) };
+        let bad = |why: String| HufuError::usage(format!("images[{i}] {}: {why}", joined.display()));
+        let path = strip_verbatim(std::fs::canonicalize(&joined).map_err(|e| bad(e.to_string()))?);
+        let size = std::fs::metadata(&path).ok().filter(|m| m.is_file()).map(|m| m.len());
+        let size = size.ok_or_else(|| bad("is not a file".into()))?;
+        if image::media_type(&path).is_none() {
+            let known: Vec<&str> = image::TYPES.iter().map(|(ext, _)| *ext).collect();
+            return Err(bad(format!("is not an image type agents read; accepted: {}", known.join(", "))));
+        }
+        if size > MAX_IMAGE_BYTES {
+            return Err(bad(format!("has {size} bytes; the limit is {MAX_IMAGE_BYTES}. Make it smaller")));
+        }
+        let mut head = [0u8; 16];
+        let read = std::fs::File::open(&path).and_then(|mut f| std::io::Read::read(&mut f, &mut head));
+        let read = read.map_err(|e| bad(e.to_string()))?;
+        if !image::matches_content(&path, &head[..read]) {
+            return Err(bad("does not hold the kind of image its name says".into()));
+        }
+        if !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    Ok(out)
+}
+
 /// `canonicalize` on Windows returns `\\?\C:\...`, which many tools reject.
 fn strip_verbatim(path: PathBuf) -> PathBuf {
     if cfg!(windows) {
@@ -300,6 +366,7 @@ pub fn prepare(ctx: &Context, task: &TaskSpec, opts: &Options) -> Result<JobSpec
     }
     let cwd = resolve_cwd(task, &opts.base_dir)?;
     let add_dirs = resolve_add_dirs(task, &opts.base_dir, &cwd)?;
+    let images = resolve_images(task, &opts.base_dir)?;
 
     // Profile or pool.
     let mut warnings = Vec::new();
@@ -309,7 +376,8 @@ pub fn prepare(ctx: &Context, task: &TaskSpec, opts: &Options) -> Result<JobSpec
             if members.is_empty() {
                 return Err(HufuError::usage(format!("pool `{name}` has no members")));
             }
-            order_members(ctx.home, &name, strategy, members, !opts.check_only)
+            let members = order_members(ctx.home, &name, strategy, members, !opts.check_only);
+            quota::used_up_last(ctx.home, members, &mut warnings)
         }
     };
     let is_pool = candidates.len() > 1 || ctx.config.pools.contains_key(&task.agent);
@@ -471,7 +539,15 @@ pub fn prepare(ctx: &Context, task: &TaskSpec, opts: &Options) -> Result<JobSpec
         alternates,
         cwd,
         add_dirs,
+        images,
         permission: chosen.permission,
+        // Nobody follows the jobs of a mission or a desktop step to answer for them.
+        approvals: if opts.mission.is_some() || task.labels.contains_key(crate::runner::OPERATOR_LABEL) {
+            Some(Approvals::Deny)
+        } else {
+            task.approvals
+        },
+        own_mcp: task.own_mcp,
         effort: chosen.effort,
         model: chosen.model,
         timeout_s,
@@ -485,6 +561,7 @@ pub fn prepare(ctx: &Context, task: &TaskSpec, opts: &Options) -> Result<JobSpec
         grants: task.grants.clone(),
         retry,
         resume_session: opts.resume_session.clone(),
+        fork: false,
         parent: opts.parent.clone(),
         continues: None,
         mission: opts.mission.clone(),
@@ -615,7 +692,8 @@ fn start(home: &Home, spec: &JobSpec, mut state: JobState) -> Result<JobState> {
 }
 
 /// Starts a follow-up in the session of a finished job. The follow-up keeps the workspace, tier,
-/// acceptance checks and output schema of that job; `edit` may change what differs this time.
+/// acceptance checks and output schema of that job; `edit` may change what differs this time. With
+/// `fork` set there it goes on in a copy of the session, so that the session itself stays as it is.
 pub fn resume(
     ctx: &Context,
     previous: &str,
@@ -652,7 +730,8 @@ pub fn resume(
         )));
     }
     let caps = ctx.adapters.get(&profile.adapter).map(|a| a.capabilities(&profile));
-    if !caps.map(|c| c.resume).unwrap_or(false) {
+    let caps = caps.unwrap_or_default();
+    if !caps.resume {
         return Err(HufuError::usage(format!("profile `{profile_name}` cannot resume a session")));
     }
     let mut spec = old.clone();
@@ -663,6 +742,9 @@ pub fn resume(
     spec.profile = profile;
     spec.alternates = Vec::new();
     spec.resume_session = Some(session.id);
+    spec.fork = false;
+    // They are part of the session already.
+    spec.images = Vec::new();
     spec.parent = Some(previous.to_string());
     spec.depends_on = Vec::new();
     spec.warnings = moved.into_iter().collect();
@@ -676,6 +758,12 @@ pub fn resume(
         spec.isolation = isolation;
     }
     edit(&mut spec);
+    if spec.fork && !caps.fork {
+        return Err(HufuError::usage(format!(
+            "profile `{}` (adapter `{}`) cannot copy a session; `hufu agents --json` shows `fork: true` for those that can. Leave out the fork to go on in the session itself",
+            spec.profile.name, spec.profile.adapter
+        )));
+    }
     if hold {
         return store::create_job(ctx.home, &spec);
     }
@@ -761,6 +849,11 @@ pub fn run_request(
         scratch_dir: home.job(&spec.id),
         inactivity: std::time::Duration::from_secs(spec.inactivity_timeout_s),
         mailbox: None,
+        images: spec.images.clone(),
+        fork: spec.fork && spec.resume_session.is_some(),
+        own_mcp: spec.keeps_own_mcp(profile),
+        agent_version: None,
+        approver: None,
     })
 }
 
@@ -770,6 +863,7 @@ pub fn launch_plan(ctx: &Context, spec: &JobSpec) -> Result<LaunchPlan> {
         .adapters
         .get(&spec.profile.adapter)
         .ok_or_else(|| HufuError::usage(format!("unknown adapter `{}`", spec.profile.adapter)))?;
-    let req = run_request(ctx.home, ctx.adapters, spec, &spec.profile, true, &spec.cwd)?;
+    let mut req = run_request(ctx.home, ctx.adapters, spec, &spec.profile, true, &spec.cwd)?;
+    req.agent_version = adapter.probe(&spec.profile).version;
     adapter.plan(&spec.profile, &req).map_err(|e| HufuError::usage(e.0))
 }

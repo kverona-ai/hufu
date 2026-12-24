@@ -3,8 +3,13 @@
 use std::path::Path;
 
 /// The image types every agent that takes images reads: extension and media type.
-pub const TYPES: &[(&str, &str)] =
-    &[("png", "image/png"), ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("gif", "image/gif"), ("webp", "image/webp")];
+pub const TYPES: &[(&str, &str)] = &[
+    ("png", "image/png"),
+    ("jpg", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
+    ("gif", "image/gif"),
+    ("webp", "image/webp"),
+];
 
 /// The media type of an image file, by its extension.
 pub fn media_type(path: &Path) -> Option<&'static str> {

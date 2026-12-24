@@ -75,7 +75,7 @@ pub struct DoctorReport {
 /// Collects the report. Probes run side by side, so a slow agent does not hold up the rest.
 pub fn doctor(home: &Home, loaded: &Loaded, adapters: &dyn AdapterRegistry, version: &str) -> DoctorReport {
     let config = &loaded.config;
-    let views = crate::ops::agents(loaded, adapters, false);
+    let views = crate::ops::agents(home, loaded, adapters, false);
     let mut profiles: Vec<ProfileCheck> = std::thread::scope(|scope| {
         let handles: Vec<_> = config
             .profiles

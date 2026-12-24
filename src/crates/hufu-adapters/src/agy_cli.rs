@@ -379,7 +379,8 @@ impl Adapter for AgyCli {
     /// `agy usage --json` (since 1.5.22) prints what is left per model group. It starts no
     /// conversation, and an account that pays by API key has no such limits.
     fn quota(&self, profile: &Profile, env: &BTreeMap<String, String>, cwd: &Path) -> Result<Quota, AdapterError> {
-        let (out, from) = common::run_listing(profile, DEFAULT, env, cwd, &["usage", "--json"], Duration::from_secs(60))?;
+        let (out, from) =
+            common::run_listing(profile, DEFAULT, env, cwd, &["usage", "--json"], Duration::from_secs(60))?;
         parse_quota(&out, from)
     }
 
@@ -495,7 +496,8 @@ fn parse_quota(out: &str, from: String) -> Result<Quota, AdapterError> {
     };
     read(None, data);
     for (i, g) in data.get("groups").and_then(Value::as_array).into_iter().flatten().enumerate() {
-        let name = text(g, &["display_name", "displayName", "name", "id"]).unwrap_or_else(|| format!("group {}", i + 1));
+        let name =
+            text(g, &["display_name", "displayName", "name", "id"]).unwrap_or_else(|| format!("group {}", i + 1));
         read(Some(name), g);
     }
     let plan = text(data, &["plan", "plan_name", "planName", "tier"]);
@@ -959,5 +961,34 @@ mod tests {
         let out = s.c.outcome(&sink, ended(0), &request(Tier::ReadOnly), true, "");
         assert_eq!(out.session_usage.unwrap().total_tokens, Some(26690));
         assert!(out.usage.is_none() && !sink.types().contains(&"usage".to_string()));
+    }
+
+    #[test]
+    fn only_a_prompt_too_long_for_an_argument_is_streamed() {
+        let mut req = request(Tier::ReadOnly);
+        let plan = AgyCli.plan(&profile("agy-cli"), &req).unwrap();
+        assert!(plan.args.contains(&req.prompt) && plan.stdin.is_none());
+        req.prompt = "word ".repeat(60_000);
+        let plan = AgyCli.plan(&profile("agy-cli"), &req).unwrap();
+        assert!(plan.args.windows(2).any(|w| w == ["--input-format", "stream-json"]));
+        assert!(plan.args.iter().all(|a| a.len() < 1000));
+        let line: Value = serde_json::from_str(plan.stdin.unwrap().trim()).unwrap();
+        assert_eq!(line["message"]["content"], req.prompt.as_str());
+    }
+
+    #[test]
+    fn usage_is_read_per_model_group() {
+        let doc = |a: f64, b: f64| {
+            let bucket = |left: f64| {
+                serde_json::json!([{"id": "x", "window": "5h", "remaining_fraction": left, "reset_time": "2099-01-01T00:00:00Z"},
+                {"id": "y", "window": "weekly", "remaining_fraction": 0.5, "reset_time": {"seconds": 0}}])
+            };
+            serde_json::json!({"command": {"data": {"groups": [{"display_name": "Gemini", "buckets": bucket(a)}, {"display_name": "Claude", "buckets": bucket(b)}]}}}).to_string()
+        };
+        let q = parse_quota(&doc(0.0, 0.25), "x".into()).unwrap();
+        assert_eq!((q.windows.len(), q.windows[2].used_percent, q.windows[1].resets_at.clone()), (4, Some(75.0), None));
+        assert!(!q.exhausted, "one group of models still serves");
+        assert!(parse_quota(&doc(0.0, 0.0), "x".into()).unwrap().exhausted);
+        assert!(parse_quota("unknown command", "x".into()).is_err());
     }
 }

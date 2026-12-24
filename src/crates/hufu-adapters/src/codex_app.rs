@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use hufu_contract::proc::{self, Step, Streamed};
 use hufu_contract::{
     Adapter, AdapterError, Answer, CancelToken, Capabilities, Delivery, EventBody, EventSink, LaunchPlan, Mailbox,
-    ModelList, Note, ProbeResult, Profile, Question, Quota, QuotaWindow, RawStream, RunOutcome, RunRequest, Tier, Usage, mailbox, reason,
+    ModelList, Note, ProbeResult, Profile, Question, Quota, QuotaWindow, RawStream, RunOutcome, RunRequest, Tier,
+    Usage, mailbox, reason,
 };
 use serde_json::{Value, json};
 
@@ -578,11 +579,7 @@ impl<'a> Session<'a> {
 
 /// Asks a Codex app server for the account's limits (`account/rateLimits/read`) and ends it. No
 /// thread is started, so nothing is spent.
-pub(crate) fn read_quota(
-    profile: &Profile,
-    env: &BTreeMap<String, String>,
-    cwd: &Path,
-) -> Result<Quota, AdapterError> {
+pub(crate) fn read_quota(profile: &Profile, env: &BTreeMap<String, String>, cwd: &Path) -> Result<Quota, AdapterError> {
     let program = common::resolve(profile, DEFAULT, env).map_err(AdapterError)?;
     let from = format!("`{} app-server` (account/rateLimits/read)", common::command_of(profile, DEFAULT).join(" "));
     let mut cmd = proc::command_for(&program.path);
@@ -796,5 +793,20 @@ mod tests {
         let out = c.outcome(&sink, ended(0), &request(Tier::WorkspaceWrite), true, "");
         assert_eq!(out.final_message.as_deref(), Some("Done."));
         assert!(sink.types().contains(&"tool.call".to_string()));
+    }
+
+    #[test]
+    fn the_limits_of_an_account_are_read() {
+        let limits = |used: u32| {
+            json!({"planType": "plus", "primary": {"usedPercent": used, "windowDurationMins": 300, "resetsAt": 4070908800u64},
+            "secondary": {"usedPercent": 20, "windowDurationMins": 10080, "resetsAt": 4070908900u64}})
+        };
+        let q = quota_of(&limits(40), None, String::new());
+        let names: Vec<_> = q.windows.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!((names, q.plan.as_deref(), q.exhausted), (vec!["5h", "weekly"], Some("plus"), false));
+        assert!(quota_of(&limits(100), None, String::new()).exhausted);
+        // Credits carry on where the plan ends.
+        assert!(!quota_of(&limits(100), Some(true), String::new()).exhausted);
+        assert!(quota_of(&limits(40), Some(false), String::new()).exhausted);
     }
 }

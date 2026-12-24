@@ -15,6 +15,10 @@
 //! command without an answer, as `agy` 1.5.25 does) and `subagent-stop` (agy only: the turn starts
 //! a subagent and ends with a progress note, as `agy` 1.5.30 does). The agy fake leaves out the
 //! note Hufu puts before the prompt below full-access; `args` shows it.
+//!
+//! `HUFU_FAKE_USED` is how many percent of the account's usage limit is used (40 without it), for the
+//! agents that say. With it, the Claude Code fake reports its limit during a job as well.
+//! `HUFU_FAKE_STEERING=1` makes the ACP fake take messages into its running turn, as Kimi Code does.
 
 pub mod conformance;
 
@@ -76,6 +80,8 @@ pub struct Script {
     pub prompt: String,
     pub cwd: PathBuf,
     pub resumed: Option<String>,
+    /// The session this run works in, when it is a copy of `resumed`.
+    pub copy: Option<String>,
     pub argv: Vec<String>,
 }
 
@@ -95,8 +101,21 @@ impl Script {
             prompt,
             cwd: cwd.map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default()),
             resumed,
+            copy: None,
             argv: argv.to_vec(),
         }
+    }
+
+    /// The run works in a copy of the session it resumes.
+    fn forked(mut self, yes: bool) -> Script {
+        if yes {
+            self.copy = self.resumed.as_ref().map(|id| copy_of(id));
+        }
+        self
+    }
+
+    fn session(&self) -> String {
+        self.copy.clone().or(self.resumed.clone()).unwrap_or_else(|| "fake-session-1".to_string())
     }
 
     /// The final answer for scenarios that produce one.
@@ -151,10 +170,36 @@ impl Script {
             _ => format!("fake {} ok: {clip}", self.flavor),
         };
         match (&self.resumed, self.scenario.as_str()) {
+            (Some(id), "ok") if self.copy.is_some() => format!("{base} (copy of {id})"),
             (Some(id), "ok") => format!("{base} (resumed {id})"),
             _ => base,
         }
     }
+}
+
+fn copy_of(session: &str) -> String {
+    format!("{session}-copy")
+}
+
+/// How many percent of the account's limit is used.
+fn used() -> f64 {
+    std::env::var("HUFU_FAKE_USED").ok().and_then(|v| v.parse().ok()).unwrap_or(40.0)
+}
+
+/// When the limit resets: seconds since 1970, two hours from now.
+fn resets_at() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) + 7200
+}
+
+/// The images of a message, as arguments, for the `args` scenario.
+fn image_args(blocks: &Value, media: &str) -> Vec<String> {
+    let images = blocks.as_array().into_iter().flatten().filter(|b| b["type"] == "image");
+    images
+        .flat_map(|b| {
+            let data = b["data"].as_str().or(b["source"]["data"].as_str()).unwrap_or_default();
+            ["--image".to_string(), format!("{}:{}", b.pointer(media).and_then(Value::as_str).unwrap_or("?"), data)]
+        })
+        .collect()
 }
 
 /// How one flavor prints what happens.
@@ -171,7 +216,7 @@ trait Voice {
 }
 
 fn perform(script: &Script, voice: &mut dyn Voice) -> i32 {
-    let session = script.resumed.clone().unwrap_or_else(|| "fake-session-1".to_string());
+    let session = script.session();
     match script.scenario.as_str() {
         "auth" => return voice.auth_error(),
         "rate-limit" => {
@@ -609,7 +654,9 @@ impl Voice for Pi {
     }
 }
 
-struct Claude {
+struct Claude<'a> {
+    /// With `--permission-prompt-tool stdio`: where the answers to its questions arrive.
+    asks: Option<&'a Lines>,
     session: String,
     denied: Vec<Value>,
     /// With streamed input: the user messages this turn answers.
@@ -620,13 +667,13 @@ struct Claude {
     /// The turn's `init` line is out.
     started: bool,
 }
-impl Claude {
-    fn new(resumed: bool, answered: Option<Vec<String>>) -> Claude {
+impl<'a> Claude<'a> {
+    fn new(resumed: bool, answered: Option<Vec<String>>) -> Claude<'a> {
         let cost = if resumed { 0.02 } else { 0.0 };
-        Claude { session: String::new(), denied: Vec::new(), answered, cost, started: false }
+        Claude { asks: None, session: String::new(), denied: Vec::new(), answered, cost, started: false }
     }
 }
-impl Voice for Claude {
+impl Voice for Claude<'_> {
     fn start(&mut self, session: &str) {
         self.session = session.to_string();
         if std::mem::replace(&mut self.started, true) {
@@ -645,6 +692,18 @@ impl Voice for Claude {
         emit(
             json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}, "session_id": self.session}),
         );
+        let mut denied = denied;
+        if let Some(lines) = self.asks.filter(|_| denied) {
+            let request = format!("ask-{id}");
+            emit(
+                json!({"type": "control_request", "request_id": request, "request": {"subtype": "can_use_tool", "tool_name": name, "input": input, "decision_reason": "not in the allow list"}}),
+            );
+            let answer = lines.0.iter().find_map(|line| {
+                let v = serde_json::from_str::<Value>(&line).ok()?;
+                (v["type"] == "control_response" && v["response"]["request_id"] == request.as_str()).then_some(v)
+            });
+            denied = answer.is_none_or(|a| a["response"]["response"]["behavior"] != "allow");
+        }
         emit(
             json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "is_error": denied}]}, "session_id": self.session}),
         );
@@ -666,6 +725,13 @@ impl Voice for Claude {
         );
     }
     fn finish(&mut self, text: Option<&str>) {
+        if std::env::var_os("HUFU_FAKE_USED").is_some() {
+            let status = if used() >= 100.0 { "rejected" } else { "allowed" };
+            emit(
+                json!({"type": "rate_limit_event", "rate_limit_info": {"status": status, "rateLimitType": "five_hour",
+                "utilization": used() / 100.0, "resetsAt": resets_at()}}),
+            );
+        }
         self.cost += 0.02;
         let mut result = json!({"type": "result", "subtype": "success", "is_error": false, "result": text.unwrap_or(""), "session_id": self.session, "total_cost_usd": self.cost,
             "usage": {"input_tokens": 50, "output_tokens": 70, "cache_read_input_tokens": 3}, "permission_denials": self.denied});
@@ -731,18 +797,26 @@ fn external(args: &[String]) -> i32 {
         Some("capabilities") => {
             emit(
                 json!({"permission_tiers": ["read-only", "workspace-write", "full-access"], "efforts": ["low", "high"], "native_effort": false, "checked_at_runtime": false,
-                "models": [], "resume": true, "structured_output": "instructed", "reports_usage": true, "reports_denials": true, "accepts_mcp_servers": false, "extra_dirs": true, "command_rules": true, "provides": [], "notes": []}),
+                "models": [], "resume": true, "structured_output": "instructed", "reports_usage": true, "reports_denials": true, "accepts_mcp_servers": false, "extra_dirs": true, "command_rules": true, "images": true, "fork": true, "own_mcp_off": true, "asks": true, "reports_quota": true,
+                "provides": [], "notes": []}),
             );
+            0
+        }
+        Some("quota") => {
+            emit(json!({"windows": [{"name": "day", "used_percent": used()}], "from": "the fake"}));
             0
         }
         Some("run") => {
             let req = &input["request"];
             // What the request carried beside the prompt, as arguments, for the `args` scenario.
             let mut argv = args.to_vec();
-            for (key, flag) in [("add_dirs", "--add-dir"), ("allowed_commands", "--allow")] {
+            for (key, flag) in [("add_dirs", "--add-dir"), ("allowed_commands", "--allow"), ("images", "--image")] {
                 for value in req[key].as_array().into_iter().flatten().filter_map(Value::as_str) {
                     argv.extend([flag.to_string(), value.to_string()]);
                 }
+            }
+            if req["own_mcp"] == false {
+                argv.push("--no-own-mcp".into());
             }
             let script = Script::new(
                 "external",
@@ -750,7 +824,8 @@ fn external(args: &[String]) -> i32 {
                 req["cwd"].as_str().map(str::to_string),
                 req["resume_session"].as_str().map(str::to_string),
                 &argv,
-            );
+            )
+            .forked(req["fork"] == true);
             perform(&script, &mut External { session: String::new(), denied: Vec::new(), touched: Vec::new() })
         }
         _ => 2,
@@ -805,7 +880,11 @@ fn control_ok(request_id: &str) {
 fn claude_live(argv: &[String]) -> i32 {
     let lines = Lines::start();
     let resumed = flag(argv, &["--resume"]);
+    let copies = argv.iter().any(|a| a == "--fork-session");
+    // The images that came with the messages, too.
+    let mut argv = argv.to_vec();
     let mut voice = Claude::new(resumed.is_some(), Some(Vec::new()));
+    voice.asks = flag(&argv, &["--permission-prompt-tool"]).filter(|t| t == "stdio").map(|_| &lines);
     let mut waiting: Vec<(String, String)> = Vec::new();
     let mut closed = false;
     loop {
@@ -815,7 +894,11 @@ fn claude_live(argv: &[String]) -> i32 {
             }
             match lines.0.recv() {
                 Ok(line) => match claude_input(&line) {
-                    Input::User(uuid, text) => waiting.push((uuid, text)),
+                    Input::User(uuid, text) => {
+                        let said = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null);
+                        argv.extend(image_args(&said["message"]["content"], "/source/media_type"));
+                        waiting.push((uuid, text));
+                    }
                     Input::Interrupt(id) => control_ok(&id),
                     Input::Other => {}
                 },
@@ -833,8 +916,8 @@ fn claude_live(argv: &[String]) -> i32 {
         let batch: Vec<(String, String)> = std::mem::take(&mut waiting);
         let mut answered: Vec<String> = batch.iter().map(|(u, _)| u.clone()).collect();
         let mut prompt = batch.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n\n");
-        let mut script = Script::new("claude", prompt.clone(), None, resumed.clone(), argv);
-        let session = resumed.clone().unwrap_or_else(|| "fake-session-1".to_string());
+        let mut script = Script::new("claude", prompt.clone(), None, resumed.clone(), &argv).forked(copies);
+        let session = script.session();
         voice.denied.clear();
         voice.started = false;
         // Waits up to `pause` for input. Returns the request id of an interrupt that ends the turn.
@@ -908,7 +991,7 @@ fn claude_live(argv: &[String]) -> i32 {
                             answered.push(uuid);
                             prompt = format!("{prompt}\n\n{text}");
                         }
-                        script = Script::new("claude", prompt.clone(), None, resumed.clone(), argv);
+                        script = Script::new("claude", prompt.clone(), None, resumed.clone(), &argv).forked(copies);
                         if script.scenario != "work" {
                             break;
                         }
@@ -943,8 +1026,15 @@ fn claude_live(argv: &[String]) -> i32 {
 /// answered once pi is idle. Closing stdin shuts pi down once its work is done.
 fn pi_rpc(argv: &[String]) -> i32 {
     let lines = Lines::start();
-    let resumed = flag(argv, &["--session"]);
-    let session = resumed.clone().unwrap_or_else(|| "fake-pi-session".to_string());
+    let original = flag(argv, &["--fork"]);
+    let copies = original.is_some();
+    let resumed = original.or(flag(argv, &["--session"]));
+    let mut argv = argv.to_vec();
+    let session = match &resumed {
+        Some(id) if copies => copy_of(id),
+        Some(id) => id.clone(),
+        None => "fake-pi-session".to_string(),
+    };
     let respond = |v: &Value, data: Value| {
         let mut r = json!({"type": "response", "command": v["type"], "success": true});
         if !v["id"].is_null() {
@@ -971,6 +1061,7 @@ fn pi_rpc(argv: &[String]) -> i32 {
             match v["type"].as_str().unwrap_or("") {
                 "prompt" | "steer" | "follow_up" => {
                     respond(&v, json!({"disposition": "started"}));
+                    argv.extend(image_args(&v["images"], "/mimeType"));
                     waiting.push(v["message"].as_str().unwrap_or_default().to_string());
                 }
                 "get_state" => respond(&v, state(false, 0)),
@@ -979,7 +1070,7 @@ fn pi_rpc(argv: &[String]) -> i32 {
             }
         }
         let mut prompt = waiting.remove(0);
-        let mut script = Script::new("pi", prompt.clone(), None, resumed.clone(), argv);
+        let mut script = Script::new("pi", prompt.clone(), None, resumed.clone(), &argv).forked(copies);
         let mut voice = Pi { rpc: true };
         // Waits up to `pause` for commands. Returns the `abort` command when one stops the run.
         let listen = |pause: Duration,
@@ -1081,7 +1172,7 @@ fn pi_rpc(argv: &[String]) -> i32 {
                         for text in steered.drain(..) {
                             prompt = format!("{prompt}\n\n{text}");
                         }
-                        script = Script::new("pi", prompt.clone(), None, resumed.clone(), argv);
+                        script = Script::new("pi", prompt.clone(), None, resumed.clone(), &argv).forked(copies);
                         if script.scenario != "work" {
                             break;
                         }
@@ -1246,6 +1337,8 @@ fn codex_app_server(argv: &[String]) -> i32 {
     let mut waiting: Vec<(Value, String)> = Vec::new();
     let mut turns = 0u32;
     let mut totals = (0u64, 0u64);
+    let mut copies = false;
+    let mut argv = argv.to_vec();
     let text_of = |params: &Value| -> String {
         params["input"]
             .as_array()
@@ -1275,14 +1368,26 @@ fn codex_app_server(argv: &[String]) -> i32 {
                     reply(&id, json!({"thread": {"id": t}}));
                     emit(json!({"method": "thread/started", "params": {"thread": {"id": t}}}));
                 }
-                "thread/resume" => {
-                    let t = params["threadId"].as_str().unwrap_or("thr_fake").to_string();
+                "account/rateLimits/read" => reply(
+                    &id,
+                    json!({"rateLimits": {"planType": "plus", "primary": {"usedPercent": used(), "windowDurationMins": 300, "resetsAt": resets_at()},
+                        "secondary": {"usedPercent": 12, "windowDurationMins": 10080, "resetsAt": resets_at() + 86400}}}),
+                ),
+                "thread/resume" | "thread/fork" => {
+                    let original = params["threadId"].as_str().unwrap_or("thr_fake").to_string();
+                    copies = msg["method"] == "thread/fork";
+                    let t = if copies { copy_of(&original) } else { original.clone() };
                     thread = Some(t.clone());
-                    resumed = Some(t.clone());
+                    resumed = Some(original);
                     totals = (120, 30);
                     reply(&id, json!({"thread": {"id": t}}));
                 }
-                "turn/start" if thread.is_some() => waiting.push((id, text_of(params))),
+                "turn/start" if thread.is_some() => {
+                    for item in params["input"].as_array().into_iter().flatten().filter(|i| i["type"] == "localImage") {
+                        argv.extend(["--image".to_string(), item["path"].as_str().unwrap_or("?").to_string()]);
+                    }
+                    waiting.push((id, text_of(params)))
+                }
                 "turn/start" => refuse(&id, "thread not found"),
                 "turn/steer" | "turn/interrupt" => refuse(&id, "no active turn"),
                 _ => {}
@@ -1293,7 +1398,7 @@ fn codex_app_server(argv: &[String]) -> i32 {
         let turn = format!("turn_{turns}");
         reply(&id, json!({"turn": {"id": turn, "status": "inProgress", "items": []}}));
         emit(json!({"method": "turn/started", "params": {"turn": {"id": turn, "status": "inProgress"}}}));
-        let mut script = Script::new("codex", prompt.clone(), None, resumed.clone(), argv);
+        let mut script = Script::new("codex", prompt.clone(), None, resumed.clone(), &argv).forked(copies);
         // Waits up to `pause` for requests. Returns true when an interrupt ended the turn.
         let listen = |pause: Duration, steered: &mut Vec<String>, waiting: &mut Vec<(Value, String)>| -> bool {
             let until = std::time::Instant::now() + pause;
@@ -1360,7 +1465,7 @@ fn codex_app_server(argv: &[String]) -> i32 {
                         for text in steered.drain(..) {
                             prompt = format!("{prompt}\n\n{text}");
                         }
-                        script = Script::new("codex", prompt.clone(), None, resumed.clone(), argv);
+                        script = Script::new("codex", prompt.clone(), None, resumed.clone(), &argv).forked(copies);
                         if script.scenario != "work" {
                             break;
                         }
@@ -1488,6 +1593,8 @@ fn acp_logins() -> Value {
 }
 
 fn acp(argv: &[String]) -> i32 {
+    let steering = std::env::var("HUFU_FAKE_STEERING").as_deref() == Ok("1");
+    let mut copies = false;
     let mut lines = Lines::start();
     let mut logged_in = false;
     let mut cwd: Option<String> = None;
@@ -1524,7 +1631,8 @@ fn acp(argv: &[String]) -> i32 {
         match msg.get("method").and_then(Value::as_str).unwrap_or("") {
             "initialize" => reply(
                 &id,
-                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}, "additionalDirectories": {}}},
+                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "promptCapabilities": {"image": true}, "sessionCapabilities": {"resume": {}, "fork": {}, "additionalDirectories": {}}},
+                    "_meta": {"steering": {"supported": steering}},
                     "agentInfo": {"name": "fake-acp", "version": "0.0.1"}, "authMethods": acp_logins()}),
             ),
             // A method that would open a browser must never be called.
@@ -1536,7 +1644,7 @@ fn acp(argv: &[String]) -> i32 {
                 logged_in = true;
                 reply(&id, json!({}));
             }
-            "session/new" | "session/load" | "session/resume" => {
+            "session/new" | "session/load" | "session/resume" | "session/fork" => {
                 cwd = params["cwd"].as_str().map(str::to_string);
                 let scenario = std::env::var("HUFU_FAKE_SCENARIO").unwrap_or_default();
                 if scenario == "auth" || (scenario == "login" && !logged_in) {
@@ -1545,8 +1653,12 @@ fn acp(argv: &[String]) -> i32 {
                     );
                     continue;
                 }
-                let session = params["sessionId"].as_str().map(str::to_string);
+                let mut session = params["sessionId"].as_str().map(str::to_string);
                 resumed = session.clone();
+                copies = msg["method"] == "session/fork";
+                if copies {
+                    session = session.map(|id| copy_of(&id));
+                }
                 for dir in params["additionalDirectories"].as_array().into_iter().flatten() {
                     argv.extend(["--add-dir".to_string(), dir.as_str().unwrap_or_default().to_string()]);
                 }
@@ -1568,14 +1680,15 @@ fn acp(argv: &[String]) -> i32 {
             }
             "session/prompt" => {
                 let session = params["sessionId"].as_str().unwrap_or("fake-acp-session").to_string();
-                let prompt: String = params["prompt"]
+                let mut prompt: String = params["prompt"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter_map(|b| b["text"].as_str())
                     .collect::<Vec<_>>()
                     .join("\n");
-                let script = Script::new("acp", prompt, cwd.clone(), resumed.clone(), &argv);
+                argv.extend(image_args(&params["prompt"], "/mimeType"));
+                let mut script = Script::new("acp", prompt.clone(), cwd.clone(), resumed.clone(), &argv).forked(copies);
                 match script.scenario.as_str() {
                     // A turn the agent started itself is still running (Kimi), and it says so.
                     "busy" if std::mem::take(&mut busy) => {
@@ -1638,6 +1751,11 @@ fn acp(argv: &[String]) -> i32 {
                                         cancelled = true;
                                         break 'work;
                                     }
+                                    Ok(line) if line.contains("_session/steering") => {
+                                        let said = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null);
+                                        reply(&said["id"], json!({"outcome": "injected"}));
+                                        prompt = format!("{prompt}\n\n{}", input_text(&said["params"]["prompt"]));
+                                    }
                                     Ok(_) => {}
                                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
                                     Err(_) => return 0,
@@ -1656,6 +1774,10 @@ fn acp(argv: &[String]) -> i32 {
                         if cancelled {
                             reply(&id, json!({"stopReason": "cancelled", "usage": acp_turn_usage()}));
                             continue;
+                        }
+                        script = Script::new("acp", prompt.clone(), cwd.clone(), resumed.clone(), &argv).forked(copies);
+                        if script.scenario == "work" {
+                            script.scenario = "ok".into();
                         }
                     }
                     _ => {}
@@ -1827,8 +1949,10 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
             if rest.first().map(String::as_str) != Some("exec") {
                 return 0; // `login status` and friends
             }
-            let resumed = rest.iter().position(|a| a == "resume").and_then(|i| rest.get(i + 1)).cloned();
-            let script = Script::new("codex", read_stdin(), flag(rest, &["--cd", "-C"]), resumed, rest);
+            let session = rest.iter().position(|a| a == "resume" || a == "fork");
+            let copies = session.is_some_and(|i| rest[i] == "fork");
+            let resumed = session.and_then(|i| rest.get(i + 1)).cloned();
+            let script = Script::new("codex", read_stdin(), flag(rest, &["--cd", "-C"]), resumed, rest).forked(copies);
             let last_message = flag(rest, &["-o", "--output-last-message"]);
             perform(&script, &mut Codex { last_message, resumed: script.resumed.is_some() })
         }
@@ -1844,9 +1968,22 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
                 out("fake-agy-low\tFake Agy (Low)");
                 return 0;
             }
-            let Some(prompt) = flag(rest, &["-p"]) else {
+            if rest.first().map(String::as_str) == Some("usage") {
+                let left = 1.0 - used() / 100.0;
+                let groups: Vec<Value> = ["Fast", "Thinking"]
+                    .iter()
+                    .map(|g| json!({"display_name": g, "buckets": [{"id": "b", "window": "5h", "remaining_fraction": left, "reset_time": {"seconds": resets_at()}}]}))
+                    .collect();
+                emit(json!({"command": {"name": "usage", "data": {"groups": groups}}}));
+                return 0;
+            }
+            let Some(mut prompt) = flag(rest, &["-p"]) else {
                 return 0;
             };
+            if flag(rest, &["--input-format"]).as_deref() == Some("stream-json") {
+                let said = serde_json::from_str::<Value>(read_stdin().trim()).unwrap_or(Value::Null);
+                prompt = input_text(&said["message"]["content"]);
+            }
             // Hufu's note on what the run may do comes first, as `[Hufu: ...]` and a blank line.
             let prompt = match prompt.strip_prefix("[Hufu:").and_then(|r| r.split_once("]\n\n")) {
                 Some((_, task)) => task.to_string(),
@@ -1884,18 +2021,24 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
                 out("  * grok-4.7\n  - fake-grok-fast");
                 return 0;
             }
-            // As the real one, which reads a prompt of its own that starts with `-` as options.
-            let Some(prompt) = rest.iter().find_map(|a| a.strip_prefix("--single=")).map(str::to_string) else {
+            if rest.first().map(String::as_str) == Some("usage") {
+                emit(json!({"status": "ok", "plan": "SuperGrok", "period": "weekly", "usedPercent": used(),
+                    "resetsAt": resets_at(), "payAsYouGo": {"mode": "off", "usedCents": 0}}));
+                return 0;
+            }
+            let Some(prompt) = flag(rest, &["--prompt-file"]).and_then(|f| std::fs::read_to_string(f).ok()) else {
                 return 0;
             };
+            let copies = rest.iter().any(|a| a == "--fork-session");
             let resumed = flag(rest, &["-r", "--resume"]);
             let named = flag(rest, &["-s", "--session-id"]);
-            let script = Script::new("grok", prompt, flag(rest, &["--cwd"]), resumed, rest);
-            let session = script.resumed.clone().or(named).unwrap_or_else(|| "fake-session-1".into());
+            let script = Script::new("grok", prompt, flag(rest, &["--cwd"]), resumed, rest).forked(copies);
+            let session = named.unwrap_or_else(|| script.session());
             perform(&script, &mut Grok { session })
         }
         "kimi" => {
-            let Some(prompt) = flag(rest, &["-p"]) else {
+            let file = flag(rest, &["--file"]).and_then(|f| std::fs::read_to_string(f).ok());
+            let Some(prompt) = file.or(flag(rest, &["-p"])) else {
                 return 0;
             };
             let script = Script::new("kimi", prompt, None, flag(rest, &["-S", "--session"]), rest);
@@ -1915,7 +2058,10 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
             if rest.windows(2).any(|w| w[0] == "--mode" && w[1] == "rpc") {
                 return pi_rpc(rest);
             }
-            let script = Script::new("pi", read_stdin(), None, flag(rest, &["--session"]), rest);
+            let original = flag(rest, &["--fork"]);
+            let copies = original.is_some();
+            let resumed = original.or(flag(rest, &["--session"]));
+            let script = Script::new("pi", read_stdin(), None, resumed, rest).forked(copies);
             perform(&script, &mut Pi { rpc: false })
         }
         "claude" => {
@@ -1928,7 +2074,8 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
             if rest.windows(2).any(|w| w[0] == "--input-format" && w[1] == "stream-json") {
                 return claude_live(rest);
             }
-            let script = Script::new("claude", read_stdin(), None, flag(rest, &["--resume"]), rest);
+            let copies = rest.iter().any(|a| a == "--fork-session");
+            let script = Script::new("claude", read_stdin(), None, flag(rest, &["--resume"]), rest).forked(copies);
             perform(&script, &mut Claude::new(script.resumed.is_some(), None))
         }
         other => {

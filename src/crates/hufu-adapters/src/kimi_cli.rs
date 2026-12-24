@@ -330,7 +330,7 @@ impl Adapter for KimiCli {
             Err(e) => return RunOutcome::failed(hufu_contract::reason::UNSUPPORTED, e.0),
         };
         if from_file(req)
-            && let Err(failed) = common::write_prompt(req, &full_prompt(req))
+            && let Some(failed) = common::write_prompt(req, &full_prompt(req))
         {
             return failed;
         }
@@ -528,5 +528,16 @@ mod tests {
         assert!(c.touched.is_empty());
         parse_line(&mut c, &sink, r#"{"role":"tool","tool_call_id":"w","content":"ok"}"#);
         assert_eq!(c.touched, ["a.rs"]);
+    }
+
+    #[test]
+    fn the_prompt_goes_through_a_file_where_kimi_reads_one() {
+        let mut p = profile("kimi-cli");
+        p.allow_full_access = true;
+        let mut req = request(Tier::FullAccess);
+        assert!(KimiCli.plan(&p, &req).unwrap().args.iter().any(|a| a == "-p"));
+        req.agent_version = Some("kimi 2.11.3".into());
+        let args = KimiCli.plan(&p, &req).unwrap().args;
+        assert!(args.iter().any(|a| a == "--file") && !args.iter().any(|a| a == "-p" || a.contains(&req.prompt)));
     }
 }

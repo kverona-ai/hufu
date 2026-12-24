@@ -136,9 +136,11 @@ mod tests {
 
     #[test]
     fn model_groups_are_counted_apart() {
-        let one = Quota { windows: vec![window(Some("a"), 100.0, 60), window(Some("b"), 10.0, 60)], ..Quota::default() };
+        let one =
+            Quota { windows: vec![window(Some("a"), 100.0, 60), window(Some("b"), 10.0, 60)], ..Quota::default() };
         assert!(!one.judged().exhausted);
-        let all = Quota { windows: vec![window(Some("a"), 100.0, 90), window(Some("b"), 100.0, 30)], ..Quota::default() };
+        let all =
+            Quota { windows: vec![window(Some("a"), 100.0, 90), window(Some("b"), 100.0, 30)], ..Quota::default() };
         let judged = all.clone().judged();
         assert!(judged.exhausted);
         assert_eq!(judged.resets_at, all.windows[1].resets_at);

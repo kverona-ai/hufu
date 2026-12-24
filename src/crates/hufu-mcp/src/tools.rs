@@ -5,14 +5,14 @@ use std::time::{Duration, Instant};
 
 use hufu_contract::time::parse_duration;
 use hufu_contract::{Delivery, Tier};
-use hufu_core::config::{self, Grant, Loaded, Route};
+use hufu_core::config::{self, Grant, Home, Loaded, Route};
 use hufu_core::error::{HufuError, Result};
 use hufu_core::mission::{self, MissionSpec};
 use hufu_core::prune::{self, PruneOptions};
 use hufu_core::spec::{ComputerUseOverride, TaskSpec};
 use hufu_core::store::{self, JobState};
 use hufu_core::submit::{self, Context, Options};
-use hufu_core::{capability, doctor, ops, runner, setup, talk};
+use hufu_core::{approval, capability, doctor, ops, quota, runner, setup, talk};
 use serde_json::{Value, json};
 
 use crate::Server;
@@ -38,6 +38,9 @@ fn submit_schema() -> Value {
             "title": {"type": "string"},
             "cwd": {"type": "string", "description": "The workspace. Default: the directory the MCP server runs in."},
             "add_dirs": {"type": "array", "items": {"type": "string"}, "description": "More directories the agent may use under its tier, beside cwd, for example a sibling repository it must read. Profiles whose capabilities in hufu_agents say `extra_dirs: true` only."},
+            "images": {"type": "array", "items": {"type": "string"}, "description": "Image files that go with the prompt (png, jpg, gif, webp), for example a screenshot or a mock-up. Profiles whose capabilities say `images: true` only."},
+            "own_mcp": {"type": "boolean", "description": "false: run without the MCP servers of the agent's own configuration, for a job that needs none of them. Profiles whose capabilities say `own_mcp_off: true` only."},
+            "approvals": {"type": "string", "enum": ["deny", "ask"], "description": "What happens to an action the tier does not cover. deny (default): it is refused and the agent goes on. ask: the agent waits, hufu_wait returns with the question in `ask`, and you answer with hufu_approve. Only for a job you or the user will follow, and profiles whose capabilities say `asks: true`."},
             "permission": {"type": "string", "enum": TIERS, "description": "Default read-only. full-access must be asked for explicitly."},
             "effort": {"type": "string", "description": "Reasoning effort for this job: default, off, low, medium, high, xhigh, max, or native:<value>. Left out: the profile's effort, then defaults.effort. hufu_agents lists the levels each profile has; a level it lacks is an error unless the profile sets effort_fallback: nearest."},
             "model": {"type": "string", "description": "A model id for this job, passed to the agent as it is. Left out: the profile's model, then the agent's own default. hufu_models lists the ids a profile's agent offers."},
@@ -110,6 +113,17 @@ const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "hufu_usage",
+        title: "Usage limits left",
+        description: "How much of each account's usage limits is used, and when they reset, asked from the agents themselves without a prompt. Look before you hand out a lot of work, or after a job ended with `rate_limited`. Without `agents`: every configured profile whose agent can say. `used_up_until` marks an account that serves nothing until then; a pool tries it last on its own. `source: last` is the last report from a job.",
+        schema: || {
+            obj(
+                json!({"agents": {"type": "array", "items": {"type": "string"}, "description": "Profile or pool names from hufu_agents."}}),
+                &[],
+            )
+        },
+    },
+    Tool {
         name: "hufu_submit",
         title: "Submit a job",
         description: "Hands one task to another agent as a background job and returns its id at once. Validation happens before anything starts: an unsupported tier, effort or capability is an error, never a silent downgrade.",
@@ -129,7 +143,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "hufu_wait",
         title: "Wait for jobs",
-        description: "Blocks until one of the jobs has ended (`until: all` waits for every one), or until the timeout, then gives each job's state; a job that ended also brings the end of its final message. `pending` lists the jobs still running: wait for those next. `wait_timed_out: true` means the time ran out first, not that anything failed: call again. A host that takes background tasks (Claude Code does) gets the wait as a task instead, which ends when the jobs do, whatever the timeout, and brings this same answer. Read a finished job's whole outcome with hufu_result.",
+        description: "Blocks until one of the jobs has ended (`until: all` waits for every one), a job waits for your answer (`ask`: answer with hufu_approve), or until the timeout, then gives each job's state; a job that ended also brings the end of its final message. `pending` lists the jobs still running: wait for those next. `wait_timed_out: true` means the time ran out first, not that anything failed: call again. A host that takes background tasks (Claude Code does) gets the wait as a task instead, which ends when the jobs do, whatever the timeout, and brings this same answer. Read a finished job's whole outcome with hufu_result.",
         schema: || {
             obj(
                 json!({"job": {"type": "string"}, "jobs": {"type": "array", "items": {"type": "string"}}, "until": {"type": "string", "enum": ["any", "all"], "description": "any (the default): return as soon as one of the jobs has ended, so none waits unseen behind a longer one. all: once every job has ended."}, "timeout_s": {"type": "integer", "minimum": 1, "maximum": 600, "description": "Default 50. Some hosts end a tool call themselves: Codex after 60 to 300 s, Antigravity after 180 s."}}),
@@ -179,7 +193,27 @@ const TOOLS: &[Tool] = &[
         name: "hufu_resume",
         title: "Follow up on a job",
         description: "Sends a follow-up prompt to the session of a finished job, as a new job. Only for agents that can resume a session. hufu_send does the same for a finished job, and for a running one delivers into the same job.",
-        schema: || obj(json!({"job": {"type": "string"}, "prompt": {"type": "string"}}), &["job", "prompt"]),
+        schema: || {
+            obj(
+                json!({
+                    "job": {"type": "string"},
+                    "prompt": {"type": "string"},
+                    "fork": {"type": "boolean", "description": "Go on in a copy of the session and leave the session itself as it is, for example to try two ways from one point. The workspace is the same one. Profiles whose capabilities say `fork: true` only."}
+                }),
+                &["job", "prompt"],
+            )
+        },
+    },
+    Tool {
+        name: "hufu_approve",
+        title: "Answer a job's question",
+        description: "Answers the question a job started with `approvals: ask` waits with: hufu_wait and hufu_status show it as `ask`, with the tool, the whole command or path, and why the tier refuses it. `allow: true` lets this one action through; false refuses it and the agent goes on without it, with your `reason`. Allow only what the user's request covers; when in doubt, ask the user first. Without an answer until `expires_at` the action is refused.",
+        schema: || {
+            obj(
+                json!({"job": {"type": "string"}, "allow": {"type": "boolean"}, "reason": {"type": "string", "description": "For a refusal: what the agent should know or do instead."}}),
+                &["job", "allow"],
+            )
+        },
     },
     Tool {
         name: "hufu_mission_start",
@@ -302,7 +336,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "hufu_profile_set",
         title: "Add or change a profile",
-        description: "Creates or updates an agent profile. Fields: adapter (codex-cli, agy-cli, grok-cli, cursor-cli, claude-cli, kimi-cli, pi, acp, external), model, provider, effort (the profile's default level), effort_fallback (nearest: use the closest level the agent has instead of refusing), permission, account (a label), home (the agent's own login directory, which is how two accounts of one agent are kept apart), env (names of variables to pass through), env_from ({AGENT_VAR: SHELL_VAR}), vars, command, description, provides ({computer_use: {via: native|lcu}}). Never put a secret value here.",
+        description: "Creates or updates an agent profile. Fields: adapter (codex-cli, agy-cli, grok-cli, cursor-cli, claude-cli, kimi-cli, pi, acp, external), model, provider, effort (the profile's default level), effort_fallback (nearest: use the closest level the agent has instead of refusing), permission, own_mcp (false: jobs run without the MCP servers of the agent's own configuration), approvals (deny, or ask: an action the tier does not cover waits for hufu_approve), account (a label), home (the agent's own login directory, which is how two accounts of one agent are kept apart), env (names of variables to pass through), env_from ({AGENT_VAR: SHELL_VAR}), vars, command, description, provides ({computer_use: {via: native|lcu}}). Never put a secret value here.",
         schema: || {
             obj(
                 json!({"name": {"type": "string"}, "profile": {"type": "object"}, "merge": {"type": "boolean", "description": "Keep fields that are not named. Default true."}, "project": {"type": "boolean"}}),
@@ -372,6 +406,7 @@ pub fn names(child: bool) -> Vec<&'static str> {
 const READ_ONLY: &[&str] = &[
     "hufu_agents",
     "hufu_models",
+    "hufu_usage",
     "hufu_status",
     "hufu_wait",
     "hufu_result",
@@ -431,6 +466,21 @@ pub fn job_view(state: &JobState) -> Value {
     v
 }
 
+/// The same, with the question the job waits with.
+fn asking_view(home: &Home, state: &JobState) -> Value {
+    let mut v = job_view(state);
+    if let Some(ask) = approval::open(home, state) {
+        v["ask"] = json!(ask);
+    }
+    v
+}
+
+/// A list of names; anything that is no text is left out.
+fn strings(args: &Value, key: &str) -> Vec<String> {
+    let items = args.get(key).and_then(Value::as_array).into_iter().flatten();
+    items.filter_map(|m| m.as_str().map(str::to_string)).collect()
+}
+
 impl Server<'_> {
     fn load(&self, cwd: Option<&str>) -> Result<(Loaded, PathBuf)> {
         let dir = match cwd {
@@ -454,7 +504,7 @@ const WAIT_MESSAGE_CHARS: usize = 1500;
 /// A job as hufu_wait shows it: the compact view, and for a job that ended the end of its final
 /// message, so the outcome arrives with the news that the job ended.
 fn wait_view(server: &Server, state: &JobState) -> Value {
-    let mut v = job_view(state);
+    let mut v = asking_view(&server.home, state);
     if !state.state.is_terminal() {
         return v;
     }
@@ -534,7 +584,7 @@ pub fn call(server: &Server, name: &str, args: &Value, ctl: &Ctl) -> Result<Valu
         "computer_use" => computer_use(server, args),
         "hufu_agents" => {
             let (loaded, _) = server.load(None)?;
-            let agents = ops::agents(&loaded, adapters, flag(args, "probe"));
+            let agents = ops::agents(home, &loaded, adapters, flag(args, "probe"));
             Ok(
                 json!({"agents": agents, "roles": loaded.config.roles, "computer_use": loaded.config.capabilities.computer_use}),
             )
@@ -543,6 +593,11 @@ pub fn call(server: &Server, name: &str, args: &Value, ctl: &Ctl) -> Result<Valu
             let (loaded, dir) = server.load(text(args, "cwd"))?;
             let view = ops::models(&loaded, adapters, need(args, "agent")?, &dir)?;
             serde_json::to_value(view).map_err(|e| HufuError::internal(e.to_string()))
+        }
+        "hufu_usage" => {
+            let (loaded, dir) = server.load(None)?;
+            let names: Vec<String> = strings(args, "agents");
+            Ok(json!({"usage": quota::usage(home, &loaded, adapters, &names, &dir)?}))
         }
         "hufu_submit" => {
             let (loaded, _) = server.load(text(args, "cwd"))?;
@@ -595,7 +650,7 @@ pub fn call(server: &Server, name: &str, args: &Value, ctl: &Ctl) -> Result<Valu
             if let Some(job) = text(args, "job") {
                 let id = store::resolve_job(home, job)?;
                 submit::kick(home, &id);
-                return Ok(job_view(&store::load_state(home, &id)?));
+                return Ok(asking_view(home, &store::load_state(home, &id)?));
             }
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
             let mission = text(args, "mission");
@@ -607,7 +662,8 @@ pub fn call(server: &Server, name: &str, args: &Value, ctl: &Ctl) -> Result<Valu
                     })
                 })
                 .collect();
-            let active: Vec<Value> = jobs.iter().filter(|j| !j.state.is_terminal()).map(job_view).collect();
+            let active: Vec<Value> =
+                jobs.iter().filter(|j| !j.state.is_terminal()).map(|j| asking_view(home, j)).collect();
             let recent: Vec<Value> =
                 jobs.iter().rev().filter(|j| j.state.is_terminal()).take(limit).map(job_view).collect();
             Ok(json!({"active": active, "recent": recent}))
@@ -634,6 +690,14 @@ pub fn call(server: &Server, name: &str, args: &Value, ctl: &Ctl) -> Result<Valu
             let pending: Vec<&str> = states.iter().filter(|s| !s.state.is_terminal()).map(|s| s.id.as_str()).collect();
             let ended = states.len() - pending.len();
             let mut next = Vec::new();
+            let asking: Vec<&str> =
+                states.iter().filter(|s| approval::open(home, s).is_some()).map(|s| s.id.as_str()).collect();
+            if !asking.is_empty() {
+                next.push(format!(
+                    "{} waits for your answer to `ask`: call hufu_approve, then wait again",
+                    asking.join(", ")
+                ));
+            }
             if ended > 0 {
                 next.push(
                     "hufu_result gives a finished job's whole outcome: final message, changed files, checks"
@@ -648,7 +712,7 @@ pub fn call(server: &Server, name: &str, args: &Value, ctl: &Ctl) -> Result<Valu
                 ));
             }
             let mut v = json!({
-                "wait_timed_out": end != runner::WaitEnd::Settled,
+                "wait_timed_out": matches!(end, runner::WaitEnd::TimedOut | runner::WaitEnd::Stopped),
                 "jobs": states.iter().map(|s| wait_view(server, s)).collect::<Vec<_>>(),
             });
             if !pending.is_empty() {
@@ -729,8 +793,20 @@ pub fn call(server: &Server, name: &str, args: &Value, ctl: &Ctl) -> Result<Valu
             let spec = store::load_spec(home, &id)?;
             let loaded = config::load(home, &spec.cwd)?;
             let ctx = Context { home, config: &loaded.config, adapters };
-            let state = submit::resume(&ctx, &id, need(args, "prompt")?, false, |_| {})?;
+            let fork = flag(args, "fork");
+            let state = submit::resume(&ctx, &id, need(args, "prompt")?, false, |s| s.fork = fork)?;
             Ok(job_view(&state))
+        }
+        "hufu_approve" => {
+            let id = store::resolve_job(home, need(args, "job")?)?;
+            let allow = args
+                .get("allow")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| HufuError::usage("`allow` must be true or false"))?;
+            let ask = approval::answer(home, &id, allow, text(args, "reason"))?;
+            Ok(
+                json!({"job": id, "allowed": allow, "ask": ask, "next": "the job goes on: call hufu_wait with this job"}),
+            )
         }
         "hufu_mission_start" => {
             let (loaded, dir) = server.load(text(args, "cwd"))?;
@@ -905,13 +981,7 @@ pub fn call(server: &Server, name: &str, args: &Value, ctl: &Ctl) -> Result<Valu
             Ok(json!({"written": path.display().to_string()}))
         }
         "hufu_pool_set" => {
-            let members: Vec<String> = args
-                .get("members")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|m| m.as_str().map(str::to_string))
-                .collect();
+            let members: Vec<String> = strings(args, "members");
             let path = server.target(args);
             ops::pool_set(
                 &path,
@@ -931,13 +1001,7 @@ pub fn call(server: &Server, name: &str, args: &Value, ctl: &Ctl) -> Result<Valu
         "hufu_init" => Ok(serde_json::to_value(setup::init(home, adapters, flag(args, "force"))?)
             .map_err(|e| HufuError::internal(e.to_string()))?),
         "hufu_setup" => {
-            let mut hosts: Vec<String> = args
-                .get("agents")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|m| m.as_str().map(str::to_string))
-                .collect();
+            let mut hosts: Vec<String> = strings(args, "agents");
             if hosts.is_empty() {
                 hosts = setup::detect_hosts();
             }

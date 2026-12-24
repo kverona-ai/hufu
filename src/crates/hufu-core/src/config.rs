@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hufu_contract::time::parse_duration;
-use hufu_contract::{AdapterRegistry, Effort, PermissionRequests, Profile, Tier, proc};
+use hufu_contract::{AdapterRegistry, Approvals, Effort, PermissionRequests, Profile, Tier, proc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -121,6 +121,8 @@ pub struct Defaults {
     pub effort: Effort,
     pub timeout: String,
     pub inactivity_timeout: String,
+    /// How long a question to the requester waits (`approvals: ask`) before the action is refused.
+    pub approval_timeout: String,
     pub isolation: Isolation,
     /// How many characters of the final message `hufu result` shows before `--full`.
     pub result_chars: usize,
@@ -134,6 +136,7 @@ impl Default for Defaults {
             effort: Effort::Default,
             timeout: "30m".into(),
             inactivity_timeout: "10m".into(),
+            approval_timeout: "10m".into(),
             isolation: Isolation::None,
             result_chars: 4000,
             retry: RetryPolicy::default(),
@@ -437,6 +440,7 @@ impl Config {
         for (field, value) in [
             ("defaults.timeout", &self.defaults.timeout),
             ("defaults.inactivity_timeout", &self.defaults.inactivity_timeout),
+            ("defaults.approval_timeout", &self.defaults.approval_timeout),
             ("defaults.retry.backoff", &self.defaults.retry.backoff),
             ("missions.budgets.max_wall_clock", &self.missions.budgets.max_wall_clock),
             ("retention.max_age", &self.retention.max_age),
@@ -489,6 +493,18 @@ impl Config {
             }
             if profile.permission_requests == PermissionRequests::Verified && profile.adapter != "acp" {
                 out.push(format!("{at}.permission_requests: only applies to adapter `acp`"));
+            }
+            if profile.own_mcp == Some(false) && !adapter.capabilities(profile).own_mcp_off {
+                out.push(format!(
+                    "{at}.own_mcp: adapter `{}` cannot run its agent without the MCP servers of the agent's own configuration",
+                    profile.adapter
+                ));
+            }
+            if profile.approvals == Some(Approvals::Ask) && !adapter.capabilities(profile).asks {
+                out.push(format!(
+                    "{at}.approvals: with adapter `{}` the agent cannot wait for an answer, so `ask` has no effect here",
+                    profile.adapter
+                ));
             }
             if self.pools.contains_key(name) {
                 out.push(format!("{at}: a pool has the same name; profile and pool names share one namespace"));
@@ -617,6 +633,17 @@ pub fn presets() -> BTreeMap<String, Profile> {
         p.auth_method = Some("cursor_login".into());
         p.env = vec!["CURSOR_API_KEY".into()];
     });
+    add(
+        "dsh",
+        "acp",
+        "DeepSeek Harness over ACP (developer preview). It uploads session logs to deepseek.com until you turn off Settings > General > Upload Session Log in `dsh`",
+        &|p| {
+            p.command = vec!["dsh".into(), "--profile".into(), "acp".into()];
+            p.env = vec!["DEEPSEEK_API_KEY".into()];
+            // Usage statistics are a setting of their own, apart from the session logs.
+            p.vars.insert("DSH_TELEMETRY_MODE".into(), "DISABLED".into());
+        },
+    );
     out
 }
 

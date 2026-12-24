@@ -514,8 +514,7 @@ impl Client<'_> {
             let notes = mailbox.take_urgent();
             let id = self.next_id;
             self.next_id += 1;
-            let params =
-                json!({"sessionId": sid, "prompt": [{"type": "text", "text": mailbox::prompt_of(&notes)}]});
+            let params = json!({"sessionId": sid, "prompt": [{"type": "text", "text": mailbox::prompt_of(&notes)}]});
             if self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "_session/steering", "params": params})) {
                 self.steering.insert(id, notes);
             } else {
@@ -904,8 +903,9 @@ impl Client<'_> {
                     if !can {
                         return Err(Rpc::Error {
                             code: -32601,
-                            message: "the agent cannot fork a session: it does not advertise `sessionCapabilities.fork`"
-                                .into(),
+                            message:
+                                "the agent cannot fork a session: it does not advertise `sessionCapabilities.fork`"
+                                    .into(),
                             kind: None,
                         });
                     }

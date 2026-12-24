@@ -41,10 +41,14 @@ pub enum Command {
     Send(SendArgs),
     /// Send a follow-up prompt to the session of a finished job.
     Resume(ResumeArgs),
+    /// Answer the question a job waits with (`--approvals ask`): allow the action, or `--deny` it.
+    Approve(ApproveArgs),
     /// List profiles and pools with their capabilities and roles.
     Agents(AgentsArgs),
     /// Ask the agent behind a profile which models and effort levels it offers.
     Models(ModelsArgs),
+    /// Show how much of each account's usage limits is left, and when they reset.
+    Usage(UsageArgs),
     /// Check installation, logins and configuration.
     Doctor(DoctorArgs),
     /// Free disk space: old worktrees and records of finished jobs and missions.
@@ -103,6 +107,15 @@ pub struct RunArgs {
     /// Another directory the agent may use under its tier, beside the workspace. Repeatable.
     #[arg(long = "add-dir")]
     pub add_dir: Vec<String>,
+    /// An image that goes with the prompt (png, jpg, gif or webp). Repeatable.
+    #[arg(long = "image")]
+    pub image: Vec<String>,
+    /// Without the MCP servers of the agent's own configuration.
+    #[arg(long = "no-own-mcp")]
+    pub no_own_mcp: bool,
+    /// ask: an action the tier does not cover waits for `hufu approve`. deny: it is refused.
+    #[arg(long)]
+    pub approvals: Option<String>,
     /// Time limit, for example 30m or 2h.
     #[arg(short, long)]
     pub timeout: Option<String>,
@@ -251,8 +264,29 @@ pub struct ResumeArgs {
     pub job: String,
     /// The follow-up prompt. `-` reads it from stdin.
     pub prompt: Vec<String>,
+    /// Go on in a copy of the session and leave the session itself as it is, for example to try
+    /// two ways from the same point.
+    #[arg(long)]
+    pub fork: bool,
     #[arg(short, long)]
     pub wait: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ApproveArgs {
+    pub job: String,
+    /// Refuse the action. The agent goes on without it.
+    #[arg(long)]
+    pub deny: bool,
+    /// With --deny: what to tell the agent.
+    #[arg(long, requires = "deny")]
+    pub reason: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct UsageArgs {
+    /// Profiles or pools. Default: every configured profile whose agent can say.
+    pub names: Vec<String>,
 }
 
 #[derive(Args, Debug)]
@@ -523,6 +557,12 @@ pub struct ProfileArgs {
     /// This profile can operate desktop applications: native, lcu, or another runtime name.
     #[arg(long = "computer-use")]
     pub computer_use: Option<String>,
+    /// true or false: whether jobs of this profile get the MCP servers of the agent's own configuration.
+    #[arg(long = "own-mcp")]
+    pub own_mcp: Option<bool>,
+    /// deny (the default) or ask: what happens to an action the tier does not cover.
+    #[arg(long)]
+    pub approvals: Option<String>,
     /// ACP only: someone checked that this agent asks before it acts.
     #[arg(long = "verified")]
     pub verified: bool,
