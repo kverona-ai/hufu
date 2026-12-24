@@ -259,11 +259,14 @@ install scripts and `hufu update` now serve it.
 | `approvals: ask`: an action the tier does not cover waits for the requester (`hufu approve`, `hufu_approve`), for one action and a limited time. Off by default | FR-73, [ADR-0016](adr/0016-the-requester-can-answer-approvals.md) |
 | Prompts of Grok Build and Kimi Code go in a file instead of the command line, and a long prompt for Antigravity is streamed; Kimi Code takes messages into its running turn over ACP | [Adapter contract, section 1.3](technical/adapter-contract.md#13-images-forks-own-mcp-servers-questions-and-usage-limits) |
 | A second full test, review and measurement of everything above: jobs far back in a long queue look at it less often and the first in line more often, so a freed slot is filled sooner; asking an agent for its limits holds up neither a cancel nor the next account; a used-up account's turns in a `round-robin` pool are shared out evenly; a limit after an earlier one has reset is remembered; a retried fork is not charged for the original session; `hufu run --wait --follow` starts the job itself when the daemon goes away | 200 waiting jobs of 0.3 s each finish in about 21 s instead of 27 s |
+| From a run with the real Codex 0.180 and Antigravity 1.6.4: a long prompt reaches Antigravity (it refused to start), a Grok Build nobody is logged in to is reported before a job runs, and a command Codex asked to run again is listed once in `denied_actions`, with the requester's reason, or not at all when it was allowed | |
 | Preset `dsh` for DeepSeek Harness over ACP | Not chosen by `hufu init`, because it uploads session logs by default |
 
 The items on usage limits, images, forks, approvals and MCP servers follow the comparison of the agents
 in the [agent landscape, section 3.12](research/agent-landscape.md#312-capabilities-compared). They were
-written from the agents' documentation and public source and are tested against fake agents.
+written from the agents' documentation and public source and are tested against fake agents. On
+2026-12-24 Codex was also run for real with an image, a fork, a refused approval and its usage limits,
+and Antigravity with its usage limits.
 
 ## Later
 

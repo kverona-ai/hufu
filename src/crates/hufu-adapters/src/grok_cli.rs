@@ -193,9 +193,16 @@ impl Adapter for GrokCli {
                 probe.authenticated = Some(true);
                 probe.detail = Some("XAI_API_KEY is set".into());
             } else {
-                probe.detail = Some("the login state is reported by Grok when a job runs".into());
+                let said = program.ask(&["models"], Duration::from_secs(15));
+                probe.authenticated = said.and_then(|out| login_said(&out.stdout));
+                match probe.authenticated {
+                    Some(false) => probe.hint = Some(LOGIN.into()),
+                    Some(true) => {}
+                    None => probe.detail = Some("Grok did not say whether it is logged in; a job will".into()),
+                }
             }
-            if let Some(version) = &probe.version
+            if probe.hint.is_none()
+                && let Some(version) = &probe.version
                 && !common::grok_unified(version)
             {
                 probe.hint = Some(
@@ -366,9 +373,21 @@ impl Adapter for GrokCli {
         cwd: &Path,
         stop: &dyn Fn() -> bool,
     ) -> Result<Quota, AdapterError> {
-        let (out, from) =
-            common::run_listing_until(profile, DEFAULT, env, cwd, &["usage", "--json"], Duration::from_secs(60), stop)?;
-        parse_quota(&out, from)
+        common::run_listing_until(profile, DEFAULT, env, cwd, &["usage", "--json"], Duration::from_secs(60), stop)
+            .and_then(|(out, from)| parse_quota(&out, from))
+            .map_err(|e| {
+                // Without a login Grok only says that it cannot show the usage "here".
+                let key = common::resolve(profile, DEFAULT, env).is_ok_and(|p| p.has_env("XAI_API_KEY"));
+                if key || stop() {
+                    return e;
+                }
+                let limit = Duration::from_secs(15);
+                let said = common::run_listing_until(profile, DEFAULT, env, cwd, &["models"], limit, stop);
+                match said.ok().and_then(|(out, _)| login_said(&out)) {
+                    Some(false) => AdapterError(format!("Grok is not logged in: {LOGIN}")),
+                    _ => e,
+                }
+            })
     }
 
     fn run(&self, profile: &Profile, req: &RunRequest, sink: &dyn EventSink, cancel: &CancelToken) -> RunOutcome {
@@ -395,6 +414,19 @@ impl Adapter for GrokCli {
             common::check_stop_reason(&mut out, stop);
         }
         out
+    }
+}
+
+/// Whether Grok has a login, by what `grok models` prints before its list. That command exits with
+/// 0 either way, and the text may name the account, so only the verdict is kept.
+fn login_said(models: &str) -> Option<bool> {
+    let line = models.split("Available models:").next()?.to_ascii_lowercase();
+    if line.contains("not authenticated") || line.contains("not logged in") {
+        Some(false)
+    } else if line.contains("logged in") || line.contains("authenticated") {
+        Some(true)
+    } else {
+        None
     }
 }
 
@@ -751,6 +783,9 @@ mod tests {
             parse_models("You are not authenticated.\n\nDefault model: grok-4.7\n\nAvailable models:\n").is_empty()
         );
         assert_eq!(parse_models("grok-4.7\n").len(), 1);
+        let login =
+            [said, "\nYou are not authenticated.\n\nDefault model: grok-4.7\n", "grok-4.7\n", ""].map(login_said);
+        assert_eq!(login, [Some(true), Some(false), None, None]);
     }
 
     /// Feeds `lines` to a reader and ends the run with `code`.

@@ -278,7 +278,7 @@ starts, or goes to another member of a pool.
 | `codex-cli` | `--image=<path>` | `codex exec fork <id>` | `-c mcp_servers.<name>.enabled=false` for each server of the user's `config.toml` | no | through the app server, as below |
 | `codex-app` | `localImage` input | `thread/fork` | as `codex-cli` | yes: `approvalPolicy: on-request` | `account/rateLimits/read`; `account/rateLimits/updated` during a job |
 | `claude-cli` | base64 blocks in the streamed message | `--fork-session` | `--strict-mcp-config` | yes, with `live_input`: `--permission-prompt-tool stdio` | no; `rate_limit_event` during a job |
-| `agy-cli` | no: `-p` takes text only | no | no | no | `agy usage --json` ⚠️ |
+| `agy-cli` | no: `-p` takes text only | no | no | no | `agy usage --json` 🖥 |
 | `grok-cli` | `--image <path>` | `--fork-session --session-id <new uuid>` | no | no | `grok usage --json` ⚠️ |
 | `kimi-cli` | no | no | no | no | no |
 | `pi` | `images` of the RPC `prompt`; not with `live_input: false` | `--fork <id>` | `--no-mcp` | no: it has no approvals | no |
@@ -819,12 +819,13 @@ agy acp                                                      # preset `agy-acp`
 - **`add_dirs`** become `--add-dir <dir>`, which adds the directory to agy's workspace: read at
   `read-only`, edits allowed at `workspace-write` (1.5.30 🖥: `read_file` there succeeds).
 - **A long prompt is streamed.** One too long for a command-line argument goes in with
-  `-p --input-format stream-json`, as a single user message on standard input, which is then closed.
-  Ordinary prompts stay an argument.
+  `--input-format stream-json`, as a single user message on standard input, which is then closed.
+  `-p` is left out there: agy takes the word after it as the prompt, and 1.6.4 refuses to start when
+  that is an option 🖥. Ordinary prompts stay an argument.
 - **Usage limits**: `agy usage --json`, since 1.5.22, starts no conversation. Its output is not
-  documented; the shape read here (`command.data.groups[].buckets[]` with `remaining_fraction` and
-  `reset_time`) comes from a third party's client ⚠️, so the adapter also takes near variants and says
-  so when it finds no figures. Accounts with an API key have no such limits.
+  documented; 1.6.4 prints `command.data.groups[]` (`name`) with `buckets[]` (`window`,
+  `remaining_fraction`, and `reset_time` once something is used) 🖥. The adapter also takes near
+  variants and says so when it finds no figures. Accounts with an API key have no such limits.
 - Models: `hufu models` runs `agy models` (one `slug<TAB>name` line each). Which one is the default
   depends on the account and on what the user chose before. A slug that ends in a level
   (`gemini-4-neon-high`) already picks the effort; `--effort` switches the current model to its
@@ -940,6 +941,8 @@ grok agent stdio                                             # preset `grok-acp`
   `hufu setup --agent grok` registers Hufu) and also from Claude Code's and Cursor's files.
 - `--no-auto-update` keeps a job from updating Grok in the background. `grok agent stdio` has no
   such flag, so the preset `grok-acp` sets `GROK_DISABLE_AUTOUPDATER=1` instead.
+- **Login state.** `grok models` starts with a line that says whether somebody is logged in, and exits
+  with `0` either way 🖥. `hufu agents --probe`, `hufu doctor` and a failed `hufu usage` go by that line.
 - Account: `home` becomes `GROK_HOME`. Auth: `XAI_API_KEY` if passed through, or a saved
   `grok login` (`grok login --device-auth` on a machine without a browser).
 - ACP: `grok agent stdio` (preset `grok-acp`). Of the login methods it lists, Hufu calls only

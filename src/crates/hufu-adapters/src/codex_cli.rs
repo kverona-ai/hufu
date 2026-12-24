@@ -531,11 +531,18 @@ pub(crate) fn parse_item(c: &mut Collected, sink: &dyn EventSink, item: &Value, 
             } else {
                 c.tool(sink, id, "execute", command, status);
             }
+            // Codex asks to run a command again outside the sandbox that stopped it.
+            if completed {
+                c.retried(command, "execute");
+            }
             let declined = text("status") == "declined";
             let blocked = text("status") == "failed" && common::looks_like_denial(output);
             if declined || blocked {
-                let detail =
-                    if declined { "declined by the approval policy".to_string() } else { proc::tail(output, 300) };
+                let detail = if declined {
+                    c.reasons.remove(id).unwrap_or_else(|| "declined by the approval policy".into())
+                } else {
+                    proc::tail(output, 300)
+                };
                 let allow = c.hint("execute", command);
                 c.deny_with(sink, command, "execute", &detail, allow);
             }
@@ -553,7 +560,8 @@ pub(crate) fn parse_item(c: &mut Collected, sink: &dyn EventSink, item: &Value, 
             c.tool(sink, id, "edit", &paths.join(", "), status);
             if status == "failed" {
                 let allow = paths.first().and_then(|p| c.hint("edit", p));
-                c.deny_with(sink, &paths.join(", "), "edit", "the file change was not applied", allow);
+                let detail = c.reasons.remove(id).unwrap_or_else(|| "the file change was not applied".into());
+                c.deny_with(sink, &paths.join(", "), "edit", &detail, allow);
             }
         }
         "mcp_tool_call" => {
@@ -744,6 +752,24 @@ mod tests {
         let out = c.outcome(&sink, ended(0), &request(Tier::WorkspaceWrite), true, "");
         assert_eq!(out.final_message.as_deref(), Some("All done."));
         assert!(sink.types().contains(&"permission.denied".to_string()));
+    }
+
+    #[test]
+    fn a_command_tried_again_is_listed_as_it_ended() {
+        let item = |id: &str, status: &str, output: &str| serde_json::json!({"id": id, "type": "command_execution", "command": "mkdir /x", "aggregated_output": output, "status": status});
+        let blocked = item("1", "failed", "mkdir: /x: Operation not permitted");
+        let details = |last: Value| {
+            let sink = Memory::default();
+            let mut c = Collected::default();
+            c.reasons.insert("2".into(), "the requester refused it: not now".into());
+            parse_item(&mut c, &sink, &blocked, true);
+            assert_eq!(c.denied.len(), 1);
+            parse_item(&mut c, &sink, &last, true);
+            c.denied.into_iter().map(|d| d.detail).collect::<Vec<_>>()
+        };
+        assert_eq!(details(item("2", "declined", "")), ["the requester refused it: not now"]);
+        assert_eq!(details(item("3", "declined", "")), ["declined by the approval policy"]);
+        assert!(details(item("2", "completed", "")).is_empty(), "it ran in the end");
     }
 
     #[test]
