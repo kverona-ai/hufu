@@ -52,7 +52,7 @@ For each agent, collect what changed since the last refresh date:
 | Kimi Code | `www.kimi.com/code/docs/en/` (commands, config, env vars, models, changelog) | `kimi_cli.rs` |
 | pi | `docs.pi.dev/latest`, `pi.dev/changelog` (providers too) | `pi.rs` |
 | ACP | `agentclientprotocol.com` (protocol, schema, changelog, RFDs) | `acp.rs` |
-| Others | ZCode `dsh`, new coding agents with a headless mode or an ACP server | a preset, or a new adapter |
+| Others | DeepSeek Harness `dsh`, ZCode, new coding agents with a headless mode or an ACP server | a preset, or a new adapter |
 
 For each one write down, with the version and the date:
 

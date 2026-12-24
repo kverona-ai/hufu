@@ -257,8 +257,8 @@ install scripts and `hufu update` now serve it.
 Ideas that are deliberately not scheduled:
 
 - More distribution channels: crates.io, a Homebrew tap, an npm installer.
-- More agents as they gain a headless mode or an ACP server, such as ZCode's `dsh`.
-
+- More agents as they gain a headless mode or an ACP server, such as DeepSeek Harness
+  (`dsh`), whose ACP server the generic ACP adapter can already drive.
 - Result delivery by push, for hosts that cannot poll.
 - A read-only web view of jobs and missions.
 - Sharing a roster and budgets across a team.
