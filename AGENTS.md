@@ -51,8 +51,10 @@ an installation too old to have the command:
 
 ## You are using Hufu to dispatch work
 
-The tools and the rules for them are in the
-[user guide](doc/guide/user-guide.md#9-using-hufu-from-another-agent-mcp) and in the skill at [src/integrations/claude-code/SKILL.md](src/integrations/claude-code/SKILL.md).
+Read the skill at [src/integrations/claude-code/SKILL.md](src/integrations/claude-code/SKILL.md): when
+to hand work off, how to write the task, how to follow and correct a job, and how to judge what comes
+back. It is written for any agent, not only Claude Code. Every tool with its details is in the
+[user guide](doc/guide/user-guide.md#9-using-hufu-from-another-agent-mcp).
 
 ## You are changing this repository
 

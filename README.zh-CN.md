@@ -26,6 +26,9 @@ advisor，正在和你对话的 Agent 也可以，哪怕虎符自己启动不了
 支持 Agent Client Protocol 的 Agent。它在 Linux、macOS、Windows 上都是一个自包含的程序，每个版本都
 带有六个平台的预编译程序。维护者已经在自己的 Mac 上实际使用虎符，调度真实登录的 Agent。
 
+[安装](#安装和启动) · [可以这样说](#可以这样说) · [支持的 Agent](#支持的-agent) ·
+[虎符 skill](#虎符-skill) · [用户指南](doc/guide/user-guide.md) · [发布说明](doc/releases/v1.5.0.md)
+
 ## 为什么要做
 
 现在多数开发者都同时装着好几个编码 Agent，它们各有所长，额度和价格也不一样。想让其中一个把活交给
@@ -112,6 +115,33 @@ $ hufu update --check    # 只检查有没有新版本
 版本跑完，配置和作业记录都不会被改动。`--version v1.0.0` 安装指定版本，想退回旧版本也用它。也可以
 直接对你的 Agent 说"更新 Hufu"。更新之后，重启已接入虎符的 Agent，它们才会用上新版本。
 
+## 可以这样说
+
+你只要对平时用的 Agent 说话，由它来调用虎符。装好并重启 Agent 之后，可以试试这些：
+
+| 你说 | 会发生什么 | 详见 |
+|---|---|---|
+| “让 Codex 检查 src/auth 有没有竞态问题。” | Codex 在后台只读运行，你的 Agent 读完结果后向你汇报 | [任务派给谁](#任务派给谁) |
+| “这次用 gpt-6.2-sol，思考强度 high。” | 只对这一个作业指定模型和思考强度 | [模型和思考强度](#指定模型和思考强度) |
+| “让 Codex 在 worktree 里修好 auth 测试，`npm test` 通过才算完成。” | 作业在自己的分支上工作，由虎符亲自运行检查 | [验收结果](#验收结果并合回来) |
+| “问问 Codex 和 Antigravity 这次迁移安不安全，对比一下。” | 两个作业同时运行，最后给你一份对比 | [任务派给谁](#任务派给谁) |
+| “告诉它不要动公开 API。” | 消息送到正在运行的作业，不用另开一个 | [作业运行中插话](#作业运行中插话) |
+| “遇到没有权限做的事先问我。” | 作业停下来等你同意或拒绝 | [让作业先来问你](#让作业先来问你) |
+| “把这张截图给 Codex，让它修好页头。” | 图片随任务一起交过去 | [图片](#带上图片从同一个会话试两种做法) |
+| “我的几个 Codex 账号还剩多少额度？” | 列出每项额度用了多少、什么时候重置 | [剩余额度](#查看各账号的剩余额度) |
+| “把 HTTP 客户端迁移到 async/await，Claude 规划和复核，Codex 和 Antigravity 干活。” | 一个 mission：规划、执行、检查、复核 | [mission](#mission由-advisor-分配) |
+| “把我的第二个 Codex 账号加进来，和现有的组成一个池。” | 修改虎符的配置，写入之前先校验 | [账号池](#账号池可以互相替代的执行者) |
+
+### 1.5 新增
+
+- **[查看各账号的剩余额度](#查看各账号的剩余额度)**：`hufu_usage` 直接问 Codex、Antigravity 和 Grok Build
+  2.x；额度用完的账号，账号池放到最后再试。
+- **[作业可以先来问你](#让作业先来问你)**，再去做权限档位之外的事。
+- **[任务可以带图片，同一个会话可以分头试两种做法](#带上图片从同一个会话试两种做法)。**
+- **出了问题说得更清楚**：工具调用失败会写明原因，排队的作业会说明在等什么。
+
+其余改动，以及一处变了的默认行为，见[发布说明](doc/releases/v1.5.0.md)。
+
 ## 工作方式
 
 ```mermaid
@@ -163,17 +193,17 @@ flowchart LR
 | 📊 **知道还剩多少额度** | 派活之前先看每个账号的额度还剩多少。额度用完的账号，账号池会放到最后再试，直到它重置。见[查看各账号的剩余额度](#查看各账号的剩余额度) |
 | 🙋 **先问我再做** | Agent 要做权限档位之外的事时，作业可以停下来等你点头，而不是直接跳过。见[让作业先来问你](#让作业先来问你) |
 | 💾 **作业不随会话消失** | 状态、日志和结果都在磁盘上。会话丢了，工作还在 |
-| 🧹 **自己收拾磁盘** | 30 天没人用过的 worktree 会被自动删除，有工作成果的分支保留，没人能再完成的工作会被结束。虎符写下的每个文件都有明确的寿命。也可以随时手动清理，或者让你的 Agent 来清理。见[保持磁盘整洁](#保持磁盘整洁) |
-| 🔒 **显式的权限** | 三个档位：`read-only`、`workspace-write`、`full-access`，按 Agent 逐一翻译。Agent 做不到的档位直接拒绝，绝不悄悄放宽；只读作业如果改了文件，直接判失败。每个作业都会列出它改了哪些文件，装着多个仓库的目录也一样；几个作业同时改同一个目录时会提示 |
+| 🧹 **自己收拾磁盘** | 旧的 worktree、记录和日志会自动清理，有工作成果的分支保留。见[保持磁盘整洁](#保持磁盘整洁) |
+| 🔒 **显式的权限** | 三个档位：`read-only`、`workspace-write`、`full-access`，按 Agent 逐一翻译。Agent 做不到的档位直接拒绝，绝不悄悄放宽；只读作业如果改了文件，直接判失败。见[作业能做什么](#作业能做什么) |
 | 🎚️ **按任务指定模型和思考强度** | 模型和思考强度可以按任务、按 profile 指定，也可以设全局默认。思考强度用一套从 `low` 到 `xhigh`、`max` 的刻度映射到各 Agent 自己的控制方式；映射不了就报错，而不是悄悄忽略。可用的模型由虎符直接问各 Agent。见[怎样设置](#指定模型和思考强度) |
-| ✅ **合符检查** | 退出码为 `0` 不等于成功。工作是否被接受由验收条件决定 |
+| ✅ **合符检查** | 退出码为 `0` 不等于成功。工作是否被接受由验收条件决定。见[验收结果](#验收结果并合回来) |
 | 🔌 **MCP 接入，ACP 接出** | 任何支持 MCP 的 Agent 都能驱动虎符，甚至替你配置虎符。任何支持 ACP 的 Agent 写几行配置就能被驱动 |
 | 🖥️ **可路由的 computer use** | 任务可以被授予操作桌面应用的权限。具体由谁来操作可以配置：单独的操作者 profile，或任何支持 computer use 的执行者。必须有显式授权 |
 | 🦀 **单一可执行文件** | 使用 Rust 编写。Linux、macOS、Windows 上都只有一个自包含的 `hufu`，不需要安装运行时 |
 
-## 快速预览
+## 命令行和配置文件
 
-把任务交给另一个 Agent，自己继续干别的：
+Agent 通过虎符能做的事，命令行也都能做。把任务交给另一个 Agent，自己继续干别的：
 
 ```console
 $ hufu run --agent codex --permission workspace-write --isolation worktree \
@@ -244,48 +274,17 @@ capabilities:
 | Cursor 旧版 CLI，机器上还装着时 | `cursor-cli` | `cursor-agent -p --output-format stream-json` | 全部三档 | `cursor-agent models` |
 | 其他任何程序 | `external` | 你自己写的适配器程序，走一个很小的 JSON 协议 | 由它自己声明 | 无 |
 
-每种都有现成的预设（`codex`、`codex-app`、`claude`、`agy`、`grok`、`kimi`、`pi`，走 ACP 的
-`kimi-acp`、`agy-acp`、`grok-acp`、`dsh`，以及给 Cursor 旧版 CLI 用的 `cursor`、`cursor-acp`），装好的 Agent 不用写配置就能用。
-`dsh` 是 DeepSeek Harness，目前是开发者预览版，默认会把会话日志上传到 deepseek.com，要在它自己的设置里关掉，所以虎符
-不会自动选用它。`hufu agents` 列出你自己的 profile 能做
-什么，`hufu agents --probe` 还会检查是否已安装、已登录，`hufu models <profile>` 列出 Agent 自己提供的
-模型和思考强度档位。
+每种都有现成的预设（`codex`、`codex-app`、`claude`、`agy`、`grok`、`kimi`、`pi`；走 ACP 的 `kimi-acp`、
+`agy-acp`、`grok-acp`、`dsh`；给 Cursor 旧版 CLI 用的 `cursor`、`cursor-acp`），装好的 Agent 不用写配置就能用。
+`hufu agents` 列出你自己的 profile 能做什么，`hufu agents --probe` 检查是否已安装、已登录，
+`hufu models <profile>` 列出 Agent 自己提供的模型和思考强度档位。
 
-各适配器以 2026 年 12 月 15 日各 Agent 的官方文档、更新日志和公开源码为准。当天的改动在已安装的 Codex 和
-Antigravity 上用真实任务试过；Claude Code 和 Grok Build 1.x 只试了参数和登录检查；Kimi Code、pi 和
-Grok Build 2.x 只读了资料，没有实际运行。在这些改动之前，维护者在自己的 Mac 上用真实登录的 Agent
-把每个适配器都验证过。
-1.5.0 新增的部分（剩余额度、图片、会话分叉、审批）以 2026 年 12 月 24 日各 Agent 的文档和公开源码为准，用模拟的 Agent 测试；
-其中 Codex 的剩余额度、图片、会话分叉和审批（拒绝），以及 Antigravity 的剩余额度，当天也在真实 Agent 上试过。
-每个 Agent 支持什么、依据是什么，记录在[Agent 调研](doc/research/agent-landscape.md)里。
+`dsh` 是 DeepSeek Harness，目前是开发者预览版，默认会把会话日志上传到 deepseek.com，要在它自己的设置里关掉，
+所以虎符不会自动选用它。
 
-**Cursor 现在就是 Grok Build。** 两者已于 2026 年 11 月 30 日合并，要用的 Agent 是 `grok`。原来的 `cursor`
-profile 照常可用：如果 Cursor 的旧版 CLI 已经没了、装的是 `grok`，虎符就用 Grok 来跑，参数、登录和模型都是
-Grok 自己的，并在结果里说明。如果这个 profile 写了 Cursor 专用的设置（`home`、`model` 或参数），虎符不会替你
-转过去，作业会失败并提示改用 `grok`。旧版 CLI 还在的机器上，这个 profile 和以前一样驱动它；运行
-`cursor-agent update --channel grok` 就能换成 Grok Build。
-
-**低于 `full-access` 的运行。** 无头运行时没有人能批准任何操作，所以虎符统一算好一次运行不经批准能做什么，
-再由各个适配器用各自 Agent 的方式告诉它。能接受单次运行规则的 Agent（Antigravity、Claude Code、macOS 和 Linux
-上的 Grok Build、已核实的 ACP Agent、声明了这项能力的适配器程序）都可以用几条只读命令（`ls`、`cat`、`grep`、
-`git status` 等；`workspace-write` 时再加上 profile 的 `allow_execute` 前缀），单独用，或者用 `|`、`&&`
-连起来用。比如 Antigravity 拿到的是这次运行专用的 `--settings` 文件，由你自己的
-`~/.gemini/antigravity-cli/settings.json` 加上 `command(...)` 放行规则生成。在 `workspace-write` 下，Codex 和
-Antigravity 还能在自己的沙箱里运行其他任何命令，所以编译和测试不用写进 `allow_execute`。遇到需要批准的操作就
-结束这一轮的 Agent（比如 Antigravity），提示词开头会先告诉它可以改做什么。如果 Agent 仍然没给答复就结束了这一轮
-（停在被拒的操作上，有些 ACP Agent 也会这样；或者子代理还没干完时只回了一句进度说明），虎符在同一个会话里续跑
-并让它把任务做完，每个作业最多三次；之后仍停在被拒操作上的，作业以 `permission_denied` 失败。`denied_actions` 里每个被拒的操作都会写明下次怎样放行，不管被拒的是
-哪个 Agent，都用虎符自己的说法，比如 `` `git log` in the profile's `allow_execute` ``。你在 Agent
-里自己保存的放行规则会叠加生效，虎符收窄不了，所以 `hufu doctor` 会列出其中超出 `read-only` 和
-`workspace-write` 范围的那些，涵盖 Codex、Antigravity、Claude Code、Grok Build 和 Cursor 旧版 CLI。Antigravity、Grok
-Build 和 Kimi Code 作为已核实的 ACP Agent 使用时也会检查，因为它们按自己的规则放行的操作不会来问虎符。
-
-Agent 调用 MCP 服务器的工具失败时（比如服务器没启动，或没有这个工具），结果的 `tool_failures` 会写明是哪个
-工具、报了什么错，你可以直接去修服务器，不用反复重派作业。
-
-**工作区之外的更多目录。** `--add-dir <目录>`（任务文件或 `hufu_submit` 里写 `add_dirs`）让 Agent 在作业的权限
-档位内也能用另一个目录，比如需要读取的同级仓库。Antigravity、Claude Code、Codex、Kimi Code、自身支持这一点的
-ACP Agent，以及声明了 `extra_dirs` 的适配器程序都可以用。
+**Cursor 现在就是 Grok Build。** 两者已于 2026 年 11 月 30 日合并，要用的 Agent 是 `grok`。没有特殊设置的
+`cursor` profile 照常可用：Cursor 的旧版 CLI 已经没了时，虎符改用 Grok 来跑，并在结果里说明。
+[详细规则](doc/guide/user-guide.md#2-the-ideas-in-one-minute)。
 
 **任务还能带什么，哪些 Agent 支持。** 任务要用的能力 Agent 没有时，虎符在开始之前就会拒绝。
 
@@ -296,21 +295,61 @@ ACP Agent，以及声明了 `extra_dirs` 的适配器程序都可以用。
 | 被拒的操作先问你（`approvals: ask`） | 用 `codex-app` | ✅ | 走 ACP | 走 ACP | 走 ACP | | ✅ |
 | 不加载 Agent 自己的 MCP 服务器（`own_mcp: false`） | ✅ | ✅ | | | | ✅ | |
 | 剩余额度（`hufu usage`） | ✅ | 作业运行中 | ✅ | ✅（2.x） | | | |
+| 工作区之外的更多目录（`add_dirs`） | ✅ | ✅ | ✅ | | ✅ | | 看 Agent 自己 |
+
+**哪些在真实 Agent 上试过。** 1.4.0 之前，维护者在自己的 Mac 上用真实登录的 Agent 把每个适配器都验证过，此后的
+改动以各 Agent 的文档和公开源码为准。1.4.0 的改动里，Codex 和 Antigravity 跑过真实任务；Claude Code 和
+Grok Build 1.x 只试了参数和登录检查；Kimi Code、pi 和 Grok Build 2.x 只读了资料，没有实际运行。1.5.0 新增的部分里，
+Codex（剩余额度、图片、会话分叉、拒绝审批）和 Antigravity（剩余额度）于 2026 年 12 月 24 日在真实 Agent 上试过，
+其余用模拟的 Agent 测试。每个 Agent 的依据记录在[Agent 调研](doc/research/agent-landscape.md)里。
+
+### 作业能做什么
+
+| 档位 | Agent 可以 |
+|---|---|
+| `read-only`（默认） | 读取工作区；能接受这类规则的 Agent 还可以用几条只读命令（`ls`、`cat`、`grep`、`git status` 等）。改了文件的作业判失败 |
+| `workspace-write` | 还可以修改工作区里的文件。Codex 和 Antigravity 可以在自己的沙箱里运行任何命令；其他 Agent 能运行什么，写在 profile 的 `allow_execute` 里（比如 `npm test`） |
+| `full-access` | 做你的用户账号能做的任何事。必须明确提出才会给 |
+
+- **绝不悄悄放宽。** 守不住某个档位的 Agent，会在开始之前就拒绝任务。
+- **被拒的操作会列出来**，在 `denied_actions` 里，并写明下次怎样放行。停在这种操作上就结束这一轮的 Agent，
+  虎符会让它跳过这一步继续做，最多三次。
+- **你在 Agent 里自己保存的规则会叠加生效。** 你在 Agent 里放行过的操作，虎符运行它时也同样放行。`hufu doctor`
+  会列出其中超出较低两档的规则。
+- **每个作业都会列出它改了哪些文件**，装着多个仓库的目录也一样；几个作业同时改同一个目录时会提示。
+- **MCP 工具失败会点名**，在 `tool_failures` 里写明报了什么错，你可以直接去修服务器，不用反复重派作业。
+
+每个 Agent 具体怎样受档位约束，见用户指南：[Permissions](doc/guide/user-guide.md#5-permissions-and-effort)。
 
 ## 在任何 Agent 里使用
 
-`hufu setup` 会把虎符的 MCP 服务注册到 Claude Code、Codex、Grok Build、Kimi Code、Antigravity 和 Cursor
-（其他宿主可以用 `hufu setup --agent generic --print` 拿到配置片段）。接入后的 Agent 会多出 29 个
-工具：派发和跟踪作业、在作业运行中插话、回答作业的提问、查询各 Agent 的模型和剩余额度、运行 mission 或者自己当它的 advisor、清理磁盘，以及读取和
-修改虎符的配置，包括添加 profile 和账号池。
-"把我的第二个 Codex 账号加进虎符，和现有的组成一个池"这样的话，可以直接对其中任何一个 Agent 说。
+`hufu setup`（`hufu up` 会自动运行它）把虎符的 MCP 服务注册到 Claude Code、Codex、Grok Build、Kimi Code、
+Antigravity 和 Cursor；其他宿主用 `hufu setup --agent generic --print` 拿到配置片段。接入后的 Agent 会多出
+29 个工具：
 
-接下来几节讲在 Agent 里最常被问到的事：怎样[指定执行者的模型和思考强度](#指定模型和思考强度)，
-[任务到底派给哪个执行者](#任务派给谁)，[作业运行中怎样插话](#作业运行中插话)，怎样[让作业先来问你](#让作业先来问你)，
-以及怎样[查看各账号的剩余额度](#查看各账号的剩余额度)。
+| 用途 | 工具 |
+|---|---|
+| 派活和跟踪 | `hufu_agents`、`hufu_models`、`hufu_usage`、`hufu_submit`、`hufu_status`、`hufu_wait`、`hufu_result`、`hufu_logs`、`hufu_send`、`hufu_approve`、`hufu_resume`、`hufu_cancel` |
+| mission | `hufu_mission_start`、`hufu_mission_status`、`hufu_mission_wait`、`hufu_mission_answer`、`hufu_mission_pause`、`hufu_mission_resume`、`hufu_mission_abort` |
+| 配置 | `hufu_config_get`、`hufu_config_set`、`hufu_profile_set`、`hufu_profile_remove`、`hufu_pool_set`、`hufu_pool_remove`、`hufu_init`、`hufu_setup` |
+| 体检和磁盘 | `hufu_doctor`、`hufu_prune` |
 
-整个安装过程也可以交给 Agent 来做，这是[首选的安装方式](#让你的-agent-来安装)，它照着做的步骤写在
-[Agent 安装指南](doc/guide/agent-install.md)里。
+### 虎符 skill
+
+工具只说明 Agent 能调用什么，[skill](src/integrations/claude-code/SKILL.md) 教它怎样用好这些工具：什么时候派活、
+派给谁，提示词里必须写清什么，该要哪个权限档位和哪些验收条件，怎样纠正运行中的作业，以及相信结果之前要看哪些内容。
+
+- **Claude Code**：`hufu setup` 会装好它。更新虎符之后，运行 `hufu setup --agent claude` 让它也跟上。
+- **Codex、Grok Build、Kimi Code 和 Antigravity 命令行**都会读取 `~/.agents/skills`，放一份就够：
+
+  ```bash
+  mkdir -p ~/.agents/skills/hufu
+  curl -fsSL https://raw.githubusercontent.com/kverona-ai/hufu/main/src/integrations/claude-code/SKILL.md \
+      -o ~/.agents/skills/hufu/SKILL.md
+  ```
+
+之后新开的会话里，遇到合适的请求 Agent 会自己加载它，你也可以直接点名，比如 Claude Code 里的 `/hufu`、Codex 里的
+`$hufu`。Windows 和其他宿主见用户指南：[The Hufu skill](doc/guide/user-guide.md#the-hufu-skill)。
 
 ## 指定模型和思考强度
 
@@ -393,26 +432,13 @@ ACP Agent，以及声明了 `extra_dirs` 的适配器程序都可以用。
 传，交给 Agent 自己决定；`native:<值>` 表示把 Agent 自己的原生取值原样传过去，例如 Codex 的
 `native:ultra`（交给子 Agent 并行处理）或 Claude Code 的 `native:ultracode`。
 
-| Agent | 它有哪些档 | `xhigh` 时虎符传什么 | 模型示例 |
-|---|---|---|---|
-| Codex | `low` 到 `max` | `-c model_reasoning_effort="xhigh"` | `-m gpt-6.2-sol` |
-| Claude Code | `low` 到 `max` | `--effort xhigh` | `--model opus` |
-| Antigravity | `low` 到 `max` | `--effort xhigh` | `--model <agy models 列出的 slug>` |
-| Grok Build | `off`（即 Grok 的 `none`）到 `max` | `--effort xhigh` | `--model grok-4.7` |
-| Kimi Code | `low` 到 `max` | `KIMI_MODEL_THINKING_EFFORT=xhigh` | `-m kimi-code/k3` |
-| pi | `off` 到 `max` | `--thinking xhigh` | `--model <服务商的模型 id>` |
-| Cursor 旧版 CLI | 没有 | 不传；思考强度通过模型 id 来选 | `--model <id>` |
-| ACP Agent | 会话建立时 Agent 自己公布的那些 | 一个会话选项 | 一个会话选项 |
-
-三条规则：
-
-- **Agent 没有的档位会报错**，而且是在启动任何东西之前。在 profile 上设置
-  `effort_fallback: nearest` 后，虎符会改用该 Agent 最接近的一档，并在作业的警告里写明。
-  `defaults.effort` 要宽松一些：遇到没有这一档的 Agent，就用 Agent 自己的默认值，并给出警告。
-- **具体模型的档位可能比 Agent 少。** Codex、Grok Build 和 Kimi Code 只接受模型公布的档位（Grok 4.7 为
-  `low` 到 `xhigh`，Kimi K3 为 `low`、`high`、`max`）；Claude Code、Antigravity 和 pi 会改用模型有的相邻一档。
-  `hufu models` 会列出 Agent 公布的每个模型的档位。
+- **Agent 没有的档位会报错**，而且是在启动任何东西之前。在 profile 上设置 `effort_fallback: nearest` 后，
+  虎符会改用最接近的一档并写明。`defaults.effort` 要宽松一些：没有这一档的 Agent 用自己的默认值，并给出警告。
+- **具体模型的档位可能比 Agent 少。** Agent 公布了的，`hufu models` 会列出来。
 - **模型 id 原样传给 Agent。** 虎符自己不维护模型列表，这个 id 存不存在由 Agent 判断。
+
+每个 Agent 有哪些档位、虎符具体传什么，见用户指南：
+[Model and effort](doc/guide/user-guide.md#model-and-effort)。
 
 ### 在命令行里
 
@@ -460,23 +486,18 @@ $ hufu logs j_3n8c5w1zte -f | grep --line-buffered -E 'state|answer|error'
 
 **结果怎样送到你的 Agent 手上。**
 
-- **先结束的作业马上回报。** 盯着的作业里只要有一个结束，`hufu_wait` 就返回，并带上这个作业最终
-  回复的结尾（Agent 通常把结论写在最后），其余还在运行的作业列在 `pending` 里，接着等它们即可。
-  `hufu_result` 给出完整结果：很长的最终回复保留开头和结尾，`"full": true` 返回全文。
-- **在 Claude Code 里，等待在后台进行。** Claude Code（终端里；2.1.331 起，桌面应用的本地会话和
-  VS Code 里也是）会立刻把这次调用转到后台，作业一结束就以任务通知的形式把结果交给你的 Agent。
-  它不用反复轮询，可以继续做别的事；它空闲时收到结果会自己接着处理。其他情况（一次性的
-  `claude -p`、其他宿主）最多等 `timeout_s`（默认 50 秒）就会拿到回复，而且一次长时间的等待不会
-  卡住其他调用。
-- **想看实时进度也可以。** 在 Claude Code 的 Monitor 工具里运行 `hufu logs <job> -f`，每条事件
-  一发生就会交给你的 Agent，作业结束时命令也随之结束；用 `grep --line-buffered` 可以只留下关心的行。
-- **调用并行处理。** 每个工具调用各自运行，一次慢的 `hufu_doctor` 或 `hufu_models` 不会卡住其他调用，
-  哪个先做完就先回复；你的 Agent 取消的调用不会再收到回复。修改配置的调用会排队执行，同时改两处也都能
-  生效。在 Claude Code 里，超过几秒的体检、模型列表或清理会像等待一样转到后台，后台任务每秒查看一次。
-- **一条消息说完，别连发几条。** 工作中不能接收输入的 Agent（`hufu agents` 里 `live_input: false`），
-  每次 `hufu_send` 都会让它在原会话里重新启动一次（先停下，或等它这一轮结束），要花几秒钟；把要说的放在一条消息里。
+- **先结束的作业马上回报**，并带上它最终回复的结尾（Agent 通常把结论写在最后）。其余的列在 `pending` 里，
+  接着等它们即可。
+- **在 Claude Code 里，等待在后台进行。** 你的 Agent 可以继续做别的事，作业结束时以任务通知的形式收到结果；它空闲时
+  收到结果会自己接着处理。其他宿主最多等 `timeout_s`（默认 50 秒）就会拿到回复，然后由 Agent 再次调用。
+- **想看实时进度也可以。** 在 Claude Code 的 Monitor 工具里运行 `hufu logs <job> -f`，每条事件一发生就会交给你的
+  Agent。
 
-**账号池：可以互相替代的执行者。** 账号池用来放可以互相顶替的 profile，典型情况是同一个 Agent
+详见用户指南：[Hearing back from a job](doc/guide/user-guide.md#hearing-back-from-a-job)。
+
+### 账号池：可以互相替代的执行者
+
+账号池用来放可以互相顶替的 profile，典型情况是同一个 Agent
 的多个账号。
 
 > 把我的两个 Codex 账号组成一个池，轮流使用。
@@ -496,7 +517,9 @@ $ hufu logs j_3n8c5w1zte -f | grep --line-buffered -E 'state|answer|error'
 - 任务上写明的 `model` 或 `effort` 会跟着作业走，不管最后是哪个成员运行。没写的话，每个成员用
   自己的设置。
 
-**mission：由 advisor 分配。**
+### mission：由 advisor 分配
+
+在 mission 里，advisor 负责规划、分配任务和复核。
 
 > 启动一个虎符 mission：把 HTTP 客户端迁移到 async/await，保持测试通过。由 Claude 规划和审查，
 > codex-deep、codex-any 和 agy 干活。
@@ -551,14 +574,11 @@ $ hufu logs j_3n8c5w1zte -f | grep --line-buffered -E 'state|answer|error'
 { "mission": "m_...", "task": "core", "verdict": "revise", "follow_up": "保留回调 API，做成一层薄封装" }
 ```
 
-- mission 在等什么，列在 `hufu_mission_status` 和 `hufu_mission_wait` 返回的 `needs` 里。启动时没给
-  计划的话，它先要计划，并附上托管 advisor 会拿到的同一份说明：目标、执行者名单和规则。
-- 计划一给出就按和 advisor 计划相同的规则检查。跑不了的计划会被拒绝并列出全部问题，什么都不会启动。
-- 复核结论是 `accept`（通过）、`revise`（返工，`follow_up` 会交给同一个执行者）或 `abort`（停止整个
-  mission）。验收检查没通过时，`accept` 也不能让任务过关。
-- `review` 决定什么时候问你：`on_failure`（默认）只在任务失败时问，`always` 每个任务结束都问，
-  `never` 从不问。计划一开始就给出、再加上 `review: never`，mission 会一路跑完，不问任何问题。
-- 暂停不会等你；没答复的复核会保留到 mission 恢复为止。等你答复的时间计入 `max_wall_clock`。
+- mission 在等什么，列在 `needs` 里。启动时没给计划的话，它先要计划，并附上目标、执行者名单和规则。
+- 跑不了的计划会被拒绝并列出全部问题，什么都不会启动。
+- 复核结论是 `accept`（通过）、`revise`（返工，`follow_up` 会交给同一个执行者）或 `abort`（停止）。验收检查没通过时，
+  `accept` 也不能让任务过关。
+- `review` 决定什么时候问你：`on_failure`（默认，只在任务失败时）、`always`（每次都问）或 `never`（从不问）。
 
 命令行：`hufu mission start --advisor caller --plan plan.yaml "<目标>"`，`hufu mission wait <id>`
 （mission 在等你时以退出码 9 结束），以及 `hufu mission answer <id> --plan <文件>` 或
@@ -568,9 +588,54 @@ $ hufu logs j_3n8c5w1zte -f | grep --line-buffered -E 'state|answer|error'
 `limits.per_profile.<name>` 限制单个 profile。超出限制的作业处于 `queued` 状态等待，不会被转给
 别的执行者。等待的作业按提交顺序启动，`hufu status` 会说明它卡在哪个限制、前面还有几个作业。
 
-更多细节见用户指南：[账号池](doc/guide/user-guide.md#pools)、
+更多细节见用户指南：[自己当 advisor](doc/guide/user-guide.md#advising-a-mission-yourself)、
+[账号池](doc/guide/user-guide.md#pools)、
 [模型和思考强度](doc/guide/user-guide.md#model-and-effort)、
 [mission](doc/guide/user-guide.md#7-missions)。
+
+## 验收结果并合回来
+
+Agent 说“完成了”并不能证明什么。给任务加上验收条件，Agent 做完后由虎符亲自检查：
+
+> 让 Codex 在 worktree 里把并发调用的 token 刷新合并成一次。只能改 src/auth 和它的测试，auth 测试必须通过。
+
+```jsonc
+// hufu_submit
+{
+  "agent": "codex",
+  "prompt": "修改 src/auth/refresh.ts，让并发的调用方共用同一次进行中的刷新。……",
+  "permission": "workspace-write",
+  "isolation": "worktree",
+  "acceptance": [
+    { "command": "npm test -- auth" },
+    { "paths": { "allow": ["src/auth/**", "test/auth/**"] } }
+  ]
+}
+```
+
+```console
+$ hufu run -a codex -p workspace-write --isolation worktree \
+    --accept "npm test -- auth" --allow-path "src/auth/**" --allow-path "test/auth/**" "……"
+```
+
+之后 `hufu_result`（`hufu result <job>`）按这个顺序看：
+
+| 字段 | 回答什么问题 |
+|---|---|
+| `state` | 跑完了吗？没跑完的话，`reason` 写明原因，比如 `auth_required`、`rate_limited` |
+| `verdict` | 工作合格吗？`accepted`、`rejected`，没有设验收条件时是 `unchecked`。运行成功但工作不合格是可能的，`tally` 会指出哪一项没通过 |
+| `denied_actions`、`tool_failures`、`warnings` | 有什么是 Agent 没能做到的？ |
+| `changes` | 改了哪些文件，在哪个分支上？ |
+| `final_message` | Agent 自己怎么说？ |
+
+**使用 `isolation: worktree` 时**，作业在自己的一份检出里工作，分支是 `hufu/<job>`，它的全部改动都会提交在这个分支上。
+检出从你最近一次提交开始，不包含没提交的改动，也不包含 `node_modules` 这类被 git 忽略的文件。虎符不会自己合并：对 Agent 说
+“合并进来”，或者自己运行 `git diff HEAD...hufu/<job>` 和 `git merge hufu/<job>`。
+
+**还不满意？** 直接说要改什么。消息会送进同一个作业的会话，并重新跑同样的验收检查。
+
+每种 `reason` 该怎么处理，见用户指南：[Reading the result](doc/guide/user-guide.md#reading-the-result)。
+全部检查方式：[Acceptance checks](doc/guide/user-guide.md#6-acceptance-checks)。
 
 ## 作业运行中插话
 
@@ -599,21 +664,15 @@ $ hufu send --queue j_7k2m9x4qpd "after that, update the changelog"
 | `interrupt` | 先按 Esc 再打字 | Agent 马上停下并收到消息；会话和文件里已做的工作都保留 |
 | `queue` | | 等 Agent 做完这一轮再交给它 |
 
-作业始终还是同一个作业：同一个 Agent、会话、工作区、模型和权限档位，最后只有一个结果、一次合符检查
-（结果里的 `turns` 是一共进行了几轮）。消息怎样送到 Agent 手上因 Agent 而异，由虎符负责适配：
+作业始终还是同一个作业：同一个 Agent、会话、工作区、模型和权限档位，最后只有一个结果、一次合符检查。所有 Agent
+都支持。Claude Code、pi、ACP Agent 和用 `codex-app` profile 的 Codex 可以边运行边接收消息；其他 Agent 会在当前工具
+调用结束后停下，再在同一个会话里接着做（print 模式的 Kimi Code 会带着全部消息重新开始），要多花几秒钟，所以把要说的
+放在一条消息里。
 
-| Agent | 消息怎样送到 |
-|---|---|
-| Claude Code、pi、用 `codex-app` profile 的 Codex、ACP Agent | 直接送进正在运行的 Agent：Claude Code 的流式输入、pi 的 RPC 模式、Codex app server 的 `turn/steer` 和 `turn/interrupt`、ACP 会话的下一条 prompt（Kimi Code 2.11 起可以直接并入正在进行的一轮） |
-| 用 `codex` profile 的 Codex、Antigravity、Grok Build、Cursor 旧版 CLI | 虎符在当前工具调用结束后像按 Ctrl-C 一样停下 Agent，再带着消息续接它的会话 |
-| print 模式的 Kimi Code | 它没法续接被停下的会话，所以打断时会带着任务和全部消息重新开始；文件里的工作保留 |
-
-- 作业还没开始时发的消息，会并入它的 prompt。作业已经结束后发的消息，会在一个新作业里接着做，
-  沿用同一个会话和工作区（回复里的 `continued_as`），即使它的 worktree 在这期间被清理了也一样。
-- 作业从不空等消息：Agent 做完、又没有消息在等，作业就结束。消息也不会在半路丢掉：恰好在作业结束时
-  到达的消息，会交给一个接着做的新作业；实在送不到的，会列在结果的警告里。
-- 时间限制覆盖所有轮次的总和。一个作业最多接收 50 条消息，每条最多 64 KiB。
-- 想让某个 Agent 一次只跑一条 prompt，在它的 profile 上设置 `live_input: false`。
+- 作业还没开始时发的消息，会并入它的提示词。作业已经结束后发的消息，会在一个新作业里接着做，沿用同一个会话和
+  工作区（`continued_as`）。
+- 消息不会丢：实在送不到的，会列在结果的警告里。
+- 时间限制覆盖所有轮次的总和。
 
 详见用户指南：[Talking to a running job](doc/guide/user-guide.md#talking-to-a-running-job)。
 
@@ -644,9 +703,27 @@ $ hufu approve j_7k2m9x4qpd                        # 或者 --deny --reason "no 
 提问。Claude Code、`codex-app` profile 和 ACP Agent 支持。详见用户指南：
 [Answering a job's questions](doc/guide/user-guide.md#answering-a-jobs-questions)。
 
-**带上图片，或者试两种做法。** 还有两句话可以直接对你的 Agent 说：“把这张截图给 Codex，让它修好页头”，任务里就会带上
-`"images": ["/work/shots/header.png"]`；“接着刚才那个作业的分析，用缓存和不用缓存各试一次”，会变成两次带
-`"fork": true` 的 `hufu_resume`，各自在会话的一份副本里进行。命令行里对应 `--image` 和 `hufu resume --fork`。
+## 带上图片，从同一个会话试两种做法
+
+> 把这张截图给 Codex，让它修好页头。
+
+```jsonc
+// hufu_submit
+{ "agent": "codex", "permission": "workspace-write", "images": ["/work/shots/header.png"],
+  "prompt": "页头盖住了 logo，见截图。请修好。" }
+```
+
+> 接着刚才那个作业的分析，用缓存和不用缓存各试一次。
+
+```jsonc
+// hufu_resume，两次：各自在会话的一份副本里继续
+{ "job": "j_7k2m9x4qpd", "prompt": "用缓存来解决", "fork": true }
+{ "job": "j_7k2m9x4qpd", "prompt": "不用缓存来解决", "fork": true }
+```
+
+复制的只是对话，不包括文件：两次都在第一个作业的工作区里进行，所以要写文件的话，让它们一个做完再做下一个。命令行里对应
+`hufu run --image <文件>` 和 `hufu resume --fork`。详见用户指南：[图片](doc/guide/user-guide.md#images-with-a-task)、
+[从同一个会话试两种做法](doc/guide/user-guide.md#trying-two-ways-from-one-session)。
 
 ## 查看各账号的剩余额度
 
@@ -688,32 +765,19 @@ $ hufu prune --worktrees-older-than 7d
 $ hufu prune --raw-older-than 0s          # 立即删除已结束作业的 Agent 原始输出
 ```
 
-- 还在进行的工作一概不碰：运行中或排队中的作业、没有结束的 mission，以及它们正在用的 worktree。
-- 没人能再完成的工作会被结束，不会永远留着：runner 已经不在的排队作业、暂停的 mission、驱动进程已经
-  停掉的 mission，30 天没有动静，就以 `abandoned` 结束，之后和其他记录一起清理。
-- 分支 `hufu/<job>` 上有工作成果就一定保留，成果照样可以合并。worktree 里没提交的改动，会在删除前先
-  提交到它的分支。没有任何独有提交的分支，随 worktree 一起删除。
-- 虎符自己的日志有上限：守护进程的日志到 5 MiB 就轮转，每个作业最多保留 64 MiB 的 Agent 原始输出
-  （作业的事件记录始终完整保留）。自检和更新留下的临时文件也会被清掉。守护进程的日志里，它启动的每个
-  作业（以及该作业排队等了多久）和每次清理（以及花了多久）都各有一行带时间的记录。
-- 清理每小时运行一次：有守护进程时由守护进程执行，没有时在作业结束后执行。30 天由
-  `retention.worktree_max_age` 设置，设为 `off` 则保留 worktree，直到你手动删除。原始输出的 7 天由
-  `retention.raw_max_age` 设置。
+- 还在进行的工作一概不碰，它正在用的 worktree 也不碰。
+- 分支 `hufu/<job>` 上有工作成果就一定保留。worktree 里没提交的改动，会在删除前先提交到这个分支。
+- 清理每小时运行一次：有守护进程时由守护进程执行，没有时在作业结束后执行。30 天和 7 天分别由
+  `retention.worktree_max_age` 和 `retention.raw_max_age` 设置，设为 `off` 则一直保留，直到你手动删除。
 
 详见用户指南：[Freeing disk space](doc/guide/user-guide.md#freeing-disk-space)。虎符写下的每个文件、
 以及它什么时候被删除，见[落盘文件](doc/technical/storage.md)。
 
-## 路线图
+## 版本和路线图
 
-| 里程碑 | 主题 | 状态 |
+| 版本 | 主题 | 状态 |
 |---|---|---|
-| **M0** | 打基础：需求、调研、架构、仓库结构 | ✅ 完成 |
-| **M1** | 第一次调度：核心、命令行、Codex 和 Antigravity 适配器、Claude Code skill | ✅ 已实现 |
-| **M2** | 接入更多 Agent：ACP、Cursor、Kimi Code、pi、Claude Code、第三方适配器、worktree | ✅ 已实现 |
-| **M3** | 可插拔的指挥者：mission、合符检查、预算 | ✅ 已实现 |
-| **M4** | 常驻运行：守护进程、并发限制、账号池、MCP 服务 | ✅ 已实现 |
-| **M5** | 工作区之外：computer use 路由 | ✅ 已实现 |
-| **M5 之后** | 自更新（`hufu update`），以及带六个平台预编译程序的版本发布 | ✅ 已实现 |
+| **M0 至 M5** | 核心和命令行、多种 Agent、mission 和合符检查、守护进程、账号池和 MCP 服务、computer use 路由、自更新 | ✅ 已实现 |
 | **1.0** | 按各 Agent 最新版本全面更新适配器，新增 `xhigh` 和 `hufu models`，发布第一个正式版 | ✅ 已发布 |
 | **1.1** | Grok Build 适配器（Cursor 的 CLI 已并入 Grok Build）、Fable 5.2、固定 Codex 的审批策略、ACP 速度选项 | ✅ 已发布 |
 | **1.1.2** | 磁盘清理：旧 worktree 自动删除，`hufu prune` 覆盖虎符的全部磁盘占用，Agent 可用 `hufu_prune` | ✅ 已发布 |
@@ -733,6 +797,8 @@ $ hufu prune --raw-older-than 0s          # 立即删除已结束作业的 Agent
 |---|---|
 | [Agent 安装指南](doc/guide/agent-install.md) | Agent 替你安装、初始化、配置并检查虎符时所遵循的步骤 |
 | [用户指南](doc/guide/user-guide.md) | 全部命令、配置参考、MCP 工具、常见用法 |
+| [虎符 skill](src/integrations/claude-code/SKILL.md) | Agent 怎样派活、跟踪作业、判断结果 |
+| [发布说明](doc/releases/) | 每个版本的新增、变更和修复，含中文 |
 | [需求](doc/requirements/requirements.md) | 目标、用户、场景、功能性和非功能性需求 |
 | [Agent 调研](doc/research/agent-landscape.md) | 各 Agent 如何无人值守地驱动；Agent Client Protocol |
 | [同类项目与命名](doc/research/prior-art.md) | 现有的编排工具，以及虎符的不同之处 |
@@ -771,7 +837,7 @@ hufu/
 
 ## 欢迎提 issue 和参与贡献
 
-虎符 1.0 是第一个正式版，1.1 跟进了各 Agent 的最新变化，你的反馈会让下一个版本更好。任何问题都欢迎
+你的反馈会让下一个版本更好。任何问题都欢迎
 [提 issue](https://github.com/kverona-ai/hufu/issues)：bug、某个 Agent 的表现和虎符预期的不一样、缺了
 某个模型或思考强度档位、使用上的疑问，或者新的想法。最有帮助的反馈会写明用的是哪个 Agent、什么版本
 （`hufu agents --probe`），运行了什么（`--dry-run` 会给出完整命令行），以及发生了什么
