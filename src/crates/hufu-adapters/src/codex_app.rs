@@ -364,7 +364,9 @@ impl<'a> Session<'a> {
                 let asked = params.get("permissions").cloned().unwrap_or_else(|| json!({}));
                 let allow = full || self.requester_allows(method, params);
                 if !allow {
-                    let why = params.get("reason").and_then(Value::as_str).unwrap_or("more than the job's tier allows");
+                    let text = |key: &str| params.get(key).and_then(Value::as_str);
+                    let said = text("itemId").and_then(|item| self.c.reasons.remove(item));
+                    let why = said.as_deref().or(text("reason")).unwrap_or("more than the job's tier allows");
                     self.c.deny(self.sink, "permissions", "other", why);
                 }
                 json!({"id": id, "result": {"permissions": if allow { asked } else { json!({}) }, "scope": "turn"}})
@@ -393,7 +395,16 @@ impl<'a> Session<'a> {
         let why = text("reason").unwrap_or("it has to leave Codex's sandbox").to_string();
         self.c.flush(self.sink);
         let question = Question { tool: tool.into(), kind: kind.into(), detail, why };
-        matches!(common::ask(self.req, self.sink, &question), Some(Answer::Allow))
+        match common::ask(self.req, self.sink, &question) {
+            Some(Answer::Allow) => true,
+            Some(Answer::Deny(why)) => {
+                if let Some(item) = text("itemId") {
+                    self.c.reasons.insert(item.to_string(), why);
+                }
+                false
+            }
+            None => false,
+        }
     }
 
     fn response(&mut self, p: &mut Streamed, id: u64, msg: &Value) {

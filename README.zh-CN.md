@@ -255,7 +255,8 @@ capabilities:
 Antigravity 上用真实任务试过；Claude Code 和 Grok Build 1.x 只试了参数和登录检查；Kimi Code、pi 和
 Grok Build 2.x 只读了资料，没有实际运行。在这些改动之前，维护者在自己的 Mac 上用真实登录的 Agent
 把每个适配器都验证过。
-1.4.0 之后新增的部分（剩余额度、图片、会话分叉、审批）以 2026 年 12 月 24 日各 Agent 的文档和公开源码为准，用模拟的 Agent 测试。
+1.4.0 之后新增的部分（剩余额度、图片、会话分叉、审批）以 2026 年 12 月 24 日各 Agent 的文档和公开源码为准，用模拟的 Agent 测试；
+其中 Codex 的剩余额度、图片、会话分叉和审批（拒绝），以及 Antigravity 的剩余额度，当天也在真实 Agent 上试过。
 每个 Agent 支持什么、依据是什么，记录在[Agent 调研](doc/research/agent-landscape.md)里。
 
 **Cursor 现在就是 Grok Build。** 两者已于 2026 年 11 月 30 日合并，要用的 Agent 是 `grok`。原来的 `cursor`

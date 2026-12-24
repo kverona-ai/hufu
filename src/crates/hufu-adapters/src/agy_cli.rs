@@ -308,8 +308,10 @@ impl Adapter for AgyCli {
         let mut plan = common::plan_start(profile, DEFAULT);
         let a = &mut plan.args;
         if common::too_long_for_argument(&req.prompt) {
-            // One message on streamed input; agy ends after it once its input closes.
-            a.extend(["-p", "--input-format", "stream-json"].map(String::from));
+            // One message on streamed input; agy ends after it once its input closes. Without `-p`:
+            // agy takes the word after `-p` as the prompt, and 1.6.4 refuses to start when that is
+            // an option.
+            a.extend(["--input-format", "stream-json"].map(String::from));
             let message = json!({"event": "user", "message": {"content": req.prompt}});
             plan.stdin = Some(format!("{message}\n"));
         } else {
@@ -977,6 +979,7 @@ mod tests {
         req.prompt = "word ".repeat(60_000);
         let plan = AgyCli.plan(&profile("agy-cli"), &req).unwrap();
         assert!(plan.args.windows(2).any(|w| w == ["--input-format", "stream-json"]));
+        assert!(!plan.args.contains(&"-p".to_string()), "agy would take the next option as the prompt");
         assert!(plan.args.iter().all(|a| a.len() < 1000));
         let line: Value = serde_json::from_str(plan.stdin.unwrap().trim()).unwrap();
         assert_eq!(line["message"]["content"], req.prompt.as_str());
@@ -996,5 +999,35 @@ mod tests {
         assert!(!q.exhausted, "one group of models still serves");
         assert!(parse_quota(&doc(0.0, 0.0), "x".into()).unwrap().exhausted);
         assert!(parse_quota("unknown command", "x".into()).is_err());
+    }
+
+    #[test]
+    fn usage_is_read_as_agy_prints_it() {
+        // What agy 1.6.4 printed on a real Mac, without the descriptions.
+        let said = r#"{"conversation_id":"","status":"SUCCESS","response":"...","num_turns":0,"command":{"name":"usage","data":{"description":"...","groups":[
+            {"name":"Gemini Models","buckets":[
+                {"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.9248769879341125,"reset_time":"2099-12-24T13:06:12Z"},
+                {"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.9930869340896606,"reset_time":"2099-12-24T07:01:26Z"}]},
+            {"name":"Claude and GPT models","buckets":[
+                {"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1},
+                {"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1}]}]}}}"#;
+        let q = parse_quota(said, "x".into()).unwrap();
+        let read: Vec<_> = q
+            .windows
+            .iter()
+            .map(|w| {
+                (w.group.as_deref().unwrap(), w.name.as_str(), w.used_percent.unwrap().round(), w.resets_at.is_some())
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("Gemini Models", "weekly", 8.0, true),
+                ("Gemini Models", "5h", 1.0, true),
+                ("Claude and GPT models", "weekly", 0.0, false),
+                ("Claude and GPT models", "5h", 0.0, false),
+            ]
+        );
+        assert!(!q.exhausted);
     }
 }

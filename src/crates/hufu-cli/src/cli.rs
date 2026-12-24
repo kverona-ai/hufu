@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand};
     name = "hufu",
     version,
     about = "Hufu: dispatch work to any coding agent. Any agent holds the tally, any agent does the work.",
-    after_help = "Start here:\n  hufu up                      one-command setup: configure, register with your agents, start the daemon\n  hufu agents                  see what is available\n  hufu run -a codex \"...\"      hand off a task\n  hufu update                  move to the newest release\n\nExit codes: 0 ok, 1 internal, 2 usage, 3 job failed, 4 cancelled, 5 timed out, 6 wait timed out,\n7 lost, 8 rejected by the tally check, 10 agent unavailable or not logged in."
+    after_help = "Start here:\n  hufu up                      one-command setup: configure, register with your agents, start the daemon\n  hufu agents                  see what is available\n  hufu run -a codex \"...\"      hand off a task\n  hufu update                  move to the newest release\n\nExit codes: 0 ok, 1 internal, 2 usage, 3 job failed, 4 cancelled, 5 timed out, 6 wait timed out,\n7 lost, 8 rejected by the tally check, 9 waits for your answer, 10 agent unavailable or not logged in."
 )]
 pub struct Cli {
     /// Print machine-readable JSON (every document carries `"v": 1`).

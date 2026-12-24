@@ -148,6 +148,9 @@ fn the_requester_answers_for_every_agent_that_asks() {
         assert_eq!(env.hufu(&["wait", job]).code, 0, "{agent}");
         let (_, r) = env.json(&["result", job]);
         assert_eq!(r["denied_actions"].as_array().map(Vec::len), Some(1), "{agent}: {r}");
+        if agent == "codex-app" {
+            assert_eq!(r["denied_actions"][0]["detail"], "the requester refused it: CI runs them", "{r}");
+        }
         let events = std::fs::read_to_string(env.job_file(job, "events.ndjson")).unwrap();
         assert!(events.contains("CI runs them"), "{agent}: {events}");
 
@@ -251,6 +254,27 @@ fn usage_limits_are_read_from_every_agent_that_says() {
     assert!(text.contains("used up until") && text.contains("weekly"), "{text}");
     assert!(env.hufu(&["agents"]).expect(0).stdout.contains("agy: the usage limit is used up"), "agents says so too");
     env.hufu(&["usage", "nobody"]).expect(2);
+}
+
+#[test]
+fn a_grok_nobody_is_logged_in_to_is_reported_before_a_job_runs() {
+    let env = Env::new("grok-login");
+    env.config(json!({"profiles": {"grok": {"vars": {"HUFU_FAKE_SCENARIO": "auth"}}}}));
+    let (_, shown) = env.json(&["profile", "show", "grok"]);
+    let probe = &shown["agent"]["probe"];
+    assert_eq!(probe["authenticated"], false, "{probe}");
+    assert!(probe["hint"].as_str().unwrap().contains("grok login"), "{probe}");
+    let (_, v) = env.json(&["usage", "grok"]);
+    assert!(v.to_string().contains("Grok is not logged in"), "{v}");
+}
+
+#[test]
+fn a_prompt_too_long_for_an_argument_reaches_antigravity() {
+    let env = Env::new("agy-long");
+    let filler = "filler words ".repeat(11_000);
+    std::fs::write(env.work.join("long.md"), format!("{filler}\n[[fake:reply=read to the end]]")).unwrap();
+    let (code, r) = env.run(&["-a", "agy", "--prompt-file", "long.md"]);
+    assert_eq!((code, r["final_message"].as_str()), (0, Some("read to the end")), "{r}");
 }
 
 #[test]

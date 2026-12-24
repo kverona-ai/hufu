@@ -267,7 +267,8 @@ Claude Code and Grok Build 1.x only the flags and the login check were tried, an
 Grok Build 2.x were read, not run. Before these changes every adapter had been verified
 against the real, logged-in agent on the maintainer's own Mac.
 What came after 1.4.0 (usage limits, images, forks, approvals) follows their documentation and public
-source as of 24 December 2026 and is tested against fakes of the agents.
+source as of 24 December 2026 and is tested against fakes of the agents. Of it, Codex (usage limits, an
+image, a fork, a refused approval) and Antigravity (usage limits) were also tried for real that day.
 What each agent supports, and the evidence for it, is recorded in the [agent
 landscape](doc/research/agent-landscape.md).
 

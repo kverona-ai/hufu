@@ -1285,7 +1285,13 @@ impl Voice for CodexApp<'_> {
         emit(json!({"method": "item/started", "params": {"item": item, "turnId": self.turn}}));
         let mut status = "completed";
         if denied {
-            // Outside the sandbox: ask, the way Codex does when its approval policy lets it.
+            // The sandbox stops the command, and Codex asks to run it again outside of it.
+            let mut stopped = item.clone();
+            stopped["id"] = json!(format!("{id}-sandboxed"));
+            stopped["status"] = json!("failed");
+            stopped["exitCode"] = json!(1);
+            stopped["aggregatedOutput"] = json!("Operation not permitted");
+            emit(json!({"method": "item/completed", "params": {"item": stopped, "turnId": self.turn}}));
             self.approvals += 1;
             let id = format!("approval-{}", self.approvals);
             emit(
@@ -1974,18 +1980,27 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
                 let left = 1.0 - used() / 100.0;
                 let groups: Vec<Value> = ["Fast", "Thinking"]
                     .iter()
-                    .map(|g| json!({"display_name": g, "buckets": [{"id": "b", "window": "5h", "remaining_fraction": left, "reset_time": {"seconds": resets_at()}}]}))
+                    .map(|g| json!({"name": g, "buckets": [{"id": "b", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": left, "reset_time": {"seconds": resets_at()}}]}))
                     .collect();
                 emit(json!({"command": {"name": "usage", "data": {"groups": groups}}}));
                 return 0;
             }
-            let Some(mut prompt) = flag(rest, &["-p"]) else {
+            let given = flag(rest, &["-p"]);
+            if let Some(option) = given.as_deref().filter(|p| p.starts_with("--")) {
+                // As agy 1.6.4 does.
+                eprintln!(
+                    "Error: -p took \"{option}\" as its prompt, so the intended prompt was left as an argument and ignored."
+                );
+                return 1;
+            }
+            let prompt = if flag(rest, &["--input-format"]).as_deref() == Some("stream-json") {
+                let said = serde_json::from_str::<Value>(read_stdin().trim()).unwrap_or(Value::Null);
+                input_text(&said["message"]["content"])
+            } else if let Some(prompt) = given {
+                prompt
+            } else {
                 return 0;
             };
-            if flag(rest, &["--input-format"]).as_deref() == Some("stream-json") {
-                let said = serde_json::from_str::<Value>(read_stdin().trim()).unwrap_or(Value::Null);
-                prompt = input_text(&said["message"]["content"]);
-            }
             // Hufu's note on what the run may do comes first, as `[Hufu: ...]` and a blank line.
             let prompt = match prompt.strip_prefix("[Hufu:").and_then(|r| r.split_once("]\n\n")) {
                 Some((_, task)) => task.to_string(),
@@ -2018,6 +2033,16 @@ pub fn fake_agent_main(args: &[String]) -> i32 {
             perform(&script, &mut Cursor { session: String::new() })
         }
         "grok" => {
+            // `HUFU_FAKE_SCENARIO=auth`: nobody is logged in, and only a line of text says so.
+            let nobody = std::env::var("HUFU_FAKE_SCENARIO").is_ok_and(|s| s == "auth");
+            if nobody && rest.first().map(String::as_str) == Some("models") {
+                out("You are not authenticated.\n\nDefault model: grok-4.7\n\nAvailable models:");
+                return 0;
+            }
+            if nobody && rest.first().map(String::as_str) == Some("usage") {
+                eprintln!("Error: `grok usage` can't show your plan's usage here yet. Run /usage inside grok instead.");
+                return 1;
+            }
             if rest.first().map(String::as_str) == Some("models") {
                 out("You are logged in with grok.com.\n\nDefault model: grok-4.7\n\nAvailable models:");
                 out("  * grok-4.7\n  - fake-grok-fast");

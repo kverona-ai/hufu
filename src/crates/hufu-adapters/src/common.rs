@@ -750,6 +750,8 @@ pub struct Collected {
     pub calls: BTreeMap<String, Value>,
     /// The ids of the calls recorded as refused.
     pub refused: Vec<String>,
+    /// Why the requester refused a call, by the call's id.
+    pub reasons: BTreeMap<String, String>,
     pub touched: Vec<String>,
     pub retryable: bool,
     pub auth_required: bool,
@@ -865,6 +867,12 @@ impl Collected {
         if !self.denied.contains(&action) {
             self.denied.push(action);
         }
+    }
+
+    /// Takes back what was recorded about a refused action, because the agent tried it again: the
+    /// last try says how it ended.
+    pub fn retried(&mut self, tool: &str, kind: &str) {
+        self.denied.retain(|d| d.tool != tool || d.kind != kind);
     }
 
     pub fn fail(&mut self, sink: &dyn EventSink, message: &str) {
