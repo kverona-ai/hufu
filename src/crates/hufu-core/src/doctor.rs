@@ -172,6 +172,14 @@ pub fn doctor(home: &Home, loaded: &Loaded, adapters: &dyn AdapterRegistry, vers
         let names: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
         hints.push(format!("{} {}: {text}", if names.len() == 1 { "profile" } else { "profiles" }, names.join(", ")));
     }
+    let hosts = setup::hosts_without_current_skill();
+    if !hosts.is_empty() {
+        hints.push(format!(
+            "the Hufu skill, which teaches an agent when and how to hand work off, is missing or from another version for {}: `hufu setup --agent {}` installs this version's",
+            hosts.join(", "),
+            hosts.join(" --agent ")
+        ));
+    }
     // Last, because nothing is broken: one profile that is the advisor and the only executor.
     if let (Some(advisor), [only]) = (&config.roles.advisor, config.roles.executors.as_slice())
         && advisor == only

@@ -266,7 +266,7 @@ Background in the [computer-use study](../research/computer-use.md) and
 | ID | Requirement | Pri | Milestone |
 |---|---|---|---|
 | FR-63 | One command (`hufu up`) takes a machine with agents installed to a working setup: it detects the agents, writes a first configuration with default roles, registers Hufu with the agents, starts the daemon and reports what is still missing. Running it again changes nothing that is in place | P0 | M4 |
-| FR-64 | `hufu setup` registers Hufu's MCP server with any supported host (Claude Code, Codex, Grok Build, Cursor, Kimi Code, Antigravity), for the user or for one project, with a preview and a way back, and prints a snippet for any other host. Existing settings of the host are preserved and backed up | P0 | M4 |
+| FR-64 | `hufu setup` registers Hufu's MCP server with any supported host (Claude Code, Codex, Grok Build, Cursor, Kimi Code, Antigravity), for the user or for one project, with a preview and a way back, and prints a snippet for any other host. Existing settings of the host are preserved and backed up. It also installs the Hufu skill for the hosts that load skills, and `hufu doctor` says when a copy is not this version's | P0 | M4 |
 | FR-66 | Install scripts for macOS, Linux and Windows fetch a prebuilt binary, verify its checksum, and can run the setup in the same step | P0 | M4 |
 
 ## 8. Non-functional requirements

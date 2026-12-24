@@ -9,7 +9,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-d9931f"></a>
   <a href="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="Release: 1.5.0" src="https://img.shields.io/badge/release-1.5.0-2e7d32"></a>
+  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="Release: 1.5.1" src="https://img.shields.io/badge/release-1.5.1-2e7d32"></a>
   <a href="doc/deployment/deployment.md"><img alt="Linux, macOS, Windows" src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-4b6bfb"></a>
   <a href="doc/adr/0007-implement-in-rust.md"><img alt="Written in Rust" src="https://img.shields.io/badge/built%20with-Rust-b7410e"></a>
   <a href="https://github.com/kverona-ai/hufu/issues"><img alt="Issues welcome" src="https://img.shields.io/badge/issues-welcome-8e44ad"></a>
@@ -30,7 +30,7 @@ maintainer's own Mac, dispatching to real, logged-in agents.
 
 [Install](#install-and-start) · [What you can say](#what-you-can-say) ·
 [Agents](#agents) · [The Hufu skill](#the-hufu-skill) ·
-[User guide](doc/guide/user-guide.md) · [Release notes](doc/releases/v1.5.0.md)
+[User guide](doc/guide/user-guide.md) · [Release notes](doc/releases/v1.5.1.md)
 
 ## Why
 
@@ -119,7 +119,8 @@ $ hufu update --check    # only say whether there is a newer one
 `hufu update` downloads the newest release, checks its SHA-256 sum, makes sure the new program
 starts, and only then replaces the old one. It restarts the daemon if one was running and ends with
 `hufu doctor`. Running jobs finish with the version they started with, and your configuration and
-job records are not touched. `--version v1.0.0` installs a particular release, which is also the
+job records are not touched. Run `hufu setup` afterwards to bring the [Hufu skill](#the-hufu-skill) up to
+date. `--version v1.0.0` installs a particular release, which is also the
 way back to an older one. Or ask your agent: "update Hufu". Afterwards, restart the agents that
 have Hufu connected, so that they pick up the new version.
 
@@ -147,9 +148,12 @@ try these:
   Antigravity and Grok Build 2.x, and a pool tries a used-up account last.
 - **[A job can ask you](#let-a-job-ask-you)** before it does something its tier does not cover.
 - **[Images with a task, and two tries from one session](#images-and-two-tries-from-one-session).**
+- **[The Hufu skill](#the-hufu-skill)** (1.5.1), which teaches your agent to work with Hufu, is rewritten,
+  and `hufu setup` installs it for Codex, Grok Build, Kimi Code and Antigravity, too.
 - **Clearer trouble**: a failed tool call says why, and a waiting job says what it waits for.
 
-Everything else, and the one default that changed: [release notes](doc/releases/v1.5.0.md).
+Everything else, and the one default that changed: release notes of [1.5.0](doc/releases/v1.5.0.md) and
+[1.5.1](doc/releases/v1.5.1.md).
 
 ## How it works
 
@@ -313,12 +317,13 @@ before it starts.
 | More directories beside the workspace (`add_dirs`) | ✅ | ✅ | ✅ | | ✅ | | where the agent has it |
 
 **What was tried with real agents.** Every adapter was verified against the real, logged-in agent on
-the maintainer's own Mac before 1.4.0, and follows its agent's documentation and public source since. Of the changes of
-1.4.0, Codex and Antigravity ran real tasks; of Claude Code and Grok Build 1.x only the flags and the
-login check were tried, and Kimi Code, pi and Grok Build 2.x were read, not run. Of what is new in 1.5.0, Codex (usage limits, an image, a fork, a refused
-approval) and Antigravity (usage limits) were tried for real on 24 December 2026; the rest is tested
-against fakes of the agents. The evidence for each agent is in the
-[agent landscape](doc/research/agent-landscape.md).
+the maintainer's own Mac before 1.4.0, and follows its agent's documentation and public source
+since. Of the changes of 1.4.0, Codex and Antigravity ran real tasks; of Claude Code and Grok Build
+1.x only the flags and the login check were tried, and Kimi Code, pi and Grok Build 2.x were read,
+not run. Of what is new in 1.5.0, Codex (usage limits, an image, a fork, a refused approval) and
+Antigravity (usage limits) were tried for real on 24 December 2026; the rest is tested against fakes
+of the agents. The evidence for each agent is in the [agent
+landscape](doc/research/agent-landscape.md).
 
 ### What a job may do
 
@@ -344,7 +349,7 @@ How each agent is held to its tier: [Permissions](doc/guide/user-guide.md#5-perm
 ## Use it from any agent
 
 `hufu setup` (part of `hufu up`) registers Hufu's MCP server with Claude Code, Codex, Grok Build, Kimi
-Code, Antigravity and Cursor; `hufu setup --agent generic --print` shows the entry for any other host.
+Code, Antigravity and Cursor, and installs the [skill](#the-hufu-skill); `hufu setup --agent generic --print` shows the entry for any other host.
 The connected agent then has 29 tools:
 
 | For | Tools |
@@ -360,20 +365,13 @@ The tools say what an agent can call. The [skill](src/integrations/claude-code/S
 work with them: when to hand something off and to whom, what the prompt must contain, which tier and
 checks to ask for, how to correct a running job, and what to read before it trusts a result.
 
-- **Claude Code**: `hufu setup` installs it. After an update, `hufu setup --agent claude` brings it up
-  to date.
-- **Codex, Grok Build, Kimi Code and the Antigravity CLI** all read `~/.agents/skills`, so one copy
-  serves them:
+`hufu setup` installs it: for Claude Code in `~/.claude/skills`, and for Codex, Grok Build, Kimi Code and
+Antigravity once in `~/.agents/skills`, which all four read. Agents load it by themselves when a request
+fits, in sessions started afterwards. You can also call it by name, for example `/hufu` in Claude Code
+or `$hufu` in Codex.
 
-  ```bash
-  mkdir -p ~/.agents/skills/hufu
-  curl -fsSL https://raw.githubusercontent.com/kverona-ai/hufu/main/src/integrations/claude-code/SKILL.md \
-      -o ~/.agents/skills/hufu/SKILL.md
-  ```
-
-Agents load it by themselves when a request fits, in sessions started afterwards. You can also call it
-by name, for example `/hufu` in Claude Code or `$hufu` in Codex. Windows and other hosts:
-[user guide](doc/guide/user-guide.md#the-hufu-skill).
+**After an update, run `hufu setup` again**: `hufu update` leaves the skill alone. `hufu doctor` says
+when a copy is not this version's. Other hosts: [user guide](doc/guide/user-guide.md#the-hufu-skill).
 
 ## Choose the model and the effort
 
@@ -835,6 +833,7 @@ and when it goes: [storage](doc/technical/storage.md).
 | **1.3.0** | Outcomes reach your agent: a wait returns with the first job that ends and the end of its answer, long answers keep their conclusion, and Claude Code runs waits as background tasks | ✅ Released |
 | **1.4.0** | Codex loads Hufu's MCP server again, a `cursor` profile runs Grok Build once Cursor's old CLI is gone, every adapter on its agent's current release; jobs below `full-access` get further on their own, and MCP tool calls run side by side | ✅ Released |
 | **1.5.0** | What is left of each account (`hufu usage`), a job that asks before it goes beyond its tier (`approvals: ask`), images with a task, follow-ups in a copy of the session; failed tool calls say why, waiting jobs start in order, and an idle daemon uses far less CPU | ✅ Released |
+| **1.5.1** | The Hufu skill rewritten, built in, and installed by `hufu setup` for every host that loads skills; `hufu doctor` says when a copy is out of date | ✅ Released |
 
 Details: [doc/roadmap.md](doc/roadmap.md).
 

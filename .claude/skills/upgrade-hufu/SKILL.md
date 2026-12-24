@@ -128,7 +128,8 @@ Go through:
   then the `hufu_*` tool call, then the command line.
 - `AGENTS.md`, `llms.txt`, `src/README.md` where they list agents.
 - `src/integrations/claude-code/SKILL.md`, the skill that teaches agents to use Hufu: every new tool,
-  argument, capability and failure `reason` an agent should know about.
+  argument, capability and failure `reason` an agent should know about. It is compiled in, so a
+  change reaches users only with a release, and there with `hufu setup`: say so in the release text.
 - `doc/releases/v<version>.md`: release text in English, then Chinese (same shape as the previous
   one). `doc/README.md` links it.
 

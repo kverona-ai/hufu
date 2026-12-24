@@ -422,6 +422,9 @@ fn hufu_registers_itself_with_other_agents() {
         let path = dir(name).display().to_string();
         env.set(var, &path);
     }
+    // The skill that four of them share goes under the home directory.
+    env.set("HOME", &dir("home").display().to_string());
+    let skill = dir("home").join(".agents").join("skills").join("hufu").join("SKILL.md");
     // Existing settings of the user must survive.
     std::fs::create_dir_all(dir("cursor")).unwrap();
     std::fs::write(
@@ -442,7 +445,9 @@ fn hufu_registers_itself_with_other_agents() {
     let printed = env.hufu(&with(&["--print"])).expect(0).stdout;
     assert!(printed.contains("mcp_servers.hufu") && printed.contains("mcpServers"), "{printed}");
     assert!(
-        !dir("kimi").exists() && !std::fs::read_to_string(dir("cursor").join("mcp.json")).unwrap().contains("hufu")
+        !dir("kimi").exists()
+            && !skill.exists()
+            && !std::fs::read_to_string(dir("cursor").join("mcp.json")).unwrap().contains("hufu")
     );
 
     let (code, done) = env.json(&with(&[]));
@@ -453,8 +458,25 @@ fn hufu_registers_itself_with_other_agents() {
         .iter()
         .map(|a| (a["host"].as_str().unwrap().to_string(), a["action"].as_str().unwrap().to_string()))
         .collect();
-    assert_eq!(actions.len(), 5);
+    assert_eq!(actions.len(), 6, "five hosts and one skill: {actions:?}");
     assert!(actions.iter().all(|(_, action)| action == "registered"), "{actions:?}");
+    assert_eq!(actions[5].0, "codex, grok, kimi, agy");
+    let current = std::fs::read_to_string(&skill).unwrap();
+    assert!(current.contains("name: hufu") && current.contains("hufu_submit"));
+
+    // `hufu doctor` says when the skill is another version's or gone, and `hufu setup` mends it.
+    let hint = |env: &Env| strings(&env.json(&["doctor"]).1["hints"]).into_iter().find(|h| h.contains("Hufu skill"));
+    assert_eq!(hint(&env), None);
+    std::fs::write(&skill, "---\nname: hufu\n---\nolder\n").unwrap();
+    assert!(hint(&env).unwrap().contains("--agent codex --agent grok --agent kimi --agent agy"));
+    std::fs::remove_file(&skill).unwrap();
+    assert!(hint(&env).is_some());
+    let (_, one) = env.json(&["setup", "--agent", "kimi"]);
+    assert_eq!(
+        (&one["actions"][0]["action"], &one["actions"][1]["action"]),
+        (&json!("unchanged"), &json!("registered"))
+    );
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), current);
 
     let cursor: Value =
         serde_json::from_str(&std::fs::read_to_string(dir("cursor").join("mcp.json")).unwrap()).unwrap();
@@ -491,11 +513,19 @@ fn hufu_registers_itself_with_other_agents() {
     let out = server.wait_with_output().unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).contains("\"serverInfo\""));
 
+    // One host less: the skill stays while another one that reads it has Hufu.
+    let (_, fewer) = env.json(&["setup", "--agent", "codex", "--remove"]);
+    assert_eq!(fewer["actions"][0]["action"], "removed");
+    assert_eq!(fewer["actions"][1]["action"], "unchanged", "{fewer}");
+    assert!(skill.exists());
+    env.hufu(&["setup", "--agent", "codex"]).expect(0);
+
     // Idempotent, and removable without touching anything else.
     let (_, again) = env.json(&with(&[]));
     assert!(again["actions"].as_array().unwrap().iter().all(|a| a["action"] == "unchanged"), "{again}");
     let (_, removed) = env.json(&with(&["--remove"]));
     assert!(removed["actions"].as_array().unwrap().iter().all(|a| a["action"] == "removed"), "{removed}");
+    assert!(!skill.parent().unwrap().exists(), "nothing of the skill is left");
     let cursor: Value =
         serde_json::from_str(&std::fs::read_to_string(dir("cursor").join("mcp.json")).unwrap()).unwrap();
     assert!(cursor["mcpServers"].get("hufu").is_none() && cursor["mcpServers"]["other"].is_object());
@@ -522,14 +552,21 @@ fn hufu_registers_itself_with_other_agents() {
     assert_eq!(code, 0, "{project}");
     let mcp: Value = serde_json::from_str(&std::fs::read_to_string(env.work.join(".mcp.json")).unwrap()).unwrap();
     assert_eq!(mcp["mcpServers"]["hufu"]["args"], json!(["mcp"]));
-    let skill = std::fs::read_to_string(env.work.join(".claude").join("skills").join("hufu").join("SKILL.md")).unwrap();
+    let claude =
+        std::fs::read_to_string(env.work.join(".claude").join("skills").join("hufu").join("SKILL.md")).unwrap();
     assert!(
-        skill.starts_with("---") && skill.contains("hufu_submit"),
+        claude.starts_with("---") && claude.contains("hufu_submit"),
         "the skill needs front matter and must name the tools"
     );
     assert!(env.work.join(".cursor").join("mcp.json").exists());
     env.hufu(&["setup", "--agent", "claude", "--agent", "cursor", "--project", "--remove"]).expect(0);
     assert!(!env.work.join(".claude").join("skills").join("hufu").join("SKILL.md").exists());
+    let shared = env.work.join(".agents").join("skills").join("hufu").join("SKILL.md");
+    std::fs::remove_file(&skill).unwrap();
+    env.hufu(&["setup", "--agent", "grok", "--project"]).expect(0);
+    assert!(shared.exists() && !skill.exists(), "for a project, the skill is in the project only");
+    env.hufu(&["setup", "--agent", "grok", "--project", "--remove"]).expect(0);
+    assert!(!shared.exists());
     // For Claude Code's user scope, `--print` shows the one command instead of running it.
     assert!(
         env.hufu(&["setup", "--agent", "claude", "--print"])
@@ -853,8 +890,10 @@ fn setup_leaves_a_file_it_cannot_read_alone_and_keeps_what_the_file_is() {
     for file in [cursor.join("mcp.json"), codex.join("config.toml")] {
         std::fs::write(&file, b"# caf\xe9\n").unwrap();
     }
+    env.set("HOME", &env.root.join("home").display().to_string());
     let (_, done) = env.json(&["setup", "--agent", "cursor", "--agent", "codex"]);
-    assert!(done["actions"].as_array().unwrap().iter().all(|a| a["action"] == "failed"), "{done}");
+    let settings = &done["actions"].as_array().unwrap()[..2];
+    assert!(settings.iter().all(|a| a["action"] == "failed"), "{done}");
     for file in [cursor.join("mcp.json"), codex.join("config.toml")] {
         assert_eq!(std::fs::read(&file).unwrap(), b"# caf\xe9\n");
     }

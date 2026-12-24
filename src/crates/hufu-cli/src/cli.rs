@@ -65,7 +65,8 @@ pub enum Command {
     Init(InitArgs),
     /// One-command setup: init, register with your agents, start the daemon, check.
     Up(UpArgs),
-    /// Register Hufu's MCP server with other agents so that they can dispatch through it.
+    /// Register Hufu's MCP server with other agents, and give them the skill that teaches them to
+    /// dispatch through it.
     Setup(SetupArgs),
     /// Update Hufu itself to the newest release, restart the daemon and run the checks.
     Update(UpdateArgs),
@@ -460,7 +461,7 @@ pub struct SetupArgs {
     /// Every known agent, whether it looks installed or not.
     #[arg(long)]
     pub all: bool,
-    /// Take the registration out again.
+    /// Take the registration and the skill out again.
     #[arg(long)]
     pub remove: bool,
     /// Show what would be written instead of writing it.

@@ -35,6 +35,11 @@ daemon, or without one in the runner of a job that ends. `retention.max_age` (30
 a backup of the original next to it. Those files belong to the host and are not Hufu's to remove;
 `hufu setup --remove` takes the registration out again.
 
+It also writes the Hufu skill: `~/.claude/skills/hufu/SKILL.md` for Claude Code, and
+`~/.agents/skills/hufu/SKILL.md` for Codex, Grok Build, Kimi Code and Antigravity together. Running it
+again replaces a copy from another version; `--remove` deletes it, the shared one when no other of
+those four has Hufu registered.
+
 ## Jobs: `jobs/<id>/`
 
 | File | Written by | Lifetime |

@@ -9,7 +9,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="许可证：Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-d9931f"></a>
   <a href="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="版本：1.5.0" src="https://img.shields.io/badge/release-1.5.0-2e7d32"></a>
+  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="版本：1.5.1" src="https://img.shields.io/badge/release-1.5.1-2e7d32"></a>
   <a href="doc/deployment/deployment.md"><img alt="Linux、macOS、Windows" src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-4b6bfb"></a>
   <a href="doc/adr/0007-implement-in-rust.md"><img alt="使用 Rust 编写" src="https://img.shields.io/badge/built%20with-Rust-b7410e"></a>
   <a href="https://github.com/kverona-ai/hufu/issues"><img alt="欢迎提 issue" src="https://img.shields.io/badge/issues-welcome-8e44ad"></a>
@@ -27,7 +27,7 @@ advisor，正在和你对话的 Agent 也可以，哪怕虎符自己启动不了
 带有六个平台的预编译程序。维护者已经在自己的 Mac 上实际使用虎符，调度真实登录的 Agent。
 
 [安装](#安装和启动) · [可以这样说](#可以这样说) · [支持的 Agent](#支持的-agent) ·
-[虎符 skill](#虎符-skill) · [用户指南](doc/guide/user-guide.md) · [发布说明](doc/releases/v1.5.0.md)
+[虎符 skill](#虎符-skill) · [用户指南](doc/guide/user-guide.md) · [发布说明](doc/releases/v1.5.1.md)
 
 ## 为什么要做
 
@@ -112,7 +112,7 @@ $ hufu update --check    # 只检查有没有新版本
 
 `hufu update` 会下载最新版本，核对 SHA-256 校验和，确认新程序能在本机启动，然后才替换旧程序。如果
 守护进程原本在运行，它会重启守护进程，最后运行一遍 `hufu doctor`。正在运行的作业继续用它们启动时的
-版本跑完，配置和作业记录都不会被改动。`--version v1.0.0` 安装指定版本，想退回旧版本也用它。也可以
+版本跑完，配置和作业记录都不会被改动。更新后再运行一次 `hufu setup`，让[虎符 skill](#虎符-skill) 也跟上。`--version v1.0.0` 安装指定版本，想退回旧版本也用它。也可以
 直接对你的 Agent 说"更新 Hufu"。更新之后，重启已接入虎符的 Agent，它们才会用上新版本。
 
 ## 可以这样说
@@ -138,9 +138,11 @@ $ hufu update --check    # 只检查有没有新版本
   2.x；额度用完的账号，账号池放到最后再试。
 - **[作业可以先来问你](#让作业先来问你)**，再去做权限档位之外的事。
 - **[任务可以带图片，同一个会话可以分头试两种做法](#带上图片从同一个会话试两种做法)。**
+- **[虎符 skill](#虎符-skill)**（1.5.1）重写了一遍，教你的 Agent 用好虎符；`hufu setup` 现在也会给 Codex、Grok Build、
+  Kimi Code 和 Antigravity 装上它。
 - **出了问题说得更清楚**：工具调用失败会写明原因，排队的作业会说明在等什么。
 
-其余改动，以及一处变了的默认行为，见[发布说明](doc/releases/v1.5.0.md)。
+其余改动，以及一处变了的默认行为，见 [1.5.0](doc/releases/v1.5.0.md) 和 [1.5.1](doc/releases/v1.5.1.md) 的发布说明。
 
 ## 工作方式
 
@@ -324,7 +326,7 @@ Codex（剩余额度、图片、会话分叉、拒绝审批）和 Antigravity（
 ## 在任何 Agent 里使用
 
 `hufu setup`（`hufu up` 会自动运行它）把虎符的 MCP 服务注册到 Claude Code、Codex、Grok Build、Kimi Code、
-Antigravity 和 Cursor；其他宿主用 `hufu setup --agent generic --print` 拿到配置片段。接入后的 Agent 会多出
+Antigravity 和 Cursor，并装好 [skill](#虎符-skill)；其他宿主用 `hufu setup --agent generic --print` 拿到配置片段。接入后的 Agent 会多出
 29 个工具：
 
 | 用途 | 工具 |
@@ -339,17 +341,12 @@ Antigravity 和 Cursor；其他宿主用 `hufu setup --agent generic --print` �
 工具只说明 Agent 能调用什么，[skill](src/integrations/claude-code/SKILL.md) 教它怎样用好这些工具：什么时候派活、
 派给谁，提示词里必须写清什么，该要哪个权限档位和哪些验收条件，怎样纠正运行中的作业，以及相信结果之前要看哪些内容。
 
-- **Claude Code**：`hufu setup` 会装好它。更新虎符之后，运行 `hufu setup --agent claude` 让它也跟上。
-- **Codex、Grok Build、Kimi Code 和 Antigravity 命令行**都会读取 `~/.agents/skills`，放一份就够：
+`hufu setup` 会装好它：Claude Code 的放在 `~/.claude/skills`；Codex、Grok Build、Kimi Code 和 Antigravity 都会读取
+`~/.agents/skills`，共用一份。之后新开的会话里，遇到合适的请求 Agent 会自己加载它，你也可以直接点名，比如
+Claude Code 里的 `/hufu`、Codex 里的 `$hufu`。
 
-  ```bash
-  mkdir -p ~/.agents/skills/hufu
-  curl -fsSL https://raw.githubusercontent.com/kverona-ai/hufu/main/src/integrations/claude-code/SKILL.md \
-      -o ~/.agents/skills/hufu/SKILL.md
-  ```
-
-之后新开的会话里，遇到合适的请求 Agent 会自己加载它，你也可以直接点名，比如 Claude Code 里的 `/hufu`、Codex 里的
-`$hufu`。Windows 和其他宿主见用户指南：[The Hufu skill](doc/guide/user-guide.md#the-hufu-skill)。
+**更新虎符之后，再运行一次 `hufu setup`**：`hufu update` 不会改动 skill。某一份不是当前版本时，`hufu doctor` 会提示。
+其他宿主见用户指南：[The Hufu skill](doc/guide/user-guide.md#the-hufu-skill)。
 
 ## 指定模型和思考强度
 
@@ -786,6 +783,7 @@ $ hufu prune --raw-older-than 0s          # 立即删除已结束作业的 Agent
 | **1.3.0** | 结果及时送到你的 Agent：等待在第一个作业结束时就带着它回复的结尾返回，长回复保住结论，Claude Code 把等待当作后台任务运行 | ✅ 已发布 |
 | **1.4.0** | Codex 又能加载虎符的 MCP 服务，Cursor 旧版 CLI 不在时 `cursor` profile 改用 Grok Build 运行，适配器全部跟上各 Agent 的当前版本；`full-access` 以下的作业能自己走得更远，MCP 工具调用并行处理 | ✅ 已发布 |
 | **1.5.0** | 查看各账号剩余额度（`hufu usage`），作业做权限之外的事之前先问你（`approvals: ask`），任务可以带图片，在会话副本里继续；工具调用失败会说明原因，排队的作业按顺序启动，空闲的守护进程占用的 CPU 大幅减少 | ✅ 已发布 |
+| **1.5.1** | 虎符 skill 重写并打进程序，`hufu setup` 给每个能加载 skill 的宿主装上它；某一份过期时 `hufu doctor` 会提示 | ✅ 已发布 |
 
 详见 [doc/roadmap.md](doc/roadmap.md)。
 
