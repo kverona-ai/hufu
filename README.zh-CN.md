@@ -160,6 +160,8 @@ flowchart LR
 | 📜 **统一的任务规格** | 同一份 YAML 可以驱动 Codex、Antigravity、Grok Build、Kimi Code、Claude Code、pi 和任何 ACP Agent |
 | 👥 **多个执行者，多个账号** | 可以配置任意多个 profile，包括同一个 Agent 的多个账号。账号池可以故障切换或轮流使用。见[任务派给谁](#任务派给谁) |
 | 💬 **和运行中的作业对话** | 作业跑起来以后还能补充或纠正，就像在 Claude Code 工作时直接打字：消息并入当前这一轮，或者像按 Esc 那样打断它。不用另开作业，也不用把前因后果再讲一遍。见[作业运行中插话](#作业运行中插话) |
+| 📊 **知道还剩多少额度** | 派活之前先看每个账号的额度还剩多少。额度用完的账号，账号池会放到最后再试，直到它重置。见[查看各账号的剩余额度](#查看各账号的剩余额度) |
+| 🙋 **先问我再做** | Agent 要做权限档位之外的事时，作业可以停下来等你点头，而不是直接跳过。见[让作业先来问你](#让作业先来问你) |
 | 💾 **作业不随会话消失** | 状态、日志和结果都在磁盘上。会话丢了，工作还在 |
 | 🧹 **自己收拾磁盘** | 30 天没人用过的 worktree 会被自动删除，有工作成果的分支保留，没人能再完成的工作会被结束。虎符写下的每个文件都有明确的寿命。也可以随时手动清理，或者让你的 Agent 来清理。见[保持磁盘整洁](#保持磁盘整洁) |
 | 🔒 **显式的权限** | 三个档位：`read-only`、`workspace-write`、`full-access`，按 Agent 逐一翻译。Agent 做不到的档位直接拒绝，绝不悄悄放宽；只读作业如果改了文件，直接判失败。每个作业都会列出它改了哪些文件，装着多个仓库的目录也一样；几个作业同时改同一个目录时会提示 |
@@ -243,7 +245,9 @@ capabilities:
 | 其他任何程序 | `external` | 你自己写的适配器程序，走一个很小的 JSON 协议 | 由它自己声明 | 无 |
 
 每种都有现成的预设（`codex`、`codex-app`、`claude`、`agy`、`grok`、`kimi`、`pi`，走 ACP 的
-`kimi-acp`、`agy-acp`、`grok-acp`，以及给 Cursor 旧版 CLI 用的 `cursor`、`cursor-acp`），装好的 Agent 不用写配置就能用。`hufu agents` 列出你自己的 profile 能做
+`kimi-acp`、`agy-acp`、`grok-acp`、`dsh`，以及给 Cursor 旧版 CLI 用的 `cursor`、`cursor-acp`），装好的 Agent 不用写配置就能用。
+`dsh` 是 DeepSeek Harness，目前是开发者预览版，默认会把会话日志上传到 deepseek.com，要在它自己的设置里关掉，所以虎符
+不会自动选用它。`hufu agents` 列出你自己的 profile 能做
 什么，`hufu agents --probe` 还会检查是否已安装、已登录，`hufu models <profile>` 列出 Agent 自己提供的
 模型和思考强度档位。
 
@@ -251,6 +255,7 @@ capabilities:
 Antigravity 上用真实任务试过；Claude Code 和 Grok Build 1.x 只试了参数和登录检查；Kimi Code、pi 和
 Grok Build 2.x 只读了资料，没有实际运行。在这些改动之前，维护者在自己的 Mac 上用真实登录的 Agent
 把每个适配器都验证过。
+1.4.0 之后新增的部分（剩余额度、图片、会话分叉、审批）以 2026 年 12 月 24 日各 Agent 的文档和公开源码为准，用模拟的 Agent 测试。
 每个 Agent 支持什么、依据是什么，记录在[Agent 调研](doc/research/agent-landscape.md)里。
 
 **Cursor 现在就是 Grok Build。** 两者已于 2026 年 11 月 30 日合并，要用的 Agent 是 `grok`。原来的 `cursor`
@@ -281,16 +286,27 @@ Agent 调用 MCP 服务器的工具失败时（比如服务器没启动，或没
 档位内也能用另一个目录，比如需要读取的同级仓库。Antigravity、Claude Code、Codex、Kimi Code、自身支持这一点的
 ACP Agent，以及声明了 `extra_dirs` 的适配器程序都可以用。
 
+**任务还能带什么，哪些 Agent 支持。** 任务要用的能力 Agent 没有时，虎符在开始之前就会拒绝。
+
+| | Codex | Claude Code | Antigravity | Grok Build | Kimi Code | pi | ACP Agent |
+|---|---|---|---|---|---|---|---|
+| 附带图片（`images`） | ✅ | ✅ | 走 ACP | ✅ | 走 ACP | ✅ | 看 Agent 自己 |
+| 在会话的副本里继续（`fork`） | ✅ | ✅ | 走 ACP | ✅ | 走 ACP | ✅ | 看 Agent 自己 |
+| 被拒的操作先问你（`approvals: ask`） | 用 `codex-app` | ✅ | 走 ACP | 走 ACP | 走 ACP | | ✅ |
+| 不加载 Agent 自己的 MCP 服务器（`own_mcp: false`） | ✅ | ✅ | | | | ✅ | |
+| 剩余额度（`hufu usage`） | ✅ | 作业运行中 | ✅ | ✅（2.x） | | | |
+
 ## 在任何 Agent 里使用
 
 `hufu setup` 会把虎符的 MCP 服务注册到 Claude Code、Codex、Grok Build、Kimi Code、Antigravity 和 Cursor
-（其他宿主可以用 `hufu setup --agent generic --print` 拿到配置片段）。接入后的 Agent 会多出 27 个
-工具：派发和跟踪作业、在作业运行中插话、查询各 Agent 的模型、运行 mission 或者自己当它的 advisor、清理磁盘，以及读取和
+（其他宿主可以用 `hufu setup --agent generic --print` 拿到配置片段）。接入后的 Agent 会多出 29 个
+工具：派发和跟踪作业、在作业运行中插话、回答作业的提问、查询各 Agent 的模型和剩余额度、运行 mission 或者自己当它的 advisor、清理磁盘，以及读取和
 修改虎符的配置，包括添加 profile 和账号池。
 "把我的第二个 Codex 账号加进虎符，和现有的组成一个池"这样的话，可以直接对其中任何一个 Agent 说。
 
 接下来几节讲在 Agent 里最常被问到的事：怎样[指定执行者的模型和思考强度](#指定模型和思考强度)，
-[任务到底派给哪个执行者](#任务派给谁)，以及[作业运行中怎样插话](#作业运行中插话)。
+[任务到底派给哪个执行者](#任务派给谁)，[作业运行中怎样插话](#作业运行中插话)，怎样[让作业先来问你](#让作业先来问你)，
+以及怎样[查看各账号的剩余额度](#查看各账号的剩余额度)。
 
 整个安装过程也可以交给 Agent 来做，这是[首选的安装方式](#让你的-agent-来安装)，它照着做的步骤写在
 [Agent 安装指南](doc/guide/agent-install.md)里。
@@ -475,6 +491,7 @@ $ hufu logs j_3n8c5w1zte -f | grep --line-buffered -E 'state|answer|error'
   剩下的第一个成员运行作业。
 - 只有当正在运行的成员没有安装、没有登录或者被限流时，作业才会换到下一个成员。Agent 把活干错了，
   不会换一个账号重做。
+- 已知额度用完的成员会排到最后，直到额度重置。
 - 任务上写明的 `model` 或 `effort` 会跟着作业走，不管最后是哪个成员运行。没写的话，每个成员用
   自己的设置。
 
@@ -586,7 +603,7 @@ $ hufu send --queue j_7k2m9x4qpd "after that, update the changelog"
 
 | Agent | 消息怎样送到 |
 |---|---|
-| Claude Code、pi、用 `codex-app` profile 的 Codex、ACP Agent | 直接送进正在运行的 Agent：Claude Code 的流式输入、pi 的 RPC 模式、Codex app server 的 `turn/steer` 和 `turn/interrupt`、ACP 会话的下一条 prompt |
+| Claude Code、pi、用 `codex-app` profile 的 Codex、ACP Agent | 直接送进正在运行的 Agent：Claude Code 的流式输入、pi 的 RPC 模式、Codex app server 的 `turn/steer` 和 `turn/interrupt`、ACP 会话的下一条 prompt（Kimi Code 2.11 起可以直接并入正在进行的一轮） |
 | 用 `codex` profile 的 Codex、Antigravity、Grok Build、Cursor 旧版 CLI | 虎符在当前工具调用结束后像按 Ctrl-C 一样停下 Agent，再带着消息续接它的会话 |
 | print 模式的 Kimi Code | 它没法续接被停下的会话，所以打断时会带着任务和全部消息重新开始；文件里的工作保留 |
 
@@ -598,6 +615,55 @@ $ hufu send --queue j_7k2m9x4qpd "after that, update the changelog"
 - 想让某个 Agent 一次只跑一条 prompt，在它的 profile 上设置 `live_input: false`。
 
 详见用户指南：[Talking to a running job](doc/guide/user-guide.md#talking-to-a-running-job)。
+
+## 让作业先来问你
+
+权限档位之外的操作默认直接拒绝，Agent 会跳过它继续做。想自己决定的话，说一声就行：
+
+> 让 Claude Code 修好 /work/app 的构建，遇到它没有权限做的事先问我。
+
+```jsonc
+// hufu_submit
+{ "agent": "claude", "cwd": "/work/app", "permission": "workspace-write", "approvals": "ask",
+  "prompt": "Fix the build" }
+
+// 作业一有问题，hufu_wait 就带着问题返回
+{ "ask": { "tool": "Bash", "kind": "execute", "detail": "npm install left-pad", "why": "..." } }
+
+// hufu_approve：只对这一个操作放行或拒绝
+{ "job": "j_7k2m9x4qpd", "allow": false, "reason": "no new dependencies" }
+```
+
+```console
+$ hufu run -a claude -p workspace-write --approvals ask --wait "Fix the build"   # 退出码 9：有问题等你回答
+$ hufu approve j_7k2m9x4qpd                        # 或者 --deny --reason "no new dependencies"
+```
+
+每次回答只对那一个操作有效。10 分钟没人回答就按拒绝处理，所以作业不会一直卡着。不主动要求就不会问，mission 从不
+提问。Claude Code、`codex-app` profile 和 ACP Agent 支持。详见用户指南：
+[Answering a job's questions](doc/guide/user-guide.md#answering-a-jobs-questions)。
+
+**带上图片，或者试两种做法。** 还有两句话可以直接对你的 Agent 说：“把这张截图给 Codex，让它修好页头”，任务里就会带上
+`"images": ["/work/shots/header.png"]`；“接着刚才那个作业的分析，用缓存和不用缓存各试一次”，会变成两次带
+`"fork": true` 的 `hufu_resume`，各自在会话的一份副本里进行。命令行里对应 `--image` 和 `hufu resume --fork`。
+
+## 查看各账号的剩余额度
+
+> 我的几个 Codex 账号和 Antigravity 还剩多少额度？
+
+```jsonc
+// hufu_usage
+{ "agents": ["codex-any", "agy"] }
+```
+
+```console
+$ hufu usage codex-any agy
+```
+
+虎符直接问各个 Agent，不发送任何 prompt，然后列出每项额度用了多少、什么时候重置。Codex、Antigravity 和 Grok Build 2.x
+可以查；Claude Code 只在作业运行中报告，虎符会记下来。额度用完的账号会在 `hufu agents` 里标出，账号池把它排到最后，直到
+额度重置，不会每个作业都先在它身上碰一次壁。整个过程不读取任何登录信息。详见用户指南：
+[Usage limits](doc/guide/user-guide.md#usage-limits)。
 
 ## 保持磁盘整洁
 

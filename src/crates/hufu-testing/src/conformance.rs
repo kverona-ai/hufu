@@ -77,6 +77,11 @@ impl Subject<'_> {
             scratch_dir: self.scratch.clone(),
             inactivity: std::time::Duration::from_secs(600),
             mailbox: None,
+            images: Vec::new(),
+            fork: false,
+            own_mcp: true,
+            agent_version: None,
+            approver: None,
         }
     }
 

@@ -793,7 +793,9 @@ fn a_plain_cursor_profile_runs_grok_once_cursor_is_gone() {
     let (_, r) = env.json(&["result", sent["continued_as"].as_str().unwrap()]);
     assert_eq!((&r["agent"]["adapter"], &r["state"]), (&json!("grok-cli"), &json!("succeeded")), "{r}");
     let said = r["final_message"].as_str().unwrap();
-    assert!(said.contains("the first task") && said.contains("and more") && !said.contains("--resume"), "{said}");
+    let prompt = std::fs::read_to_string(env.job_file(r["job"].as_str().unwrap(), "prompt.txt")).unwrap();
+    assert!(prompt.contains("the first task") && prompt.contains("and more"), "{prompt}");
+    assert!(!said.contains("--resume"), "{said}");
 }
 
 #[test]

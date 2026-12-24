@@ -387,7 +387,8 @@ fn abandon(home: &Home, jobs: &mut [JobState], limit: Duration, dry_run: bool) -
 }
 
 /// Removes what interrupted runs left: a self-test or update scratch directory in the temporary
-/// directory older than a day, the rotation counter of a pool that is no longer configured, the
+/// directory older than a day, the rotation counter of a pool and the usage report of a profile that
+/// is no longer configured, usage reports nobody renewed for 30 days, the
 /// file of a daemon that is gone, slots and queue tickets of dead runners, and half-written files.
 fn leftovers(home: &Home, config: &Config, jobs: &[JobState], dry_run: bool, now: u64) -> Vec<String> {
     let mut out = Vec::new();
@@ -413,6 +414,11 @@ fn leftovers(home: &Home, config: &Config, jobs: &[JobState], dry_run: bool, now
             out.push(entry.path().display().to_string());
         }
     }
+    for path in crate::quota::stale(home, config, now) {
+        if dry_run || std::fs::remove_file(&path).is_ok() {
+            out.push(path.display().to_string());
+        }
+    }
     // A daemon that was killed leaves its file, and with it a process id somebody else may get.
     let daemon = submit::daemon_file(home);
     if daemon.exists()
@@ -424,7 +430,7 @@ fn leftovers(home: &Home, config: &Config, jobs: &[JobState], dry_run: bool, now
     }
     out.extend(slots::sweep(home, dry_run).iter().map(|p| p.display().to_string()));
     // Written beside the file it was to replace, by a process that died before the rename.
-    let dirs = [home.root.clone(), home.run()].into_iter();
+    let dirs = [home.root.clone(), home.run(), crate::quota::dir(home)].into_iter();
     let dirs = dirs.chain(jobs.iter().map(|j| home.job(&j.id)));
     for entry in dirs.flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten()) {
         let name = entry.file_name().to_string_lossy().into_owned();

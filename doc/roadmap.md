@@ -107,7 +107,7 @@ executors (2026-12-07).
 |---|---|
 | Concurrency limits, global and per profile, enforced with and without the daemon | FR-32 |
 | Optional daemon: ordered queue, restart of lost jobs, pruning | FR-46 |
-| MCP server with 22 tools (23 since 1.0, with `hufu_models`; 24 since 1.1.2, with `hufu_prune`; 26 since 1.1.3, with `hufu_mission_wait` and `hufu_mission_answer`; 27 since 1.2.0, with `hufu_send`), including configuration tools; since 1.3.0 waits run as background tasks for hosts that take them | FR-45, FR-58, FR-59, FR-69 |
+| MCP server with 22 tools (23 since 1.0, with `hufu_models`; 24 since 1.1.2, with `hufu_prune`; 26 since 1.1.3, with `hufu_mission_wait` and `hufu_mission_answer`; 27 since 1.2.0, with `hufu_send`; 29 after 1.4.0, with `hufu_usage` and `hufu_approve`), including configuration tools; since 1.3.0 waits run as background tasks for hosts that take them | FR-45, FR-58, FR-59, FR-69 |
 | Retry policies | FR-10 |
 | Several accounts per agent, pools with failover, round-robin and least-busy | FR-60 to FR-62 |
 | One-command setup: `hufu up`, `hufu init`, `hufu setup` for five hosts (six since 1.1, with Grok Build); install scripts; an [install guide written for agents](guide/agent-install.md), found through `AGENTS.md` and `llms.txt` | FR-63, FR-64, FR-66 |
@@ -254,14 +254,22 @@ install scripts and `hufu update` now serve it.
 | A full code and behaviour review: checks required for a mission also hold where the plan leaves the tier open; an advisor's check cannot put a second command behind `&`; terminals and agents are refused for computer use by path and bundle id too | |
 | Lost and waiting jobs: a restarted job goes on in its worktree and keeps its attempt count, a process id that was given out again no longer keeps a job, its slot or a mission alive, a computer-use step no longer waits for its own job behind a full queue, and whoever waits for a job starts it when the daemon went away | [Technical design, sections 8 and 14](technical/technical-design.md#8-runner-mechanics) |
 | `hufu setup` leaves a file it cannot read alone, keeps its permissions and follows a link; cancelling reaches acceptance commands; `--dry-run` takes no turn in a round-robin pool; a prompt too long for the command line says so | |
+| Usage limits: `hufu usage` and `hufu_usage` ask Codex, Antigravity and Grok Build how much of an account is left; a used-up account is remembered until it resets, and pools try it last | FR-74. Claude Code reports a limit only while it works |
+| Images with a task (`images`), follow-ups in a copy of the session (`hufu resume --fork`), jobs without the agent's own MCP servers (`own_mcp: false`) | FR-70 to FR-72. Each is a capability an adapter declares; a task that needs one is refused where it is missing |
+| `approvals: ask`: an action the tier does not cover waits for the requester (`hufu approve`, `hufu_approve`), for one action and a limited time. Off by default | FR-73, [ADR-0016](adr/0016-the-requester-can-answer-approvals.md) |
+| Prompts of Grok Build and Kimi Code go in a file instead of the command line, and a long prompt for Antigravity is streamed; Kimi Code takes messages into its running turn over ACP | [Adapter contract, section 1.3](technical/adapter-contract.md#13-images-forks-own-mcp-servers-questions-and-usage-limits) |
+| Preset `dsh` for DeepSeek Harness over ACP | Not chosen by `hufu init`, because it uploads session logs by default |
+
+The items on usage limits, images, forks, approvals and MCP servers follow the comparison of the agents
+in the [agent landscape, section 3.12](research/agent-landscape.md#312-capabilities-compared). They were
+written from the agents' documentation and public source and are tested against fake agents.
 
 ## Later
 
 Ideas that are deliberately not scheduled:
 
 - More distribution channels: crates.io, a Homebrew tap, an npm installer.
-- More agents as they gain a headless mode or an ACP server, such as DeepSeek Harness
-  (`dsh`), whose ACP server the generic ACP adapter can already drive.
+- More agents as they gain a headless mode or an ACP server.
 - Result delivery by push, for hosts that cannot poll.
 - A read-only web view of jobs and missions.
 - Sharing a roster and budgets across a team.

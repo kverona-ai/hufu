@@ -2,11 +2,13 @@
 
 use hufu_contract::time::fmt_duration;
 use hufu_contract::{Effort, effort_list, tier_list};
+use hufu_core::approval::OpenAsk;
 use hufu_core::doctor::{DoctorReport, SelfTest};
 use hufu_core::error::exit;
 use hufu_core::mission::Mission;
 use hufu_core::ops::{AgentView, ModelsView};
 use hufu_core::prune::{PruneReport, human_bytes};
+use hufu_core::quota::UsageView;
 use hufu_core::store::{JobResult, JobState, State, Verdict};
 use serde_json::Value;
 
@@ -122,6 +124,66 @@ pub fn job(j: &JobState) {
     }
 }
 
+/// The action a question is about.
+pub fn what(ask: &OpenAsk) -> String {
+    let q = &ask.question;
+    if q.detail.is_empty() || q.detail == q.tool { q.tool.clone() } else { format!("{} ({})", q.detail, q.tool) }
+}
+
+/// A question a job waits with, and how to answer it.
+pub fn ask(job: &str, ask: &OpenAsk) {
+    println!("\n{job} waits for your answer until {}:", ask.expires_at);
+    println!("  {}: {}", ask.question.kind, what(ask));
+    if !ask.question.why.is_empty() {
+        println!("  {}", ask.question.why);
+    }
+    println!("allow it once: hufu approve {job}     refuse it: hufu approve {job} --deny [--reason \"...\"]");
+}
+
+pub fn usage(list: &[UsageView]) {
+    if list.is_empty() {
+        println!("no installed agent reports its usage limits; name a profile to see what Hufu knows about it");
+        return;
+    }
+    let mut rows = Vec::new();
+    for u in list {
+        let status = match (&u.used_up_until, u.source) {
+            (Some(until), _) => format!("used up until {until}"),
+            (None, "none") => "unknown".to_string(),
+            (None, "last") => format!("as of {}", u.at.as_deref().unwrap_or("-")),
+            _ => "ok".to_string(),
+        };
+        let account = u.account.clone().unwrap_or_else(|| "-".into());
+        let windows = u.quota.as_ref().map(|q| q.windows.as_slice()).unwrap_or_default();
+        if windows.is_empty() {
+            rows.push(vec![u.profile.clone(), account, "-".into(), "-".into(), "-".into(), status]);
+            continue;
+        }
+        for (i, w) in windows.iter().enumerate() {
+            let name = match &w.group {
+                Some(group) => format!("{group} {}", w.name),
+                None => w.name.clone(),
+            };
+            let first = i == 0;
+            rows.push(vec![
+                if first { u.profile.clone() } else { String::new() },
+                if first { account.clone() } else { String::new() },
+                name,
+                w.used_percent.map(|p| format!("{p:.0}%")).unwrap_or_else(|| "-".into()),
+                w.resets_at.clone().unwrap_or_else(|| "-".into()),
+                if first { status.clone() } else { String::new() },
+            ]);
+        }
+    }
+    table(&["PROFILE", "ACCOUNT", "LIMIT", "USED", "RESETS", "STATUS"], &rows);
+    for u in list {
+        let notes = u.quota.iter().flat_map(|q| q.notes.iter()).chain(u.detail.iter());
+        for note in notes {
+            println!("{}: {note}", u.profile);
+        }
+    }
+}
+
 pub fn result(r: &JobResult, max_chars: Option<usize>) {
     let verdict =
         if r.verdict == Verdict::Unchecked { String::new() } else { format!("  verdict: {}", r.verdict.as_str()) };
@@ -213,6 +275,7 @@ pub fn result(r: &JobResult, max_chars: Option<usize>) {
 
 pub fn agents(list: &[AgentView], probed: bool) {
     let mut rows = Vec::new();
+    let mut limited = Vec::new();
     for a in list {
         let caps = a.capabilities.as_ref();
         let mut row = vec![
@@ -243,12 +306,18 @@ pub fn agents(list: &[AgentView], probed: bool) {
             });
         }
         rows.push(row);
+        if let Some(until) = &a.used_up_until {
+            limited.push(format!("{}: the usage limit is used up until about {until}", a.name));
+        }
     }
     let mut headers = vec!["NAME", "ADAPTER", "ACCOUNT/MODEL", "TIERS", "EFFORT", "ROLES"];
     if probed {
         headers.push("STATUS");
     }
     table(&headers, &rows);
+    for line in limited {
+        println!("{line}");
+    }
 }
 
 pub fn models(v: &ModelsView) {

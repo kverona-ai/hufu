@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.4 as implemented. The examples in it are checked by the test suite where they are files under `doc/examples/` |
-| **Last updated** | 2026-12-24 (required acceptance checks follow the tier a task really runs at; a lost job with a worktree goes on in it; cancelling ends acceptance commands; a prompt too long for the command line says so); 2026-12-24 (waiting jobs start in submission order without the daemon and say what they wait for; `tool_failures`; `retention.raw_max_age` and `hufu prune --raw-older-than`); 2026-12-16 (Cursor is Grok Build now: a `cursor` profile without settings of its own runs `grok` where Cursor's old CLI is gone); 2026-12-15 (the agents' current releases: Antigravity and Codex run builds and tests at `workspace-write` without `allow_execute`, allowed commands may be joined with `&&`, effort for every Kimi model, `--add-dir` for `codex-app`, Kimi Code and ACP agents, allowed commands for Grok Build, refusals and logins over ACP, what pi may use at `read-only`, how `hufu doctor` checks logins); 2026-12-15 (`hufu doctor` lists what your own rules allow beyond the lower tiers for every agent whose settings it can read, Codex, Grok Build, Cursor and verified ACP agents included, and what to do about it; what to check before `--verified`); 2026-12-14 (runs below `full-access`, the same for every agent: agents that take per-run rules may use a few read-only shell commands, an agent that stops at approvals is told what it may do and its unfinished turns are continued up to three times, a refused action says what would allow it in Hufu's terms; `--add-dir` and `add_dirs` for more directories beside the workspace; exact change lists in a directory of repositories, a warning for jobs sharing a workspace, the daemon logs what it does; MCP calls run side by side, a slow one becomes a background task, tasks are checked every second; a message to a one-prompt-per-process agent restarts it; `hufu doctor` lists grants in an agent's own settings that can change things); 2026-12-09 (1.3.0: `hufu_wait` returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits as background tasks for Claude Code, `hufu logs -f` under Claude Code's Monitor tool, `hufu setup` after an update; 2026-12-08, 1.2.1: one-shot agents are stopped for a message the way Ctrl-C stops them; 1.2.0: talking to a running job with `hufu send` and `hufu_send`, the `codex-app` profile, `live_input`, a set lifetime for every job and file; 1.1.3: the caller as advisor, `hufu mission answer`, `hufu_mission_wait`, `hufu_mission_answer`; 1.1.2: automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
+| **Last updated** | 2026-12-24 (usage limits: `hufu usage`, and pools that try a used-up account last; images with a task; answering a job's questions with `hufu approve`; a follow-up in a copy of the session; jobs without the agent's own MCP servers; a `dsh` preset; prompts of Grok Build and Kimi Code go in a file); 2026-12-24 (required acceptance checks follow the tier a task really runs at; a lost job with a worktree goes on in it; cancelling ends acceptance commands; a prompt too long for the command line says so); 2026-12-24 (waiting jobs start in submission order without the daemon and say what they wait for; `tool_failures`; `retention.raw_max_age` and `hufu prune --raw-older-than`); 2026-12-16 (Cursor is Grok Build now: a `cursor` profile without settings of its own runs `grok` where Cursor's old CLI is gone); 2026-12-15 (the agents' current releases: Antigravity and Codex run builds and tests at `workspace-write` without `allow_execute`, allowed commands may be joined with `&&`, effort for every Kimi model, `--add-dir` for `codex-app`, Kimi Code and ACP agents, allowed commands for Grok Build, refusals and logins over ACP, what pi may use at `read-only`, how `hufu doctor` checks logins); 2026-12-15 (`hufu doctor` lists what your own rules allow beyond the lower tiers for every agent whose settings it can read, Codex, Grok Build, Cursor and verified ACP agents included, and what to do about it; what to check before `--verified`); 2026-12-14 (runs below `full-access`, the same for every agent: agents that take per-run rules may use a few read-only shell commands, an agent that stops at approvals is told what it may do and its unfinished turns are continued up to three times, a refused action says what would allow it in Hufu's terms; `--add-dir` and `add_dirs` for more directories beside the workspace; exact change lists in a directory of repositories, a warning for jobs sharing a workspace, the daemon logs what it does; MCP calls run side by side, a slow one becomes a background task, tasks are checked every second; a message to a one-prompt-per-process agent restarts it; `hufu doctor` lists grants in an agent's own settings that can change things); 2026-12-09 (1.3.0: `hufu_wait` returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits as background tasks for Claude Code, `hufu logs -f` under Claude Code's Monitor tool, `hufu setup` after an update; 2026-12-08, 1.2.1: one-shot agents are stopped for a message the way Ctrl-C stops them; 1.2.0: talking to a running job with `hufu send` and `hufu_send`, the `codex-app` profile, `live_input`, a set lifetime for every job and file; 1.1.3: the caller as advisor, `hufu mission answer`, `hufu_mission_wait`, `hufu_mission_answer`; 1.1.2: automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
 | **Related** | [Agent install guide](agent-install.md), [Deployment](../deployment/deployment.md), [Technical design](../technical/technical-design.md), [Adapter contract](../technical/adapter-contract.md) |
 
 Everything you can do with Hufu, from the first command to missions and computer use.
@@ -176,7 +176,8 @@ j_7k2m9x4qpd
 | `hufu logs <job>` | Normalized events. `-f` prints each event as it happens and exits when the job ends, `--raw` prints the agent's own output, `--raw --stderr` its stderr |
 | `hufu cancel <job>...` | Stop the agent and everything it started. `--force` skips the grace period |
 | `hufu send <job> "<message>"` | Tell a job something while it works, the way you type into Claude Code while it works. `--interrupt` stops the agent first (Esc), `--queue` waits for its turn to end, `-w` waits for the result. See [Talking to a running job](#talking-to-a-running-job) |
-| `hufu resume <job> "<prompt>"` | A follow-up in the same agent session, as a new job. It keeps the workspace, the tier and the checks of the first job |
+| `hufu resume <job> "<prompt>"` | A follow-up in the same agent session, as a new job. It keeps the workspace, the tier and the checks of the first job. `--fork` goes on in a copy of the session, see [Trying two ways from one session](#trying-two-ways-from-one-session) |
+| `hufu approve <job>` | Answer the question a job waits with: allow that one action, or refuse it with `--deny --reason "..."`. See [Answering a job's questions](#answering-a-jobs-questions) |
 | `hufu prune` | Free disk space: old worktrees and records of finished work, see [Freeing disk space](#freeing-disk-space). `--worktrees-older-than 7d`, `--raw-older-than 1d`, `--older-than 30d`, `--keep 100`, `--worktrees`, `--dry-run` |
 
 The most used options of `hufu run`:
@@ -189,6 +190,9 @@ The most used options of `hufu run`:
 | `-m, --model <id>` | A model id, passed to the agent as it is. Default: the profile's model |
 | `-C, --cwd <dir>` | The workspace. Default: the current directory |
 | `--add-dir <dir>` | Another directory the agent may use under its tier, for example a sibling repository it has to read. Repeatable. For Antigravity, Claude Code, Codex, Kimi Code, ACP agents that support it and adapter programs that declare `extra_dirs`; other profiles refuse the task |
+| `--image <file>` | An image the agent sees with the prompt, such as a screenshot or a design. Repeatable. See [Images with a task](#images-with-a-task) |
+| `--no-own-mcp` | Run without the MCP servers of the agent's own configuration. See [Without the agent's own MCP servers](#without-the-agents-own-mcp-servers) |
+| `--approvals ask` | Ask you about an action the tier does not cover, instead of refusing it. See [Answering a job's questions](#answering-a-jobs-questions) |
 | `-t, --timeout <d>`, `--inactivity-timeout <d>` | Limits such as `30m`, `2h`. Defaults: 30 minutes, and 10 minutes of silence |
 | `--isolation worktree` | Run in a git worktree of its own, on branch `hufu/<job>` |
 | `--accept "<command>"`, `--allow-path <glob>`, `--deny-path <glob>`, `--strict` | [Acceptance checks](#6-acceptance-checks) |
@@ -245,7 +249,7 @@ How the message reaches the agent depends on what the agent can do:
 | Claude Code (`claude-cli`) | Claude Code runs with streamed input (`--input-format stream-json`). A steer message is written to it at once and Claude reads it when its tool calls finish; an interrupt is Claude Code's own `interrupt` request, then the message. One process for the whole job |
 | pi (`pi`) | pi runs in RPC mode: a prompt that steers for a steer message (pi reads it after its current tool calls), `abort` and then a new prompt for an interrupt, a new prompt for a queued one. One process |
 | Codex through its app server (`codex-app`) | `turn/steer` adds the message to the running turn, `turn/interrupt` stops it, `turn/start` begins the next. One process, one thread |
-| ACP agents (`acp`) | ACP v1 cannot add input to a running prompt, so Hufu cancels the prompt (`session/cancel`), at once for an interrupt and after the current tool calls for a steer message, and prompts the session again with the message. One process. Antigravity (`agy-acp`) then also stops the subagents and background commands of that session |
+| ACP agents (`acp`) | ACP v1 cannot add input to a running prompt, so Hufu cancels the prompt (`session/cancel`), at once for an interrupt and after the current tool calls for a steer message, and prompts the session again with the message. An agent with the steering extension, as Kimi Code has since 2.11.0 (`kimi-acp`), takes a steer message into the running turn instead. One process. Antigravity (`agy-acp`) then also stops the subagents and background commands of that session |
 | Codex (`codex-cli`), Antigravity, Grok Build, Cursor's old CLI | These run one prompt per process. Hufu stops the agent after its current tool call (at once for an interrupt) the way Ctrl-C does, and continues its session with the message |
 | Kimi Code (`kimi-cli`) | Kimi's print mode cannot continue a session it was stopped in. A steer or queued message waits for the turn to end; an interrupt starts the agent again with the task and every message so far. The files it changed stay |
 
@@ -286,6 +290,94 @@ acceptance checks and the output schema. For any of those, start a new job.
   ```
 - If the runner dies, the job is `lost` and its inbox closes. A job the daemon retries gets its
   inbox back, with every message folded into its prompt.
+
+### Images with a task
+
+A task can carry images: the screenshot of a bug, a design to build, a chart to read. In your agent:
+"Give Codex this screenshot and have it fix the overlap in the header."
+
+```jsonc
+// hufu_submit
+{ "agent": "codex", "permission": "workspace-write", "cwd": "/work/app",
+  "prompt": "The header overlaps the logo, see the screenshot. Fix it.",
+  "images": ["/work/shots/header.png"] }
+```
+
+```console
+$ hufu run -a codex -p workspace-write --image shots/header.png "The header overlaps the logo. Fix it."
+```
+
+PNG, JPEG, GIF and WebP files, up to 20 per task and 10 MiB each. Relative paths are resolved like
+`cwd`. The files are read when the job starts, so leave them where they are until then. The agents
+that take images are Codex, Claude Code, Grok Build, pi, ACP agents that support it and adapter
+programs that declare it (`images: true` under the capabilities in `hufu agents --json`). A task with images for any other profile is
+refused, and a pool leaves that member out. Images belong to the first prompt; a follow-up in the
+same session still knows them.
+
+### Trying two ways from one session
+
+`hufu resume` goes on in the session of a finished job. With `--fork` (`"fork": true` on
+`hufu_resume`) the follow-up gets a copy of that session, and the session itself stays as it is, so
+you can go on from the same point more than once: "Take the analysis of j_7k2m9x4qpd and try it once
+with a cache and once without."
+
+```jsonc
+// hufu_resume, twice
+{ "job": "j_7k2m9x4qpd", "prompt": "Solve it with a cache", "fork": true }
+{ "job": "j_7k2m9x4qpd", "prompt": "Solve it without a cache", "fork": true }
+```
+
+Only the conversation is copied. Both follow-ups work in the first job's workspace, so let them
+write one after the other. Codex, Claude Code, Grok Build, pi and ACP agents that support it can do
+this (`fork: true` under the capabilities).
+
+### Answering a job's questions
+
+By default nobody is asked anything while a job runs: an action the tier does not cover is refused,
+and the agent goes on without it. With `approvals: ask` such an action waits for you instead. "Let
+Claude Code fix the build, and ask me before it does anything beyond the workspace":
+
+```jsonc
+// hufu_submit
+{ "agent": "claude", "permission": "workspace-write", "approvals": "ask", "prompt": "Fix the build" }
+
+// hufu_wait returns early, with the question
+{ "jobs": [ { "job": "j_7k2m9x4qpd", "state": "running",
+    "ask": { "tool": "Bash", "kind": "execute", "detail": "npm install left-pad",
+             "why": "the job's tier does not cover it", "expires_at": "2026-12-24T10:20:00Z" /* , ... */ } } ] }
+
+// hufu_approve: this one action, yes or no
+{ "job": "j_7k2m9x4qpd", "allow": false, "reason": "no new dependencies" }
+```
+
+```console
+$ hufu run -a claude -p workspace-write --approvals ask --wait "Fix the build"
+# prints the question and exits with code 9
+$ hufu approve j_7k2m9x4qpd                                  # allow it
+$ hufu approve j_7k2m9x4qpd --deny --reason "no new dependencies"
+$ hufu wait j_7k2m9x4qpd
+```
+
+- An answer holds for that one action. The next one is a new question.
+- Without an answer within `defaults.approval_timeout` (10 minutes) the action is refused and the
+  agent goes on. The job's `timeout` runs on while it waits; `inactivity_timeout` does not.
+- Cancelling the job, or a message with `--interrupt`, ends the question with a refusal.
+- At `read-only` you are not asked about edits, because a read-only job that changed files fails
+  whoever allowed them. At `full-access` there is nothing to ask.
+- It works with agents that ask and wait: Claude Code, Codex through its app server (`codex-app`)
+  and ACP agents (`asks: true` under the capabilities). Others are refused with `approvals: ask`.
+- `approvals: ask` on a profile makes it the default for its jobs. Missions and computer-use steps
+  never ask, since nobody follows their single jobs.
+
+### Without the agent's own MCP servers
+
+An agent starts the MCP servers of its own configuration for every job, also those the task has no
+use for, and each costs time and context. `"own_mcp": false` on `hufu_submit` (`--no-own-mcp`,
+`own_mcp: false` in a task file or on a profile) leaves them out for that job. Your configuration
+stays as it is, and servers Hufu attaches itself still work. Claude Code, Codex, pi and adapter
+programs that declare it can do this (`own_mcp_off: true` under the capabilities); for others the
+task is refused. For Codex it covers the servers of your own `config.toml`; when a project's
+`.codex/config.toml` sets more, the job says so.
 
 ### Freeing disk space
 
@@ -365,6 +457,7 @@ long as the job's record.
 $ hufu agents            # profiles and pools, their tiers and effort levels, and the roles
 $ hufu agents --probe    # also: is it installed, is it logged in
 $ hufu models codex      # the models and effort levels the agent behind one profile offers
+$ hufu usage             # how much of each account's usage limits is used
 ```
 
 ### Adding an agent
@@ -379,6 +472,13 @@ $ hufu profile add my-agent --adapter acp --command my-agent,acp    # any ACP ag
 `hufu profile set <name> ...` changes some fields, `hufu profile show <name>` prints one profile
 with its capabilities, `hufu profile remove <name>` takes it out. Add `--project` to write to
 `.hufu/config.yaml` of the current project instead of your user-wide file.
+
+**DeepSeek Harness** has a preset, `dsh`, which drives it over ACP with `DEEPSEEK_API_KEY` from your
+shell. It is a developer preview, and by default it uploads its session logs to deepseek.com. Turn
+that off in `dsh` under Settings > General > Upload Session Log before you give it private code.
+Because of this `hufu init` and `hufu up` do not make it an executor by themselves; name it with
+`-a dsh` or add it to `roles.executors`. Like every ACP profile it has only `full-access` until you
+mark it verified.
 
 Hufu stores the **names** of environment variables, never their values. A setting that looks like
 a secret is refused.
@@ -441,9 +541,33 @@ member, in three steps:
    running it is not installed, not logged in or rate limited. A job that failed because the agent
    got the task wrong is not repeated on another account.
 
+Within that order, a member whose account is known to be used up goes last until its limit resets,
+with a warning on the job. It is not left out, since what Hufu knows can be out of date.
+
 A `model` or `effort` named on the task goes with the job to whichever member runs it; otherwise
 each member uses its own. The job's status and result name the profile that really ran, and a
 switch to another member is recorded as a warning.
+
+### Usage limits
+
+"How much of my Codex and Antigravity plans is left?" The agent calls `hufu_usage`, on the command
+line it is `hufu usage`, with the names of profiles or pools if you want only some:
+
+```jsonc
+// hufu_usage
+{ "agents": ["codex-any", "agy"] }
+```
+
+It asks the agents themselves, without a prompt, so it costs nothing: Codex, Antigravity (since
+1.5.22), Grok Build 2.x and adapter programs that declare `reports_quota`. Claude Code cannot be asked, but says
+during a job when a limit comes near; `hufu usage claude` shows the last thing it said. The others
+say nothing beforehand.
+
+Hufu keeps the last report of each profile and updates it when an agent reports its limits during a
+job and when a job ends with `rate_limited`. When the agent does not say when the limit resets, Hufu
+counts the account as used up for 15 minutes. `hufu agents` marks such an account, a pool tries it
+last, and the next job it finishes clears the mark. Submitting a job never asks an agent; it only
+reads what is known.
 
 ### Roles
 
@@ -949,7 +1073,7 @@ The connected agent gets these tools:
 
 | Group | Tools |
 |---|---|
-| Dispatch | `hufu_agents`, `hufu_models`, `hufu_submit`, `hufu_status`, `hufu_wait`, `hufu_result`, `hufu_logs`, `hufu_cancel`, `hufu_send`, `hufu_resume` |
+| Dispatch | `hufu_agents`, `hufu_models`, `hufu_usage`, `hufu_submit`, `hufu_status`, `hufu_wait`, `hufu_result`, `hufu_logs`, `hufu_cancel`, `hufu_send`, `hufu_resume`, `hufu_approve` |
 | Missions | `hufu_mission_start`, `hufu_mission_status`, `hufu_mission_wait`, `hufu_mission_answer`, `hufu_mission_pause`, `hufu_mission_resume`, `hufu_mission_abort` |
 | Configuration | `hufu_config_get`, `hufu_config_set`, `hufu_profile_set`, `hufu_profile_remove`, `hufu_pool_set`, `hufu_pool_remove`, `hufu_init`, `hufu_setup` |
 | Health and disk | `hufu_doctor`, `hufu_prune` |
@@ -1135,6 +1259,9 @@ you agree. See [Freeing disk space](#freeing-disk-space).
   agents put their conclusion last, with `final_message_chars` for its whole length and
   `final_message_clipped: true` when it was cut. `pending` lists the jobs still running, and
   `next` says what to call next.
+- **A question comes back at once, too.** When a job started with `approvals: ask` waits for an
+  answer, the wait returns with it in `ask`; see
+  [Answering a job's questions](#answering-a-jobs-questions).
 - **The timeout.** `timeout_s` is 50 seconds by default and at most 600. `wait_timed_out: true`
   means that nothing the call waited for happened in that time: the jobs are still running, not
   failed.
@@ -1228,6 +1355,7 @@ Values are read as YAML: `4`, `true`, `[a, b]`, `{k: v}`.
 | `defaults.effort` | `default` | |
 | `defaults.timeout` | `30m` | Per attempt |
 | `defaults.inactivity_timeout` | `10m` | Stop a job whose agent has been silent this long |
+| `defaults.approval_timeout` | `10m` | How long a question of a job with `approvals: ask` waits before the action is refused |
 | `defaults.isolation` | `none` | Or `worktree` |
 | `defaults.result_chars` | `4000` | How much of the final message `hufu result` and `hufu_result` show without `--full` (`full`): a longer one keeps its first quarter and its last three quarters |
 | `defaults.retry` | `{max_attempts: 1, on: [rate_limited], backoff: 15s}` | |
@@ -1267,6 +1395,8 @@ A profile:
 | `provides` | `{computer_use: {via: native}}` or `{via: lcu}` |
 | `permission_requests`, `allow_execute`, `auth_method` | ACP only, except `allow_execute`: `verified` once checked; command prefixes allowed at `workspace-write` for every agent that takes command rules (Antigravity, Claude Code, Grok Build on macOS and Linux, ACP, adapter programs that declare `command_rules`), and `fetch` for web fetches in ACP, see [Headless runs below `full-access`](#headless-runs-below-full-access); the login method to call |
 | `live_input` | `false` runs an agent that can take input while it works (Claude Code, pi, `codex-app`, ACP) one prompt at a time instead; see [Talking to a running job](#talking-to-a-running-job) |
+| `own_mcp` | `false` runs this profile's jobs without the MCP servers of the agent's own configuration (`--own-mcp false`); see [Without the agent's own MCP servers](#without-the-agents-own-mcp-servers) |
+| `approvals` | `ask` puts actions the tier does not cover to you instead of refusing them (`--approvals ask`); see [Answering a job's questions](#answering-a-jobs-questions) |
 | `description` | Shown in listings, and to an advisor choosing an executor |
 
 A full sample: [`doc/examples/config.yaml`](../examples/config.yaml).
@@ -1301,7 +1431,7 @@ computer_use: {route: dedicated, agent: desk}
 labels: {area: auth}
 ```
 
-Other keys: `cwd`, `add_dirs` (a list of directories; relative ones are taken from the task file's directory, like `cwd`), `model`, `inactivity_timeout`, `output: {schema: ...}`.
+Other keys: `images` (a list of image files, resolved like `cwd`), `approvals` (`deny` or `ask`), `own_mcp` (`false` leaves out the agent's own MCP servers), `cwd`, `add_dirs` (a list of directories; relative ones are taken from the task file's directory, like `cwd`), `model`, `inactivity_timeout`, `output: {schema: ...}`.
 
 ## 13. Exit codes and JSON output
 
@@ -1316,7 +1446,7 @@ Other keys: `cwd`, `add_dirs` (a list of directories; relative ones are taken fr
 | 6 | `wait` gave up; the job is still running |
 | 7 | Lost: the runner died |
 | 8 | Rejected by an acceptance check |
-| 9 | `hufu mission wait`: the mission waits for you, its advisor being `caller` |
+| 9 | Something waits for you: `hufu mission wait` with `caller` as the advisor, or `--wait` and `hufu wait` on a job with `approvals: ask` that has a question |
 | 10 | The agent is not installed or not logged in. From `hufu up` and `hufu init`: no supported agent is installed at all |
 
 `--json`, before the command, prints one JSON document with `"v": 1` instead of text:
@@ -1330,10 +1460,12 @@ Everything is under `~/.hufu` (or `$HUFU_HOME`):
 ~/.hufu/
 ├── config.yaml
 ├── jobs/j_<id>/        spec.json, state.json, events.ndjson, result.json, raw/stdout.log, raw/stderr.log;
-│                       inbox/ and messages/ for what you sent with `hufu send`, inbox.closed once it ended
+│                       inbox/ and messages/ for what you sent with `hufu send`, inbox.closed once it ended;
+│                       asks/ for your answers, prompt.txt for an agent that reads its prompt from a file
 ├── missions/m_<id>/    mission.json, plan.json, ledger.ndjson, report.md; caller-*.json while an answer of yours waits to be taken up
 ├── worktrees/          git worktrees of isolated jobs and missions
-└── run/                slots of running jobs, the daemon's pid file and log, prune.json (the last automatic cleanup)
+└── run/                slots of running jobs, the daemon's pid file and log, prune.json (the last automatic cleanup),
+                        quota/ (the last report on each profile's usage limits)
 ```
 
 What finished work leaves here is cleaned up by itself; see [Freeing disk space](#freeing-disk-space).
@@ -1366,8 +1498,10 @@ private.
 | A Codex profile is refused for `-c approval_policy` | Since 1.1 the lower tiers pin `approval_policy="never"`, so that an approval reviewer in `config.toml` cannot widen the sandbox; set `permission` instead |
 | A Codex job ignores the project's `.codex/config.toml` or its MCP servers | Codex 0.169 and later keep them off in a directory Codex does not trust. Run `codex exec --trust` there once. Codex remembers it, and the project's MCP servers then run outside the sandbox |
 | A `kimi` job runs on after its answer | Kimi's print mode waits for background tasks, such as a server it started. Hufu ends that wait shortly before the job's inactivity limit; `KIMI_CODE_BACKGROUND_PRINT_WAIT_CEILING_S` in the profile's `vars` sets another limit, in seconds |
-| `the prompt is too long for this agent` | The agent takes its prompt as a command-line argument, and the system limits those (128 KiB on Linux, about 32,000 characters on Windows). Put the long part in a file in the workspace and name it in the prompt, or use an agent that reads its prompt from standard input, such as Codex or Claude Code. A pool goes on to its next member by itself |
+| `the prompt is too long for this agent`, or `too long for the command line` | The agent takes its prompt as a command-line argument, and the system limits those (128 KiB on Linux, about 32,000 characters on Windows). This concerns Kimi Code before 2.11.0, where updating it is enough, and Cursor's old CLI. Put the long part in a file in the workspace and name it in the prompt, or use an agent that reads its prompt from standard input, such as Codex or Claude Code. A pool goes on to its next member by itself |
 | `tier_violated` | A read-only job changed files. The changes are listed in the result |
+| `hufu wait` ends with code 9, or `hufu status` shows a question | The job has `approvals: ask` and waits for you: `hufu approve <job>`, or add `--deny` |
+| `hufu agents` says an account's usage limit is used up, and it is not | The mark comes from the last report. `hufu usage <name>` asks again; for an agent that cannot be asked it goes with the next job the account finishes |
 | A job stays `queued` | It waits for a free slot (`hufu status <job>` says so; see `limits`), for a job it depends on, or for the display |
 | `lost` | The runner process died, for example at a reboot. `hufu resume` or run it again; with the daemon and `--retry` this is automatic |
 | `hufu update` says `cannot write next to ...` | The program was installed by another user or by a package manager. Run the update as that user, or run the install script again |

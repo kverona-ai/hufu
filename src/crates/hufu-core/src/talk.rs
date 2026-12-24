@@ -98,7 +98,7 @@ fn how(ctx: &Context, state: &JobState, mode: Delivery) -> String {
         .config
         .profile(&state.profile)
         .and_then(|p| ctx.adapters.get(&p.adapter).map(|a| a.capabilities(p)))
-        .unwrap_or_else(empty_caps);
+        .unwrap_or_default();
     let next_turn = "it is sent as the agent's next turn, in the same session, when the agent finishes this one";
     match (mode, caps.live_input, caps.resume && caps.resume_after_stop) {
         (Delivery::Queue, _, _) => next_turn.into(),
@@ -112,29 +112,6 @@ fn how(ctx: &Context, state: &JobState, mode: Delivery) -> String {
         }
         (Delivery::Steer, false, false) => next_turn.into(),
         (Delivery::Interrupt, false, false) => "this agent cannot continue a stopped session, so Hufu stops it now and starts it again with the task and every message; its work in the files stays".into(),
-    }
-}
-
-fn empty_caps() -> hufu_contract::Capabilities {
-    hufu_contract::Capabilities {
-        permission_tiers: Vec::new(),
-        efforts: Vec::new(),
-        native_effort: false,
-        checked_at_runtime: false,
-        models: Vec::new(),
-        resume: false,
-        structured_output: hufu_contract::StructuredOutput::Instructed,
-        reports_usage: false,
-        reports_denials: false,
-        accepts_mcp_servers: false,
-        provides: Vec::new(),
-        notes: Vec::new(),
-        live_input: false,
-        resume_after_stop: false,
-        extra_dirs: false,
-        command_rules: false,
-        stops_at_approval: false,
-        sandboxed_commands: false,
     }
 }
 
@@ -159,6 +136,8 @@ fn continue_job(ctx: &Context, previous: &str, note: Note) -> Result<Sent> {
     spec.profile = profile;
     spec.alternates = Vec::new();
     spec.resume_session = None;
+    spec.fork = false;
+    spec.images = Vec::new();
     spec.parent = Some(previous.to_string());
     spec.continues = Some(previous.to_string());
     spec.depends_on = Vec::new();
@@ -182,9 +161,9 @@ fn continue_job(ctx: &Context, previous: &str, note: Note) -> Result<Sent> {
     })
 }
 
-/// The task a chain of follow-ups started from, and every message since, oldest first: each
-/// continuation's own message followed by the messages it received.
-pub fn history(home: &Home, job: &str) -> (String, Vec<Note>) {
+/// The task a chain of follow-ups started from with its images, and every message since, oldest
+/// first: each continuation's own message followed by the messages it received.
+pub fn history(home: &Home, job: &str) -> (String, Vec<PathBuf>, Vec<Note>) {
     let mut chain = vec![job.to_string()];
     while chain.len() < 64 {
         let last = chain.last().cloned().unwrap_or_default();
@@ -195,6 +174,7 @@ pub fn history(home: &Home, job: &str) -> (String, Vec<Note>) {
     }
     chain.reverse();
     let mut task = String::new();
+    let mut images = Vec::new();
     let mut notes = Vec::new();
     for (i, id) in chain.iter().enumerate() {
         let Ok(spec) = store::load_spec(home, id) else {
@@ -202,12 +182,13 @@ pub fn history(home: &Home, job: &str) -> (String, Vec<Note>) {
         };
         if i == 0 {
             task = spec.prompt.clone();
+            images = spec.images.iter().filter(|p| p.is_file()).cloned().collect();
         } else {
             notes.push(Note { id: id.clone(), text: spec.prompt.clone(), mode: Delivery::Queue, at: String::new() });
         }
         notes.extend(store::claimed_notes(home, id));
     }
-    (task, notes)
+    (task, images, notes)
 }
 
 /// Where a follow-up of `previous` works, decided once `previous` has ended: the place it worked

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use hufu_contract::{
     Adapter, AdapterError, CancelToken, Capabilities, Effort, EventBody, EventSink, LaunchPlan, ModelInfo, ModelList,
-    ProbeResult, Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, proc,
+    ProbeResult, Profile, Quota, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, proc,
 };
 use serde_json::Value;
 
@@ -90,6 +90,50 @@ pub(crate) fn server_overrides(servers: &[hufu_contract::McpServerSpec]) -> Vec<
         }
     }
     out
+}
+
+/// The `-c` overrides that turn off the MCP servers of the user's own config.toml for a run with
+/// `own_mcp: false`, one by one: `--ignore-user-config` would also drop the user's model and provider.
+/// A server the run attaches under the same name stays. Those of a project's `.codex/config.toml`
+/// stay too: Codex loads that file only in a folder it trusts, and an override for a server it has
+/// not loaded would be a broken entry.
+pub(crate) fn leave_out_servers(req: &RunRequest, notes: &mut Vec<String>) -> Vec<String> {
+    if req.own_mcp {
+        return Vec::new();
+    }
+    let home = req.env.get("CODEX_HOME").map(std::path::PathBuf::from).or_else(|| {
+        let user = common::home_dir()?;
+        Some(user.join(".codex"))
+    });
+    let names = |file: std::path::PathBuf| -> Vec<String> {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        let mut names: Vec<String> = own_rules::toml(&text)
+            .into_iter()
+            .filter(|e| e.path.len() > 2 && e.path[0] == "mcp_servers")
+            .map(|e| e.path[1].clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+    let project: Vec<String> = req.cwd.ancestors().filter(|d| Some(*d) != home.as_deref().and_then(Path::parent)).fold(
+        Vec::new(),
+        |mut all, d| {
+            all.extend(names(d.join(".codex").join("config.toml")));
+            all
+        },
+    );
+    if !project.is_empty() {
+        notes.push(format!(
+            "`own_mcp: false` leaves out the MCP servers of your own config.toml; the project's `.codex/config.toml` also sets {}, which Codex starts in a folder it trusts",
+            project.join(", ")
+        ));
+    }
+    let own = home.map(|h| names(h.join("config.toml"))).unwrap_or_default();
+    own.into_iter()
+        .filter(|name| !req.mcp_servers.iter().any(|s| s.name == *name))
+        .flat_map(|name| ["-c".to_string(), format!("mcp_servers.{name}.enabled=false")])
+        .collect()
 }
 
 /// How long Codex waits for one call of a tool Hufu attached.
@@ -228,6 +272,11 @@ impl Adapter for CodexCli {
             command_rules: false,
             stops_at_approval: false,
             sandboxed_commands: true,
+            images: true,
+            fork: true,
+            own_mcp_off: true,
+            asks: false,
+            reports_quota: true,
             provides: Vec::new(),
             notes: vec![
                 "which effort levels a model accepts depends on the model (GPT-6 Luna stops at max); Codex's `ultra` hands the work to subagents and is reachable as native:ultra, and gpt-6.3-astra's `persistent`, which keeps working on long tasks, as native:persistent".into(),
@@ -266,6 +315,7 @@ impl Adapter for CodexCli {
             a.extend(["-c".into(), format!("model_reasoning_effort={}", toml_string(&level))]);
         }
         a.extend(server_overrides(&req.mcp_servers));
+        a.extend(leave_out_servers(req, &mut plan.notes));
         a.extend(["--json".into(), "--color".into(), "never".into()]);
         if !common::in_git_repo(&req.cwd) {
             a.push("--skip-git-repo-check".into());
@@ -280,7 +330,16 @@ impl Adapter for CodexCli {
         a.extend(["-o".into(), req.scratch_dir.join("last-message.txt").display().to_string()]);
         a.extend(profile.args.iter().cloned());
         if let Some(session) = &req.resume_session {
-            a.extend(["resume".into(), session.clone()]);
+            a.extend([if req.fork { "fork" } else { "resume" }.into(), session.clone()]);
+        }
+        // Each subcommand has its own `--image`. The option takes a list, split at commas, and would
+        // take the `-` after it too if its value stood apart.
+        for image in &req.images {
+            let path = image.display().to_string();
+            if path.contains(',') {
+                return Err(AdapterError(format!("Codex reads a comma in an image path as the end of it: {path}")));
+            }
+            a.push(format!("--image={path}"));
         }
         a.push("-".into());
         plan.stdin = Some(req.prompt.clone());
@@ -317,6 +376,10 @@ impl Adapter for CodexCli {
             }
         }
         Ok(list)
+    }
+
+    fn quota(&self, profile: &Profile, env: &BTreeMap<String, String>, cwd: &Path) -> Result<Quota, AdapterError> {
+        crate::codex_app::read_quota(profile, env, cwd)
     }
 
     fn run(&self, profile: &Profile, req: &RunRequest, sink: &dyn EventSink, cancel: &CancelToken) -> RunOutcome {
@@ -749,5 +812,32 @@ mod tests {
         parse_line(&mut c, &sink, r#"{"type":"turn.failed","error":{"message":"stream disconnected"}}"#);
         let out = c.outcome(&sink, ended(0), &request(Tier::ReadOnly), true, "");
         assert_eq!(out.reason.as_deref(), Some(hufu_contract::reason::AGENT_ERROR));
+    }
+
+    #[test]
+    fn a_fork_images_and_own_servers_are_mapped() {
+        let dir = std::env::temp_dir().join(format!("hufu-codex-{}", hufu_contract::time::new_id("t")));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("config.toml"),
+            "[mcp_servers.docs]\ncommand = \"x\"\n[mcp_servers.docs.env]\nA = \"1\"\n",
+        )
+        .unwrap();
+        let mut req = request(Tier::ReadOnly);
+        req.env.insert("CODEX_HOME".into(), dir.display().to_string());
+        req.cwd = dir.join("elsewhere");
+        req.resume_session = Some("s-1".into());
+        req.fork = true;
+        req.images = vec!["/tmp/a.png".into()];
+        let p = profile("codex-cli");
+        let args = CodexCli.plan(&p, &req).unwrap().args;
+        assert!(args.windows(2).any(|w| w == ["fork", "s-1"]) && args.contains(&"--image=/tmp/a.png".to_string()));
+        assert!(!args.iter().any(|a| a.contains("mcp_servers.docs")));
+        req.own_mcp = false;
+        let args = CodexCli.plan(&p, &req).unwrap().args;
+        assert_eq!(args.iter().filter(|a| *a == "mcp_servers.docs.enabled=false").count(), 1, "{args:?}");
+        req.images = vec!["/tmp/a,b.png".into()];
+        assert!(CodexCli.plan(&p, &req).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

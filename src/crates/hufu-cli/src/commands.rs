@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use hufu_adapters::Registry;
 use hufu_contract::time::parse_duration;
-use hufu_contract::{Delivery, Effort, Tier};
+use hufu_contract::{Approvals, Delivery, Effort, Tier};
 use hufu_core::config::{self, Grant, Home, Isolation, Loaded, RetryPolicy, ReviewPolicy, Route};
 use hufu_core::error::{HufuError, Result, exit};
 use hufu_core::mission::{self, MissionSpec, MissionState};
@@ -17,7 +17,7 @@ use hufu_core::prune::{self, PruneOptions};
 use hufu_core::spec::{Check, ComputerUseOverride, OutputSpec, PathRules, SchemaRef, TaskSpec};
 use hufu_core::store::{self, JobState, State};
 use hufu_core::submit::{self, Context, Options};
-use hufu_core::{capability, doctor, runner, setup, talk, update};
+use hufu_core::{approval, capability, doctor, quota, runner, setup, talk, update};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -103,8 +103,10 @@ pub fn run(args: Cli) -> Result<i32> {
         Command::Cancel(a) => cmd_cancel(&app, a),
         Command::Send(a) => cmd_send(&app, a),
         Command::Resume(a) => cmd_resume(&app, a),
+        Command::Approve(a) => cmd_approve(&app, a),
         Command::Agents(a) => cmd_agents(&app, a),
         Command::Models(a) => cmd_models(&app, a),
+        Command::Usage(a) => cmd_usage(&app, a),
         Command::Doctor(a) => cmd_doctor(&app, a),
         Command::Prune(a) => cmd_prune(&app, a),
         Command::Mission(c) => cmd_mission(&app, c),
@@ -201,6 +203,16 @@ fn task_from(app: &App, loaded: &Loaded, a: &RunArgs) -> Result<(TaskSpec, PathB
     for dir in &a.add_dir {
         let p = hufu_contract::proc::expand_tilde(dir);
         task.add_dirs.push(if p.is_absolute() { p } else { app.cwd.join(p) }.display().to_string());
+    }
+    for file in &a.image {
+        let p = hufu_contract::proc::expand_tilde(file);
+        task.images.push(if p.is_absolute() { p } else { app.cwd.join(p) }.display().to_string());
+    }
+    if a.no_own_mcp {
+        task.own_mcp = Some(false);
+    }
+    if let Some(v) = &a.approvals {
+        task.approvals = Some(Approvals::parse(v).map_err(HufuError::usage)?);
     }
     for (target, value) in [
         (&mut task.model, &a.model),
@@ -342,11 +354,11 @@ fn cmd_run(app: &App, a: RunArgs) -> Result<i32> {
         eprintln!("{} started on `{}` at {}", state.id, spec.profile.name, spec.permission);
     }
     let limit = a.wait_timeout.as_deref().map(|t| duration("--wait-timeout", t)).transpose()?;
-    let end = if a.follow && !app.json {
-        follow(app, &state.id, 0, false, limit)?
-    } else {
-        runner::wait(&app.home, &state.id, limit)?
-    };
+    let end =
+        if a.follow && !app.json { follow(app, &state.id, 0, false, limit)? } else { wait_one(app, &state.id, limit)? };
+    if let Some(ask) = approval::open(&app.home, &end) {
+        return Ok(asks(app, &end, &ask));
+    }
     if !end.state.is_terminal() {
         app.out(&hufu_mcp_view(&end), || {
             eprintln!("still {} after the wait limit; the job keeps running: hufu wait {}", end.state.as_str(), end.id)
@@ -385,12 +397,57 @@ fn hufu_mcp_view(state: &JobState) -> Value {
     v
 }
 
+/// Waits until a job ended or waits for an answer.
+fn wait_one(app: &App, id: &str, limit: Option<Duration>) -> Result<JobState> {
+    let (mut states, _) = runner::wait_jobs(&app.home, &[id.to_string()], true, limit, &|| false)?;
+    states.pop().ok_or_else(|| HufuError::internal("the job is gone"))
+}
+
+/// Shows the question a job waits with, instead of a result.
+fn asks(app: &App, state: &JobState, ask: &approval::OpenAsk) -> i32 {
+    app.out(&job_view(app, state), || render::ask(&state.id, ask));
+    exit::WAITS_FOR_CALLER
+}
+
+/// A job for `--json`, with its question while it waits for an answer.
+fn job_view(app: &App, state: &JobState) -> Value {
+    let mut v = hufu_mcp_view(state);
+    if let Some(ask) = approval::open(&app.home, state) {
+        v["ask"] = json!(ask);
+    }
+    v
+}
+
+/// `--wait` after a job was started for the user: its result, or the question it stops at.
+fn wait_and_show(app: &App, id: &str) -> Result<i32> {
+    let state = wait_one(app, id, None)?;
+    match approval::open(&app.home, &state) {
+        Some(ask) => Ok(asks(app, &state, &ask)),
+        None => cmd_result(app, id, false),
+    }
+}
+
+fn cmd_approve(app: &App, a: ApproveArgs) -> Result<i32> {
+    let id = store::resolve_job(&app.home, &a.job)?;
+    let ask = approval::answer(&app.home, &id, !a.deny, a.reason.as_deref())?;
+    app.out(&json!({"job": id, "allowed": !a.deny, "ask": ask}), || {
+        println!("{} {}: {}", if a.deny { "refused" } else { "allowed once" }, ask.question.kind, render::what(&ask));
+        eprintln!("the job goes on: hufu wait {id}");
+    });
+    Ok(exit::OK)
+}
+
 fn cmd_status(app: &App, a: StatusArgs) -> Result<i32> {
     if let Some(partial) = &a.job {
         let id = store::resolve_job(&app.home, partial)?;
         submit::kick(&app.home, &id);
         let state = store::load_state(&app.home, &id)?;
-        app.out(&hufu_mcp_view(&state), || render::job(&state));
+        app.out(&job_view(app, &state), || {
+            render::job(&state);
+            if let Some(ask) = approval::open(&app.home, &state) {
+                render::ask(&state.id, &ask);
+            }
+        });
         return Ok(exit::OK);
     }
     let wanted = a.state.as_deref();
@@ -409,7 +466,7 @@ fn cmd_status(app: &App, a: StatusArgs) -> Result<i32> {
         recent.reverse();
         recent.into_iter().chain(active).collect()
     };
-    app.out(&json!({"jobs": shown.iter().map(hufu_mcp_view).collect::<Vec<_>>()}), || render::jobs(&shown));
+    app.out(&json!({"jobs": shown.iter().map(|s| job_view(app, s)).collect::<Vec<_>>()}), || render::jobs(&shown));
     Ok(exit::OK)
 }
 
@@ -417,11 +474,22 @@ fn cmd_wait(app: &App, a: WaitArgs) -> Result<i32> {
     let ids: Vec<String> = a.jobs.iter().map(|j| store::resolve_job(&app.home, j)).collect::<Result<_>>()?;
     let limit = a.timeout.as_deref().map(|t| duration("--timeout", t)).transpose()?;
     let (states, end) = runner::wait_jobs(&app.home, &ids, a.any, limit, &|| false)?;
-    let timed_out = end != runner::WaitEnd::Settled;
+    let asking = end == runner::WaitEnd::Asking;
+    let timed_out = !asking && end != runner::WaitEnd::Settled;
     app.out(
-        &json!({"wait_timed_out": timed_out, "jobs": states.iter().map(hufu_mcp_view).collect::<Vec<_>>()}),
-        || render::jobs(&states),
+        &json!({"wait_timed_out": timed_out, "jobs": states.iter().map(|s| job_view(app, s)).collect::<Vec<_>>()}),
+        || {
+            render::jobs(&states);
+            for state in &states {
+                if let Some(ask) = approval::open(&app.home, state) {
+                    render::ask(&state.id, &ask);
+                }
+            }
+        },
     );
+    if asking {
+        return Ok(exit::WAITS_FOR_CALLER);
+    }
     if timed_out {
         return Ok(exit::WAIT_TIMED_OUT);
     }
@@ -453,6 +521,7 @@ fn follow(app: &App, id: &str, mut after: u64, as_json: bool, limit: Option<Dura
     let started = Instant::now();
     submit::kick(&app.home, id);
     let mut offset = 0u64;
+    let mut asked = String::new();
     loop {
         let state = store::load_state(&app.home, id)?;
         let (events, next) = store::read_events_from(&app.home, id, offset);
@@ -468,6 +537,10 @@ fn follow(app: &App, id: &str, mut after: u64, as_json: bool, limit: Option<Dura
                 let time = event.ts.get(11..19).unwrap_or("");
                 eprintln!("{time}  {}", event.body.summary());
             }
+        }
+        if let Some(ask) = approval::open(&app.home, &state).filter(|a| !as_json && a.id != asked) {
+            render::ask(id, &ask);
+            asked = ask.id;
         }
         if state.state.is_terminal() || limit.map(|l| started.elapsed() >= l).unwrap_or(false) {
             return Ok(state);
@@ -585,8 +658,7 @@ fn cmd_send(app: &App, a: SendArgs) -> Result<i32> {
     };
     let sent = talk::send(&ctx, &id, &message, mode)?;
     if a.wait {
-        runner::wait(&app.home, &sent.job, None)?;
-        return cmd_result(app, &sent.job, false);
+        return wait_and_show(app, &sent.job);
     }
     let mut view = serde_json::to_value(&sent).map_err(|e| HufuError::internal(e.to_string()))?;
     view["state"] = json!(sent.state.as_str());
@@ -610,10 +682,9 @@ fn cmd_resume(app: &App, a: ResumeArgs) -> Result<i32> {
     let spec = store::load_spec(&app.home, &id)?;
     let loaded = config::load(&app.home, &spec.cwd)?;
     let ctx = Context { home: &app.home, config: &loaded.config, adapters: &app.adapters };
-    let state = submit::resume(&ctx, &id, &prompt, false, |_| {})?;
+    let state = submit::resume(&ctx, &id, &prompt, false, |s| s.fork = a.fork)?;
     if a.wait {
-        runner::wait(&app.home, &state.id, None)?;
-        return cmd_result(app, &state.id, false);
+        return wait_and_show(app, &state.id);
     }
     app.out(&hufu_mcp_view(&state), || {
         println!("{}", state.id);
@@ -624,7 +695,7 @@ fn cmd_resume(app: &App, a: ResumeArgs) -> Result<i32> {
 
 fn cmd_agents(app: &App, a: AgentsArgs) -> Result<i32> {
     let loaded = app.load()?;
-    let list = ops::agents(&loaded, &app.adapters, a.probe);
+    let list = ops::agents(&app.home, &loaded, &app.adapters, a.probe);
     app.out(&json!({"agents": list, "roles": loaded.config.roles, "computer_use": loaded.config.capabilities.computer_use}), || {
         render::agents(&list, a.probe);
         let roles = &loaded.config.roles;
@@ -642,6 +713,13 @@ fn cmd_models(app: &App, a: ModelsArgs) -> Result<i32> {
         std::env::current_dir().map_err(|e| HufuError::internal(format!("cannot read the current directory: {e}")))?;
     let view = ops::models(&loaded, &app.adapters, &a.profile, &cwd)?;
     app.out(&view, || render::models(&view));
+    Ok(exit::OK)
+}
+
+fn cmd_usage(app: &App, a: UsageArgs) -> Result<i32> {
+    let loaded = app.load()?;
+    let list = quota::usage(&app.home, &loaded, &app.adapters, &a.names, &app.cwd)?;
+    app.out(&json!({"usage": list}), || render::usage(&list));
     Ok(exit::OK)
 }
 
@@ -1451,6 +1529,10 @@ fn profile_body(a: &ProfileArgs) -> Result<Value> {
     if let Some(p) = &a.permission {
         put("permission", Some(json!(Tier::parse(p).map_err(HufuError::usage)?)));
     }
+    put("own_mcp", a.own_mcp.map(Value::from));
+    if let Some(v) = &a.approvals {
+        put("approvals", Some(json!(Approvals::parse(v).map_err(HufuError::usage)?)));
+    }
     put("allow_full_access", a.allow_full_access.then_some(Value::Bool(true)));
     put("env", (!a.env.is_empty()).then(|| json!(a.env)));
     put("env_from", (!a.env_from.is_empty()).then(|| pairs("--env-from", &a.env_from).map(|m| json!(m))).transpose()?);
@@ -1511,7 +1593,7 @@ fn cmd_profile(app: &App, c: ProfileCommand) -> Result<i32> {
         ProfileCommand::List => return cmd_agents(app, AgentsArgs { probe: false }),
         ProfileCommand::Show { name } => {
             let loaded = app.load()?;
-            let view = ops::agents(&loaded, &app.adapters, true)
+            let view = ops::agents(&app.home, &loaded, &app.adapters, true)
                 .into_iter()
                 .find(|v| v.name == name)
                 .ok_or_else(|| HufuError::usage(format!("no profile or pool `{name}`; see `hufu agents`")))?;

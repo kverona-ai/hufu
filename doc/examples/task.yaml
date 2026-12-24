@@ -21,6 +21,9 @@ permission: workspace-write
 effort: high
 timeout: 45m
 isolation: worktree              # work on a new branch in a new git worktree
+# images: [shots/header.png]     # image files that go with the prompt
+# approvals: ask                 # an action the tier does not cover waits for `hufu approve`
+# own_mcp: false                 # without the MCP servers of the agent's own configuration
 
 acceptance:                      # the tally check: all must pass for the work to be accepted
   - command: npm test -- auth

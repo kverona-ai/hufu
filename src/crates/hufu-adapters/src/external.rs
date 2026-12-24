@@ -9,22 +9,25 @@
 //!     command: [hufu-adapter-my-agent]
 //! ```
 //!
-//! The program is called with one of three subcommands and receives a JSON document on stdin:
+//! The program is called with one of four subcommands and receives a JSON document on stdin:
 //!
 //! | Call | stdin | stdout |
 //! |---|---|---|
 //! | `<cmd> probe` | `{"v":1,"profile":{...}}` | one `ProbeResult` object |
 //! | `<cmd> capabilities` | `{"v":1,"profile":{...}}` | one `Capabilities` object |
+//! | `<cmd> quota` | `{"v":1,"profile":{...}}` | one `Quota` object; only called when the capabilities say `reports_quota: true` |
 //! | `<cmd> run` | `{"v":1,"profile":{...},"request":{...}}` | JSON Lines: normalized events, then one `{"type":"outcome", ...}` line |
 //!
 //! The shapes are the serialized forms of the types in `hufu-contract`.
 
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::Duration;
 
 use hufu_contract::proc;
 use hufu_contract::{
     Adapter, AdapterError, CancelToken, Capabilities, Effort, EventBody, EventSink, LaunchPlan, ProbeResult, Profile,
-    RawStream, RunOutcome, RunRequest, StructuredOutput, reason,
+    Quota, RawStream, RunOutcome, RunRequest, reason,
 };
 use serde_json::{Value, json};
 
@@ -41,9 +44,16 @@ fn profile_json(profile: &Profile) -> Value {
 }
 
 fn ask<T: serde::de::DeserializeOwned>(profile: &Profile, verb: &str) -> Result<T, String> {
+    ask_in(profile, verb, None)
+}
+
+fn ask_in<T: serde::de::DeserializeOwned>(profile: &Profile, verb: &str, cwd: Option<&Path>) -> Result<T, String> {
     let program = common::resolve(profile, &[], &proc::profile_env(profile, None))?;
     let mut cmd = proc::command_for(&program.path);
     cmd.args(&program.prefix).arg(verb);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
     let input = json!({"v": 1, "profile": profile_json(profile)}).to_string();
     let out = run_with_input(cmd, &input, Duration::from_secs(20))?;
     serde_json::from_str(out.trim())
@@ -100,26 +110,14 @@ impl Adapter for External {
     }
 
     fn capabilities(&self, profile: &Profile) -> Capabilities {
-        ask::<Capabilities>(profile, "capabilities").unwrap_or_else(|e| Capabilities {
-            permission_tiers: Vec::new(),
-            efforts: Vec::new(),
-            native_effort: false,
-            checked_at_runtime: false,
-            models: Vec::new(),
-            resume: false,
-            structured_output: StructuredOutput::Instructed,
-            reports_usage: false,
-            reports_denials: false,
-            accepts_mcp_servers: false,
-            live_input: false,
-            resume_after_stop: false,
-            extra_dirs: false,
-            command_rules: false,
-            stops_at_approval: false,
-            sandboxed_commands: false,
-            provides: Vec::new(),
-            notes: vec![format!("the adapter program could not be asked for its capabilities: {e}")],
-        })
+        match ask::<Capabilities>(profile, "capabilities") {
+            // Questions need a two-way connection, which this protocol does not have.
+            Ok(caps) => Capabilities { asks: false, ..caps },
+            Err(e) => Capabilities {
+                notes: vec![format!("the adapter program could not be asked for its capabilities: {e}")],
+                ..Capabilities::default()
+            },
+        }
     }
 
     fn plan(&self, profile: &Profile, req: &RunRequest) -> Result<LaunchPlan, AdapterError> {
@@ -154,6 +152,15 @@ impl Adapter for External {
                 profile.name
             )));
         }
+        for (asked, can, what) in [
+            (!req.images.is_empty(), caps.images, "takes no images"),
+            (req.fork, caps.fork, "cannot copy a session"),
+            (!req.own_mcp, caps.own_mcp_off, "cannot leave out the agent's own MCP servers"),
+        ] {
+            if asked && !can {
+                return Err(AdapterError(format!("profile `{}`: the adapter program {what}", profile.name)));
+            }
+        }
         let mut plan = common::plan_start(profile, &[]);
         plan.args.push("run".into());
         plan.stdin = Some(
@@ -165,12 +172,17 @@ impl Adapter for External {
                     "effort": req.effort, "model": req.model, "output_schema": req.output_schema,
                     "resume_session": req.resume_session, "mcp_servers": req.mcp_servers, "scratch_dir": req.scratch_dir,
                     "add_dirs": req.add_dirs, "allowed_commands": req.allowed_commands,
+                    "images": req.images, "fork": req.fork, "own_mcp": req.own_mcp,
                 }
             })
             .to_string(),
         );
         plan.notes.push("the request, including the permission tier, is sent as JSON on stdin".into());
         Ok(plan)
+    }
+
+    fn quota(&self, profile: &Profile, _: &BTreeMap<String, String>, cwd: &Path) -> Result<Quota, AdapterError> {
+        ask_in::<Quota>(profile, "quota", Some(cwd)).map(Quota::judged).map_err(AdapterError)
     }
 
     fn run(&self, profile: &Profile, req: &RunRequest, sink: &dyn EventSink, cancel: &CancelToken) -> RunOutcome {

@@ -15,6 +15,7 @@ defaults:
   effort: default              # pass no effort flag; let the agent decide
   timeout: 30m
   inactivity_timeout: 10m
+  approval_timeout: 10m          # how long a job with `approvals: ask` waits for your answer
   isolation: none              # or: worktree
   retry:
     max_attempts: 1            # total attempts for failures listed under `on`

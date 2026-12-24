@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.4 as implemented |
-| **Last updated** | 2026-12-24 (locks that say whether a runner or a driver lives, sections 8, 9.7 and 14; steps of computer use skip the queue; cancelling reaches the tally checks); 2026-12-24 (failed tool calls with their reason and `tool_failures`, section 7; waiting jobs start in submission order without the daemon, section 8; heartbeats that do not wait for the disk, section 6; the daemon reads only jobs that have not ended, and `retention.raw_max_age`, section 14); 2026-12-16 (a profile whose agent became another one, `Adapter::successor`, section 15); 2026-12-15 (which adapters take `add_dirs` and `allow_execute`, `session_usage` in the result, section 7.2); 2026-12-15 (a mission's report is written before its final state is saved, and an answered question is not returned again, sections 9.5 and 9.7); 2026-12-14 (an interrupt stays an interrupt when a tool call ends first, section 8.1; taking and withdrawing a message take turns under a lock, section 8.1; `add_dirs` in the task spec; runs below `full-access` the same for every agent: the run request's allowed commands, a note for agents that stop at approvals, unfinished turns continued by the runner, section 8.1, and `allow` on denied actions; `allow_execute` for every adapter with command rules; change lists read the repositories inside a plain directory; shared-workspace warning; daemon log lines; `hufu logs -f` reads only what was added; MCP: every call on its own thread with a gate of eight, a lock for configuration writes, slow calls as tasks, `pollIntervalMs: 1000`); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
+| **Last updated** | 2026-12-24 (usage limits and their part in pools, section 3.1; `images`, `own_mcp` and `approvals` in the task spec, section 4; exit code 9 for a job's question; questions to the requester, section 8.2); 2026-12-24 (locks that say whether a runner or a driver lives, sections 8, 9.7 and 14; steps of computer use skip the queue; cancelling reaches the tally checks); 2026-12-24 (failed tool calls with their reason and `tool_failures`, section 7; waiting jobs start in submission order without the daemon, section 8; heartbeats that do not wait for the disk, section 6; the daemon reads only jobs that have not ended, and `retention.raw_max_age`, section 14); 2026-12-16 (a profile whose agent became another one, `Adapter::successor`, section 15); 2026-12-15 (which adapters take `add_dirs` and `allow_execute`, `session_usage` in the result, section 7.2); 2026-12-15 (a mission's report is written before its final state is saved, and an answered question is not returned again, sections 9.5 and 9.7); 2026-12-14 (an interrupt stays an interrupt when a tool call ends first, section 8.1; taking and withdrawing a message take turns under a lock, section 8.1; `add_dirs` in the task spec; runs below `full-access` the same for every agent: the run request's allowed commands, a note for agents that stop at approvals, unfinished turns continued by the runner, section 8.1, and `allow` on denied actions; `allow_execute` for every adapter with command rules; change lists read the repositories inside a plain directory; shared-workspace warning; daemon log lines; `hufu logs -f` reads only what was added; MCP: every call on its own thread with a gate of eight, a lock for configuration writes, slow calls as tasks, `pollIntervalMs: 1000`); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
 | **Related** | [Architecture](../architecture/architecture.md), [Adapter contract](adapter-contract.md), [Requirements](../requirements/requirements.md), [User guide](../guide/user-guide.md) |
 
 This document turns the [architecture](../architecture/architecture.md) into concrete formats and
@@ -87,7 +87,7 @@ Two files, merged key by key with the project file winning:
 | `<project>/.hufu/config.yaml` | Project overrides; safe to commit because it holds no secrets. Found by walking up from the workspace |
 
 Under both lie the **presets**: one profile per supported agent (`codex`, `agy`, `grok`, `cursor`,
-`claude`, `kimi`, `pi`, `agy-acp`, `grok-acp`, `cursor-acp`, `kimi-acp`), so that an installed
+`claude`, `kimi`, `pi`, `agy-acp`, `grok-acp`, `cursor-acp`, `kimi-acp`, `dsh`), so that an installed
 agent works with an empty configuration. A profile of the same name in a file replaces the preset.
 
 A full, test-checked sample is [`doc/examples/config.yaml`](../examples/config.yaml); the key
@@ -111,6 +111,8 @@ Profile fields:
 | `env` | all | Names of environment variables the agent process may inherit |
 | `env_from` | all | `{AGENT_VAR: SHELL_VAR}`: the agent sees the first name with the value of the second |
 | `vars` | all | Literal variables. A key or value that looks like a secret is refused |
+| `own_mcp` | adapters with `own_mcp_off` | `false`: jobs run without the MCP servers of the agent's own configuration |
+| `approvals` | adapters with `asks` | `deny` (default) or `ask`: what happens to an action the tier does not cover. Section 8.2 |
 | `args` | all | Extra arguments appended verbatim. An escape hatch; adapters reject arguments that would change the permission tier |
 | `provides` | all | `{computer_use: {via: native \| lcu \| <name>, check: [argv]}}`. Section 12 |
 | `permission_requests`, `allow_execute`, `auth_method` | `acp`; `allow_execute`: every adapter with command rules (`agy-cli`, `claude-cli`, `grok-cli` on macOS and Linux, `acp`, adapter programs that declare `command_rules`) | `unverified` (default) or `verified`; command prefixes allowed at `workspace-write` (`fetch` allows web fetches in ACP agents); the `authenticate` method to call. See [adapter contract, sections 3.1 and 3.3](adapter-contract.md#33-headless-runs-below-full-access) |
@@ -144,6 +146,14 @@ hand-written file are not preserved by an edit.
   them in that order and moves to the next member only when one fails with `agent_unavailable`,
   `auth_required` or `rate_limited`. The profile that actually ran is recorded in the state and
   the result.
+- **Usage limits.** `run/quota/<profile>.json` holds the last report on a profile's account
+  (`hufu-core/src/quota.rs`): from `hufu usage`, from a `quota` event of a running agent, or written
+  after a job ended as `rate_limited`, when the runner asks the agent once if it can say
+  (`reports_quota`) and otherwise notes the limit for 15 minutes. After ordering, members whose
+  account is used up move behind the others, with a warning; they are never left out. A submission
+  only reads the files and starts no agent. A job the account finishes later clears the note, and a
+  report made with another `adapter`, `home` or `account` is ignored, since the profile then means
+  another account.
 - Nothing balances work across different executors. A task names one profile or pool: the caller
   picks it (`hufu run -a`, `hufu_submit`), or, in a mission, the advisor does in its plan
   (section 9). Concurrency limits (`limits`) make a job wait for a slot; they never move it.
@@ -168,6 +178,9 @@ overriding the file. A test-checked sample is [`doc/examples/task.yaml`](../exam
 | `model` | no | Profile | Overrides the profile's model |
 | `timeout` | no | Global default | Wall-clock limit per attempt, enforced by Hufu |
 | `inactivity_timeout` | no | Global default | Limit on silence from the agent |
+| `images` | no | | Image files that go with the prompt, resolved like `cwd`: PNG, JPEG, GIF or WebP by name and by content, at most 20 of 10 MiB each. Only profiles whose adapter has `images`. Not copied: the job reads them when it starts. A follow-up does not send them again |
+| `own_mcp` | no | Profile, then `true` | `false` runs the agent without the MCP servers of its own configuration. Only profiles whose adapter has `own_mcp_off` |
+| `approvals` | no | Profile, then `deny` | `ask` puts an action the tier does not cover to the requester. Only profiles whose adapter has `asks`; refused in a mission. Section 8.2 |
 | `isolation` | no | Global default (`none`) | `worktree` runs the task on a new branch in a new git worktree |
 | `output.schema` | no | | JSON Schema for the final answer: inline, or a path |
 | `acceptance` | no | | Tally checks. See [section 10](#10-tally-checks) |
@@ -219,6 +232,7 @@ generated from the same definitions. What matters to callers that are agents or 
 | `6` | `wait` timed out; the job is still running |
 | `7` | Job lost |
 | `8` | Job succeeded but was rejected by its tally check |
+| `9` | Something waits for the caller: a mission whose advisor is `caller`, or a job with an open question (`approvals: ask`) |
 | `10` | Agent unavailable or not authenticated. From `up` and `init`: no supported agent is installed |
 
 ## 6. Job store
@@ -239,6 +253,7 @@ generated from the same definitions. What matters to callers that are agents or 
 │       ├── cancel.request     # present once cancellation was asked for
 │       ├── inbox/             # messages sent with `hufu send`, until the runner takes them
 │       ├── messages/          # messages the runner took, in order
+│       ├── asks/              # answers to the job's questions
 │       ├── inbox.closed       # present once the job takes no more messages
 │       ├── runner.log         # the runner's own stderr
 │       └── raw/
@@ -257,6 +272,7 @@ generated from the same definitions. What matters to callers that are agents or 
 └── run/
     ├── slots/                 # one file per live runner, and one per waiting one
     ├── rr-<pool>              # round-robin counters
+    ├── quota/                 # the last report on each profile's usage limits
     ├── prune.json             # when the automatic cleanup last ran, and what it removed
     └── daemon.json, daemon.log (daemon.log.1), daemon.stop
 ```
@@ -296,10 +312,11 @@ Every adapter emits the same event types. Each line of `events.ndjson` is one ev
 | `agent.message` | Text from the agent; `final: true` marks the final answer |
 | `agent.thought` | Reasoning text, when the agent exposes it |
 | `tool.call` | A tool call started or changed status. `kind` uses ACP's vocabulary: `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `other`. A tool of an MCP server is titled `mcp: server/tool` for every agent. A failed call says why in `detail.error`, as far as the agent tells |
-| `permission.request` | The agent asked for permission; includes Hufu's decision |
+| `permission.request` | The agent asked for permission; includes Hufu's decision: `allow`, `reject`, or `ask` when the question goes to the requester (section 8.2) |
 | `permission.denied` | An action was skipped for lack of permission, whether Hufu denied it or the agent denied itself; `allow` says what would let it through next time, where Hufu can say |
 | `plan` | The agent published or updated a plan |
 | `usage` | Token or cost figures reported by the agent |
+| `quota` | What the agent said about its account's usage limits while it worked: `windows` (`name`, `group`, `used_percent`, `resets_at`), `exhausted` |
 | `requester.message` | A message sent with `hufu send`: `received`, `delivered` (with `via`: `steer`, `interrupt` or `turn`) or `undelivered` |
 | `turn` | The job started another turn in the same session (`n`, `resumed`, the messages it carries) |
 | `warning`, `error` | Problems that did or did not stop the job |
@@ -467,6 +484,29 @@ of the two succeeds.
   until the previous job is terminal, resumes its session (or starts with the task and every
   message of the chain), and works in the same place, re-attaching a removed worktree from its
   branch.
+- **Images and forks.** A task's images go with its first prompt. A turn that resumes the session
+  does not send them again; an agent started anew gets them again with the task. A follow-up with
+  `fork` starts in a copy of the session, and later turns of that job stay in the copy.
+
+### 8.2 Questions to the requester
+
+With `approvals: ask` ([ADR-0016](../adr/0016-the-requester-can-answer-approvals.md)) the run
+request carries an `Approver`. An adapter with `asks` calls it when its agent wants to take an
+action the tier refuses, and blocks until there is an answer.
+
+- The question gets an id and stands in `state.json` as `ask`: `tool`, `kind`, `detail` (the whole
+  command, path or address), `why`, `at` and `expires_at`. A job has one open question at a time;
+  a second one waits for the first.
+- `hufu approve` and `hufu_approve` write `asks/<id>.json`. The runner looks for it every 100 ms. An
+  answer holds for that one action.
+- Every wait returns when a job it follows has an open question: `hufu wait`, `hufu run --wait` and
+  `hufu resume --wait` with exit code `9`, `hufu_wait` with the question in `ask`.
+- Without an answer within `defaults.approval_timeout`, on a cancel or a timeout, and when an
+  `interrupt` message arrives, the action is refused as it would have been without `ask`.
+- An open question counts as activity, so `inactivity_timeout` does not end the job; `timeout` does.
+- Never asked about: anything at `full-access`, edits at `read-only` (rule: a read-only job that
+  changed files is `tier_violated` whoever allowed them), and a change of the agent's mode.
+- Jobs of a mission and computer-use steps always run with `deny`.
 
 ## 9. Missions: the managed advisor loop
 

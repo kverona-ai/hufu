@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::mailbox::Delivery;
+use crate::quota::Quota;
 use crate::types::Usage;
 
 /// The payload of one event. Serialized with a `type` field.
@@ -38,7 +39,8 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<Value>,
     },
-    /// The agent asked for permission; includes Hufu's decision.
+    /// The agent asked for permission; includes Hufu's decision: `allow`, `reject`, or `ask` when the
+    /// question went to the requester (the answer follows in an event of its own).
     #[serde(rename = "permission.request")]
     PermissionRequest {
         tool: String,
@@ -66,6 +68,12 @@ pub enum EventBody {
     Usage {
         #[serde(flatten)]
         usage: Usage,
+    },
+    /// What the agent said about its account's usage limits while it worked.
+    #[serde(rename = "quota")]
+    Quota {
+        #[serde(flatten)]
+        quota: Quota,
     },
     /// A message the requester sent while the job runs, and what became of it.
     #[serde(rename = "requester.message")]
@@ -165,6 +173,12 @@ impl EventBody {
                 format!("plan ({} entries)", entries.as_array().map(|a| a.len()).unwrap_or(0))
             }
             EventBody::Usage { usage } => format!("usage {} tokens", usage.tokens()),
+            EventBody::Quota { quota } => {
+                let used = |w: &crate::quota::QuotaWindow| w.used_percent.map(|p| format!("{} {p:.0}% used", w.name));
+                let windows: Vec<String> = quota.windows.iter().filter_map(used).collect();
+                let left = if quota.exhausted { "usage limit reached" } else { "usage limits" };
+                format!("{left} {}", windows.join(", ")).trim_end().to_string()
+            }
             EventBody::RequesterMessage { id, mode, status, via } => match via {
                 Some(via) => format!("message {id} ({}) {status} via {via}", mode.as_str()),
                 None => format!("message {id} ({}) {status}", mode.as_str()),

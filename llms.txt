@@ -20,7 +20,9 @@ then ask the user to restart their agent. An agent that Hufu cannot start itself
 Desktop, can still be the advisor of missions: set `roles.advisor` to `caller`, then answer the
 plan and the reviews with `hufu_mission_answer`. To correct or add to a job while it runs, call
 `hufu_send` on that job instead of submitting a new one (`"mode": "interrupt"` stops the agent
-first, like Esc).
+first, like Esc). `hufu_usage` shows how much of each account's usage limits is left. A job submitted
+with `approvals: ask` can wait for a yes or no: `hufu_wait` returns with the question in `ask`, and
+`hufu_approve` answers it.
 
 ## Install and configure
 

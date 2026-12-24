@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use hufu_contract::{
     Adapter, AdapterError, CancelToken, Capabilities, Effort, EventBody, EventSink, LaunchPlan, ModelList, ProbeResult,
-    Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Usage,
+    Profile, Quota, QuotaWindow, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Usage,
 };
 use serde_json::Value;
 
@@ -54,6 +54,7 @@ const FORBIDDEN: &[&str] = &[
     "--approve-mcps",
     "--output-format",
     "--json-schema",
+    "--image",
 ];
 /// What each lower tier allows in `dontAsk` mode. `Read` and `Grep` are the read tools.
 const READ_RULES: &[&str] = &["Read", "Grep"];
@@ -242,6 +243,11 @@ impl Adapter for GrokCli {
             command_rules: has_sandbox(),
             stops_at_approval: false,
             sandboxed_commands: false,
+            images: true,
+            fork: true,
+            own_mcp_off: false,
+            asks: false,
+            reports_quota: true,
             provides: Vec::new(),
             notes,
         }
@@ -268,8 +274,10 @@ impl Adapter for GrokCli {
         };
         let mut plan = common::plan_start(profile, DEFAULT);
         let a = &mut plan.args;
-        // In one argument: a prompt of its own that starts with `-` would be read as options.
-        a.push(format!("--single={}", req.prompt));
+        a.extend(["--prompt-file".into(), req.scratch_dir.join(common::PROMPT_FILE).display().to_string()]);
+        for image in &req.images {
+            a.extend(["--image".into(), image.display().to_string()]);
+        }
         a.extend(["--output-format".into(), "streaming-json".into(), "--no-auto-update".into()]);
         if let Some(schema) = &req.output_schema {
             a.extend(["--json-schema".into(), schema.to_string()]);
@@ -313,7 +321,14 @@ impl Adapter for GrokCli {
             a.extend(["--effort".into(), level]);
         }
         match &req.resume_session {
-            Some(session) => a.extend(["--resume".into(), session.clone()]),
+            Some(session) => {
+                a.extend(["--resume".into(), session.clone()]);
+                if req.fork {
+                    // With `--fork-session` Grok takes a name for the copy.
+                    let copy = hufu_contract::time::new_uuid();
+                    a.extend(["--fork-session".into(), "--session-id".into(), copy]);
+                }
+            }
             None => a.extend(["--session-id".into(), hufu_contract::time::new_uuid()]),
         }
         a.extend(profile.args.iter().cloned());
@@ -342,12 +357,24 @@ impl Adapter for GrokCli {
         })
     }
 
+    /// `grok usage --json` prints the account's limit for the current period. A team whose limits
+    /// are managed gets a sentence instead.
+    fn quota(&self, profile: &Profile, env: &BTreeMap<String, String>, cwd: &Path) -> Result<Quota, AdapterError> {
+        let (out, from) =
+            common::run_listing(profile, DEFAULT, env, cwd, &["usage", "--json"], Duration::from_secs(60))?;
+        parse_quota(&out, from)
+    }
+
     fn run(&self, profile: &Profile, req: &RunRequest, sink: &dyn EventSink, cancel: &CancelToken) -> RunOutcome {
         let plan = match self.plan(profile, req) {
             Ok(p) => p,
             Err(e) => return RunOutcome::failed(hufu_contract::reason::UNSUPPORTED, e.0),
         };
-        let named = plan.args.windows(2).find(|w| w[0] == "--session-id" || w[0] == "--resume").map(|w| w[1].clone());
+        if let Some(failed) = common::write_prompt(req, &req.prompt) {
+            return failed;
+        }
+        let value = |flag: &str| plan.args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone());
+        let named = value("--session-id").or_else(|| value("--resume"));
         let mut c = Collected::for_run(req, self.capabilities(profile));
         c.session = named;
         let mut stream = Stream::default();
@@ -363,6 +390,30 @@ impl Adapter for GrokCli {
         }
         out
     }
+}
+
+/// Reads `{"status", "plan", "period", "usedPercent", "resetsAt", "payAsYouGo": {"mode"}}`.
+fn parse_quota(out: &str, from: String) -> Result<Quota, AdapterError> {
+    let Some(v) = serde_json::from_str::<Value>(out.trim()).ok().filter(Value::is_object) else {
+        return Err(AdapterError(format!("{from} gave no figures: {}", hufu_contract::proc::tail(out.trim(), 300))));
+    };
+    let text = |key: &str| v.get(key).and_then(Value::as_str).filter(|t| !t.is_empty());
+    let window = QuotaWindow {
+        name: text("period").unwrap_or("period").to_string(),
+        group: None,
+        used_percent: v.get("usedPercent").and_then(Value::as_f64),
+        resets_at: v.get("resetsAt").and_then(common::reset_time),
+    };
+    let mut quota =
+        Quota { plan: text("plan").map(str::to_string), windows: vec![window], from, ..Quota::default() }.judged();
+    // Past the included amount Grok goes on and bills what is used.
+    let mode = v.pointer("/payAsYouGo/mode").and_then(Value::as_str).unwrap_or("");
+    if !matches!(mode, "" | "off" | "disabled" | "none") {
+        quota.notes.push(format!("pay-as-you-go is on ({mode}): Grok goes on after the plan's limit, at a cost"));
+        quota.exhausted = false;
+        quota.resets_at = None;
+    }
+    Ok(quota)
 }
 
 /// The rules that allow `command` alone and with arguments, and nothing else. Grok takes a pattern
@@ -593,7 +644,9 @@ mod tests {
         assert!(!ro_pairs.contains(&("--allow".into(), "Edit".into())));
         assert!(!ro.args.contains(&"--always-approve".to_string()));
         assert!(ro_pairs.contains(&("--output-format".into(), "streaming-json".into())));
-        assert_eq!(ro.args[0], "--single=do the thing");
+        // The prompt stays off the command line.
+        assert_eq!(ro.args[0], "--prompt-file");
+        assert!(ro.args[1].ends_with(common::PROMPT_FILE) && !ro.args.iter().any(|a| a.contains("do the thing")));
         assert_eq!(ro_pairs.contains(&("--deny".into(), "Bash(touch *)".into())), !has_sandbox());
         let full = GrokCli.plan(&p, &request(Tier::FullAccess)).unwrap();
         assert!(full.args.contains(&"--always-approve".to_string()));
@@ -624,6 +677,33 @@ mod tests {
     }
 
     #[test]
+    fn a_fork_names_its_copy_and_images_are_attached() {
+        let mut req = request(Tier::ReadOnly);
+        req.resume_session = Some("s-1".into());
+        req.fork = true;
+        req.images = vec!["/tmp/a.png".into(), "/tmp/b.png".into()];
+        let args = GrokCli.plan(&profile("grok-cli"), &req).unwrap().args;
+        let named = pairs(&args);
+        assert!(named.contains(&("--resume".into(), "s-1".into())) && args.contains(&"--fork-session".to_string()));
+        assert!(named.iter().any(|(k, v)| k == "--session-id" && v != "s-1"));
+        assert_eq!(named.iter().filter(|(k, _)| k == "--image").count(), 2);
+    }
+
+    #[test]
+    fn usage_is_read_with_and_without_pay_as_you_go() {
+        let out = |used: u32, mode: &str| {
+            let doc = serde_json::json!({"status": "ok", "plan": "SuperGrok", "period": "weekly", "usedPercent": used,
+                "resetsAt": "2099-01-01T00:00:00Z", "payAsYouGo": {"mode": mode, "usedCents": 0}});
+            parse_quota(&doc.to_string(), "x".into()).unwrap()
+        };
+        assert_eq!((out(62, "off").windows[0].used_percent, out(62, "off").exhausted), (Some(62.0), false));
+        assert!(out(100, "off").exhausted && out(100, "off").resets_at.is_some());
+        assert!(!out(100, "on").exhausted && !out(100, "on").notes.is_empty());
+        let team = parse_quota("Usage limits are managed by your team.", "x".into()).unwrap_err();
+        assert!(team.0.contains("managed by your team"));
+    }
+
+    #[test]
     fn effort_maps_to_grok_values_and_permission_flags_are_refused() {
         let p = profile("grok-cli");
         let mut req = request(Tier::ReadOnly);
@@ -649,11 +729,9 @@ mod tests {
         let args = pairs(&GrokCli.plan(&profile("grok-cli"), &req).unwrap().args);
         assert!(args.contains(&("--allow".into(), "Bash(git lo[g])".into())), "{args:?}");
         assert!(args.contains(&("--allow".into(), "Bash(git log *)".into())), "{args:?}");
-        // A prompt that looks like an option stays a prompt, and a schema goes to Grok itself.
-        req.prompt = "- fix this".into();
+        // A schema goes to Grok itself.
         req.output_schema = Some(serde_json::json!({"type": "object"}));
         let plan = GrokCli.plan(&profile("grok-cli"), &req).unwrap();
-        assert_eq!(plan.args[0], "--single=- fix this");
         assert!(pairs(&plan.args).contains(&("--json-schema".into(), r#"{"type":"object"}"#.into())));
     }
 

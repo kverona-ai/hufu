@@ -198,6 +198,11 @@ impl Adapter for CursorCli {
             command_rules: false,
             stops_at_approval: false,
             sandboxed_commands: false,
+            images: false,
+            fork: false,
+            own_mcp_off: false,
+            asks: false,
+            reports_quota: false,
             provides: Vec::new(),
             notes,
         }

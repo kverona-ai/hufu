@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use hufu_contract::{
     Adapter, AdapterError, CancelToken, Capabilities, Effort, EventBody, EventSink, LaunchPlan, ModelList, ProbeResult,
-    Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Unfinished, Usage,
+    Profile, Quota, QuotaWindow, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, Unfinished, Usage,
 };
 use serde_json::{Value, json};
 
@@ -284,6 +284,11 @@ impl Adapter for AgyCli {
             command_rules: true,
             stops_at_approval: true,
             sandboxed_commands: true,
+            images: false,
+            fork: false,
+            own_mcp_off: false,
+            asks: false,
+            reports_quota: true,
             provides: Vec::new(),
             notes: vec![
                 "read-only uses `--mode plan --sandbox`; Hufu also checks afterwards that the workspace did not change".into(),
@@ -302,7 +307,15 @@ impl Adapter for AgyCli {
         common::check_extra_args(profile, FORBIDDEN)?;
         let mut plan = common::plan_start(profile, DEFAULT);
         let a = &mut plan.args;
-        a.extend(["-p".into(), req.prompt.clone(), "--output-format".into(), "stream-json".into()]);
+        if common::too_long_for_argument(&req.prompt) {
+            // One message on streamed input; agy ends after it once its input closes.
+            a.extend(["-p", "--input-format", "stream-json"].map(String::from));
+            let message = json!({"event": "user", "message": {"content": req.prompt}});
+            plan.stdin = Some(format!("{message}\n"));
+        } else {
+            a.extend(["-p".into(), req.prompt.clone()]);
+        }
+        a.extend(["--output-format".into(), "stream-json".into()]);
         a.extend(match req.permission {
             Tier::ReadOnly => ["--mode", "plan", "--sandbox"].map(String::from),
             Tier::WorkspaceWrite => ["--mode", "accept-edits", "--sandbox"].map(String::from),
@@ -361,6 +374,14 @@ impl Adapter for AgyCli {
             ],
             ..ModelList::default()
         })
+    }
+
+    /// `agy usage --json` (since 1.5.22) prints what is left per model group. It starts no
+    /// conversation, and an account that pays by API key has no such limits.
+    fn quota(&self, profile: &Profile, env: &BTreeMap<String, String>, cwd: &Path) -> Result<Quota, AdapterError> {
+        let (out, from) =
+            common::run_listing(profile, DEFAULT, env, cwd, &["usage", "--json"], Duration::from_secs(60))?;
+        parse_quota(&out, from)
     }
 
     fn run(&self, profile: &Profile, req: &RunRequest, sink: &dyn EventSink, cancel: &CancelToken) -> RunOutcome {
@@ -437,6 +458,54 @@ impl Adapter for AgyCli {
         }
         out
     }
+}
+
+/// Reads the groups and buckets of `agy usage --json`: `command.data.groups[].buckets[]` with
+/// `remaining_fraction` (0 to 1) or `remaining_amount`, and `reset_time`. The shape is not
+/// documented, so the list is found wherever it is, in either spelling, and what is missing is left
+/// out: a bucket without figures says nothing about what is left.
+fn parse_quota(out: &str, from: String) -> Result<Quota, AdapterError> {
+    let doc = serde_json::from_str::<Value>(out.trim())
+        .ok()
+        .or_else(|| hufu_contract::json::extract_json(out))
+        .ok_or_else(|| AdapterError(format!("{from} did not print JSON")))?;
+    let data = [doc.pointer("/command/data"), doc.get("data"), Some(&doc)]
+        .into_iter()
+        .flatten()
+        .find(|d| d.get("groups").is_some() || d.get("buckets").is_some())
+        .ok_or_else(|| AdapterError(format!("{from} printed no quota groups")))?;
+    let text = |v: &Value, keys: &[&str]| common::any(v, keys).and_then(Value::as_str).map(str::to_string);
+    let mut windows = Vec::new();
+    let mut read = |group: Option<String>, holder: &Value| {
+        for b in holder.get("buckets").and_then(Value::as_array).into_iter().flatten() {
+            let left = common::any(b, &["remaining_fraction", "remainingFraction"]).and_then(Value::as_f64);
+            let count = common::any(b, &["remaining_amount", "remainingAmount"])
+                .and_then(|n| n.as_f64().or_else(|| n.as_str()?.parse().ok()));
+            let used = match (left, count) {
+                (Some(left), _) => Some((1.0 - left.clamp(0.0, 1.0)) * 100.0),
+                (None, Some(0.0)) => Some(100.0),
+                _ => None,
+            };
+            windows.push(QuotaWindow {
+                name: text(b, &["window", "id", "bucket_id", "bucketId", "name"]).unwrap_or_else(|| "quota".into()),
+                group: group.clone(),
+                used_percent: used,
+                resets_at: common::any(b, &["reset_time", "resetTime"]).and_then(common::reset_time),
+            });
+        }
+    };
+    read(None, data);
+    for (i, g) in data.get("groups").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        let name =
+            text(g, &["display_name", "displayName", "name", "id"]).unwrap_or_else(|| format!("group {}", i + 1));
+        read(Some(name), g);
+    }
+    let plan = text(data, &["plan", "plan_name", "planName", "tier"]);
+    let mut quota = Quota { plan, windows, from, ..Quota::default() }.judged();
+    if quota.windows.is_empty() {
+        quota.notes.push("this plan has no metered limits".into());
+    }
+    Ok(quota)
 }
 
 /// A tool step's state once it has ended. `agy` 1.5.25 ends a denied or failed step with `ERROR`.
@@ -892,5 +961,34 @@ mod tests {
         let out = s.c.outcome(&sink, ended(0), &request(Tier::ReadOnly), true, "");
         assert_eq!(out.session_usage.unwrap().total_tokens, Some(26690));
         assert!(out.usage.is_none() && !sink.types().contains(&"usage".to_string()));
+    }
+
+    #[test]
+    fn only_a_prompt_too_long_for_an_argument_is_streamed() {
+        let mut req = request(Tier::ReadOnly);
+        let plan = AgyCli.plan(&profile("agy-cli"), &req).unwrap();
+        assert!(plan.args.contains(&req.prompt) && plan.stdin.is_none());
+        req.prompt = "word ".repeat(60_000);
+        let plan = AgyCli.plan(&profile("agy-cli"), &req).unwrap();
+        assert!(plan.args.windows(2).any(|w| w == ["--input-format", "stream-json"]));
+        assert!(plan.args.iter().all(|a| a.len() < 1000));
+        let line: Value = serde_json::from_str(plan.stdin.unwrap().trim()).unwrap();
+        assert_eq!(line["message"]["content"], req.prompt.as_str());
+    }
+
+    #[test]
+    fn usage_is_read_per_model_group() {
+        let doc = |a: f64, b: f64| {
+            let bucket = |left: f64| {
+                serde_json::json!([{"id": "x", "window": "5h", "remaining_fraction": left, "reset_time": "2099-01-01T00:00:00Z"},
+                {"id": "y", "window": "weekly", "remaining_fraction": 0.5, "reset_time": {"seconds": 0}}])
+            };
+            serde_json::json!({"command": {"data": {"groups": [{"display_name": "Gemini", "buckets": bucket(a)}, {"display_name": "Claude", "buckets": bucket(b)}]}}}).to_string()
+        };
+        let q = parse_quota(&doc(0.0, 0.25), "x".into()).unwrap();
+        assert_eq!((q.windows.len(), q.windows[2].used_percent, q.windows[1].resets_at.clone()), (4, Some(75.0), None));
+        assert!(!q.exhausted, "one group of models still serves");
+        assert!(parse_quota(&doc(0.0, 0.0), "x".into()).unwrap().exhausted);
+        assert!(parse_quota("unknown command", "x".into()).is_err());
     }
 }
