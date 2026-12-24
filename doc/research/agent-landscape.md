@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Research snapshot, refreshed on 2026-12-24 for the agents' current releases, with Claude Code's MCP background tasks for 1.3 (section 3.11); the flags each adapter passes are in the [adapter contract](../technical/adapter-contract.md) |
-| **Verified on** | 2026-12-24, read and not run: Codex 0.180.0 (release notes and source), Claude Code 2.1.357, Antigravity 1.6.3, Grok Build 1.0.119, Kimi Code 2.10.2 and pi 1.11.0 (changelogs and documentation); 2026-12-15 against vendor documentation, release notes and, where it is public, source code: Codex 0.177.4, Claude Code 2.1.347, Antigravity 1.5.31, Grok Build 1.0.112 and 2.0.21, Cursor 2026.12.14, Kimi Code 2.10.0, pi 1.10.0, ACP v1.25.0, MCP 2026-07-28. Codex, Antigravity (print and ACP mode) and Claude Code's flags were tried on the installed programs, Claude Code without a model run; of Grok 1.0.112 only the flags were checked. Grok 2.x, Cursor, Kimi Code and pi were not run. 2026-12-09 for Claude Code's MCP background tasks (section 3.11), against its MCP documentation and changelog, the tasks extension's specification and the Claude Code 2.1.337 binary bundled with the Claude desktop app; 2026-12-08 for messages while an agent works (section 3.10), against the newest documentation and changelogs (Antigravity 1.5.26, Kimi Code 2.9.1) and the open protocol sources; 2026-12-07, against vendor documentation and changelogs (Codex 0.174.0, Claude Code 2.1.337, Antigravity 1.5.20, Kimi Code 2.9.0, pi 1.8.0, Grok Build 2.x). On 2026-11-20, on one macOS machine, the installed CLIs were asked for `--version`, `--help` and their model lists only: Codex 0.170.0, Claude Code 2.1.328, Antigravity 1.5.12. Kimi Code, pi, Cursor and Grok Build 2.x were not installed there. On 2026-12-07 the maintainer verified every adapter against the real, logged-in agents on their own Mac (section 6), and Hufu's job logs there showed Antigravity 1.5.25's `stream-json` output |
+| **Verified on** | 2026-12-24, read and not run: Codex 0.180.0 (release notes and source), Claude Code 2.1.357, Antigravity 1.6.3, Grok Build 1.0.119, Kimi Code 2.11.0, pi 1.11.0 and DeepSeek Harness 0.3.0-rc.4 (changelogs, documentation and public source), with a comparison by capability (section 3.12); 2026-12-15 against vendor documentation, release notes and, where it is public, source code: Codex 0.177.4, Claude Code 2.1.347, Antigravity 1.5.31, Grok Build 1.0.112 and 2.0.21, Cursor 2026.12.14, Kimi Code 2.10.0, pi 1.10.0, ACP v1.25.0, MCP 2026-07-28. Codex, Antigravity (print and ACP mode) and Claude Code's flags were tried on the installed programs, Claude Code without a model run; of Grok 1.0.112 only the flags were checked. Grok 2.x, Cursor, Kimi Code and pi were not run. 2026-12-09 for Claude Code's MCP background tasks (section 3.11), against its MCP documentation and changelog, the tasks extension's specification and the Claude Code 2.1.337 binary bundled with the Claude desktop app; 2026-12-08 for messages while an agent works (section 3.10), against the newest documentation and changelogs (Antigravity 1.5.26, Kimi Code 2.9.1) and the open protocol sources; 2026-12-07, against vendor documentation and changelogs (Codex 0.174.0, Claude Code 2.1.337, Antigravity 1.5.20, Kimi Code 2.9.0, pi 1.8.0, Grok Build 2.x). On 2026-11-20, on one macOS machine, the installed CLIs were asked for `--version`, `--help` and their model lists only: Codex 0.170.0, Claude Code 2.1.328, Antigravity 1.5.12. Kimi Code, pi, Cursor and Grok Build 2.x were not installed there. On 2026-12-07 the maintainer verified every adapter against the real, logged-in agents on their own Mac (section 6), and Hufu's job logs there showed Antigravity 1.5.25's `stream-json` output |
 | **Feeds into** | [Requirements](../requirements/requirements.md), [Adapter contract](../technical/adapter-contract.md), [ADR-0002](../adr/0002-acp-first-cli-fallback.md) |
 
 Hufu drives other coding agents as subprocesses. This document records what each target agent
@@ -90,7 +90,7 @@ several, alongside workspace isolation (see [Architecture, section 8](../archite
 | **pi** | `pi -p`, `--mode json`, `--mode rpc`, SDK ✅ | Via `pi-acp` adapter ✅ | `--provider`, `--model provider/id`; `--list-models` ✅ | `--thinking off…max`, clamped to the model ✅ | No permission system at all ✅ |
 | **Claude Code** (Anthropic) | `claude -p` ✅ 🖥 | Via `claude-agent-acp` adapter ✅ | `--model <alias or id>` ✅ | `--effort low…max`, `ultracode` ✅ 🖥 | Calls that need approval are denied; `--permission-prompts none` makes it explicit ✅ |
 | **Gemini CLI**, **OpenCode**, **Goose**, **Qwen Code** | Not checked | Listed as ACP agents ✅; source read at 0.73.0, 2.5.1, 1.63.0 and 0.30.0, not run | Through ACP config options; Gemini CLI still uses the older `models` field | Through ACP config options | Through ACP permission requests. Gemini CLI sends no command text and Goose the kind `other` for everything, so Hufu can judge neither below `full-access` |
-| **DeepSeek Harness** (`dsh`) | ❓ | Reported to run an ACP server ⚠️ | ❓ | ❓ | ❓ |
+| **DeepSeek Harness** (`dsh`, developer preview) | `dsh --profile headless` ✅ | `dsh --profile acp` ✅ | ACP config option `model` ✅; no headless flag | ACP config option `reasoning_effort` ✅; no headless flag | Preset `workspace-write`: writes confined to the workspace and temporary directories, reads and network open ✅ |
 | **ZCode** (Z.ai) | ❓ no CLI documented | ❓ | In-app only | ❓ | ❓ |
 
 ### 3.2 Codex CLI
@@ -334,7 +334,14 @@ subscription accounts.
 
 Source: the Kimi Code documentation under `www.kimi.com/code/docs/en/` (command reference,
 configuration files, environment variables, models, changelog) and the source at tag 2.10.0. Latest
-release with notes 2.10.2. Not run. Evidence ✅ unless marked.
+release with notes 2.11.0 (2026-12-23). Not run. Evidence ✅ unless marked.
+
+- **Changes in 2.11.0 that matter to Hufu.** `kimi acp` takes a message while a turn runs, through the
+  extension method `_session/steering` (`{sessionId, prompt}`): it answers `{outcome: "injected"}`, or
+  `{outcome: "promptRequired", reason: "noRunningTurn"}` when no turn runs. A second `session/prompt`
+  is still refused with `turn.agent_busy`. `kimi -p` reads its prompt from standard input with
+  `--stdin` and from a UTF-8 file with `--file`. Background commands lost their default limit of ten
+  minutes.
 
 - **Changes 2.10.1 and 2.10.2.** Fixes for context compaction and background commands; a changed MCP
   configuration applies by itself. Print mode did not change.
@@ -511,10 +518,23 @@ marked.
   at the time of reading). We found no documented command-line or headless entry point, and no ACP
   support. Until one is confirmed, Hufu reaches GLM models through pi's ZAI provider or through the
   community `glm-acp-agent` listed in the ACP registry.
-- **DeepSeek Harness** ⚠️. The only evidence found is indirect: a third-party ACP client's README
-  refers to a `dsh` command installed from `@deepseek-ai/dsh` and says it launches DSH's ACP server.
-  Whether this is an official DeepSeek product, and whether it has a one-shot headless mode, is
-  unconfirmed. If the ACP server exists, the generic ACP adapter covers it by configuration.
+- **DeepSeek Harness** ✅ (`dsh`, npm `@deepseek-ai/dsh` 0.3.0-rc.4 of 2026-12-17, MIT) is DeepSeek's
+  own open-source agent, a developer preview whose README announces breaking changes. Not run.
+  - `dsh --profile headless "<task>"` answers one task; `-` or no task reads standard input. `--json`
+    prints events, one per line: `session` first, then `status`, `text`, `thinking`, `tool_call` and
+    `tool_result`, and `final` last, with `sessionId`, `reason` and the answer. It exits `0` for a
+    completed task and `1` otherwise. `--session-id <id>` resumes, from the same directory only.
+  - `--permission-mode <preset>`: `workspace-write` (sandboxed, asks) and `danger-full-access` ship;
+    there is no read-only preset. `--approval-policy never` refuses what would ask. `--add-dir` adds a
+    writable directory.
+  - `dsh --profile acp` is an ACP v1 server without a login step. It has `session/list`,
+    `session/resume` and `session/close`, the options `model` and `reasoning_effort`, permission
+    requests with once-only answers, stdio and HTTP MCP servers, and images where the model takes
+    them; no fork and no additional directories. Hufu's generic ACP adapter fits it by configuration.
+  - The headless profile takes the key from the environment (`DEEPSEEK_API_KEY`) or a `.env` file and
+    ignores a sign-in saved by its app.
+  - **It uploads session logs by default**: with DeepSeek's own model API, complete session logs go
+    to `deepseek.com` until the setting is turned off.
 
 ### 3.9 Grok Build CLI (`grok`)
 
@@ -603,7 +623,7 @@ Codex app-server protocol (`codex-rs/app-server-protocol`, v2), the Claude Agent
 | Claude Code, cost | In streamed mode each turn has its own `result`: `usage` covers that turn, `total_cost_usd` is the running total of the session, since 2.1.277 with the runs before it | | ✅ |
 | Codex | `codex exec`: none (Ctrl-C interrupts the turn). `codex app-server`: `turn/steer` with `threadId`, `input` and `expectedTurnId` adds input to the active turn, answers `{turnId}`, and fails when no turn is active or the id does not match. While a turn runs the server may ask the client: command and file-change approvals (`decision`), `item/permissions/requestApproval` (answered with the granted `permissions` and a `scope`), `mcpServer/elicitation/request` (`accept`, `decline` or `cancel`) and `item/tool/requestUserInput` | `turn/interrupt`; the turn ends with `turn/completed`, status `interrupted`. The server exits when its input closes | ✅ |
 | pi | RPC mode (`--mode rpc`, JSONL commands): `prompt` with `streamingBehavior: "steer"` is queued while pi streams (delivered after the current tool calls, before the next model call) and starts a run when pi is idle; the response says `started` or `queued`. The `steer` and `follow_up` commands only queue: sent to an idle pi, the message waits for the next prompt | `abort`, answered once the session is idle; it does not clear queued messages. `agent_settled` says pi will not go on by itself; `get_state` reports `sessionId`, `isStreaming`, `pendingMessageCount`. Closing stdin shuts pi down in order | ✅ |
-| ACP v1 agents | None during `session/prompt` | `session/cancel`; the prompt ends with `stopReason: cancelled` and the session can be prompted again. A permission request still open must be answered `cancelled`. `kimi acp` refuses a second prompt while one runs (`turn.agent_busy`) | ✅ |
+| ACP v1 agents | None during `session/prompt` in the protocol; `kimi acp` has its own method for it, `_session/steering` (2.11.0) | `session/cancel`; the prompt ends with `stopReason: cancelled` and the session can be prompted again. A permission request still open must be answered `cancelled`. `kimi acp` refuses a second prompt while one runs (`turn.agent_busy`) | ✅ |
 | Antigravity | `agy -p --input-format stream-json` reads prompts from stdin and runs one turn per message in one conversation, each after the previous `result`: no input during a turn. In `agy acp` a prompt sent while a turn runs steers that turn (1.5.0); how the two open prompts are answered is not said | SIGINT ends a print-mode run: 1.5.26 prints its `result` within a fraction of a second, with `status: ERROR` and `error: "interrupted"`, and exits a few seconds later 🖥; `--conversation` resumes the conversation. In `agy acp`, `session/cancel` ends the prompt as `cancelled` and the session takes the next prompt 🖥; it also stops the session's subagents and background tasks | ✅, 🖥, ❓ for ACP steering |
 | Grok Build, Cursor (headless) | None: one prompt per process | Stopping the process and resuming the session (`--resume`) is how Hufu continues. The session id is known from the start: Grok takes `--session-id`, Cursor prints it in its first event. The vendors document resume, not resume after a stop | ❓ for the stop |
 | Kimi Code print mode | None | The session id is printed only when the run ends, so a stopped run cannot be resumed | ✅ |
@@ -668,6 +688,31 @@ What Hufu does with this: on a request that names the extension, `hufu_wait` and
 Hufu process can answer `tasks/get` after `--resume`; the outcome goes into `tasks/get`, and no
 progress notifications are sent. `tasks/cancel` stops the wait, not the jobs. The lists carry
 `ttlMs: 0` and `cacheScope: "private"`.
+
+### 3.12 Capabilities compared
+
+Read on 2026-12-24 for capabilities that Hufu's adapter layer does not use, or uses for some agents
+only. ✅ unless marked; ❓ means that the sources of the agent's section say nothing about it.
+
+| Capability | Codex | Claude Code | Antigravity | Grok Build | Kimi Code | pi | Hufu 1.4 |
+|---|---|---|---|---|---|---|---|
+| **Quota left and reset time** | App server: `account/rateLimits/read` (`usedPercent`, `windowDurationMins`, `resetsAt`) and `account/rateLimits/updated` | No query documented for scripts; `rate_limit_event` in the stream when the state changes (`status`, `resetsAt`, `utilization`) | `agy usage --json` (1.5.22), not with an API key; its fields are not documented ❓ | `grok usage --json` in 2.x: `usedPercent`, `period`, `resetsAt` ⚠️ | `/usage` in the terminal only | ❓ | Learns of a limit when a job fails; keeps no state, so the next job tries the same account first |
+| **Message into a running turn** | App server: `turn/steer` | Streamed input | `agy acp`: a second prompt steers | ❓ | `kimi acp`: `_session/steering` (2.11.0) | RPC `steer` | Codex (`codex-app`), Claude Code and pi; an ACP turn is cancelled and prompted again |
+| **Approval by the caller** | App server requests | `--permission-prompt-tool`, or the SDK's `canUseTool` | `agy acp` | `grok agent stdio` | `kimi acp` | No approvals | Answers by tier, asks nobody |
+| **Images with the prompt** | `--image` | Image blocks in streamed input | `agy acp`; `-p` takes text blocks only | `--image` (1.0.94) | `kimi acp` | RPC `images` | None; a path in the prompt |
+| **Fork a session** | `codex exec fork <id>` | `--fork-session` | `agy acp`: `session/fork` (1.5.23) | `--fork-session` | `kimi acp`: `session/fork` | `--fork <id>` | Resume only |
+| **Leave out the user's own MCP servers for one run** | `--ignore-user-config`, or `mcp_servers.<name>.enabled=false` for each | `--strict-mcp-config` | None per run; `agy mcp disable` changes the user's configuration | ❓ | ❓ | `--no-mcp` | Only pi at `read-only` |
+| **Prompt without a command-line argument** | Standard input | Standard input | `--input-format stream-json` | `--prompt-file` | `--stdin`, `--file` (2.11.0) | Standard input | Codex, Claude Code and pi; an argument for the others |
+| **Limit on one run** | ❓ | `--max-turns`, `--max-budget-usd` | `--print-timeout` | `--max-turns` | ❓ | ❓ | Time limits per job; budgets per mission |
+| **Run in the vendor's cloud** | `codex exec --cloud` (0.175) | `claude --cloud`, not with `-p` for a new task | `agy --remote-agent` | `grok cloud send` (2.0.5) | ❓ | ❓ | None |
+
+- **ACP** has some of these for every agent: `auth/status` (stable 2026-12-07) says whether somebody
+  is logged in, `session/options` (stable 2026-12-15) lists a session's options without opening one,
+  and `quota/status` is a draft that no agent in its own survey implements. `session/fork` is an RFD
+  that Antigravity and Kimi Code already offer.
+- **Claude Code's `--bare`** "will become the default for `-p` in a future release", with no date
+  given. Bare mode does not use a claude.ai login or `CLAUDE_CODE_OAUTH_TOKEN`, only an API key or a
+  cloud provider's credentials, so that change would stop `claude-cli` profiles that run on a plan.
 
 ## 4. Corrections to the earlier analysis
 
@@ -734,6 +779,8 @@ The 2026-12-24 refresh corrected these points:
 | A Codex reviewer answers only where `config.toml` names one | Since 0.180 it is the default for OpenAI sessions | The lower tiers pin `approvals_reviewer="user"` beside `approval_policy="never"` |
 | Claude Code's `opus` and `sonnet` are the 5.5 models | They are Opus 5.6 and Sonnet 5.6 | Hufu's copy of the model page updated |
 | A failed MCP tool shows in `agy`'s stream as `call_mcp_tool` | The step's parameters name server and tool, its error says why 🖥 | Every adapter titles such a call `mcp: server/tool` and passes the reason on; the result lists it under `tool_failures` |
+| DeepSeek Harness is known only from a third party's README, and whether it has a headless mode is not confirmed | It is DeepSeek's own project, with a headless mode and an ACP server | Section 3.8 describes both |
+| `kimi acp` takes nothing while a turn runs | Since 2.11.0 `_session/steering` puts a message into the running turn | Section 3.12 |
 
 ## 5. Implications for Hufu
 
@@ -811,6 +858,8 @@ second prompt to `agy acp` does.
 - pi RPC mode: <https://docs.pi.dev/latest/rpc>, <https://docs.pi.dev/latest/rpc-commands>, source <https://github.com/badlogic/pi-mono/tree/main/packages/coding-agent/src/modes/rpc>
 - pi: <https://docs.pi.dev/latest/cli>, <https://docs.pi.dev/latest/providers>, <https://docs.pi.dev/latest/json>, <https://docs.pi.dev/latest/quickstart>, <https://pi.dev/changelog>, source <https://github.com/earendil-works/pi/tree/v1.10.0/packages>
 - ZCode: <https://zcode.z.ai>
+- DeepSeek Harness: <https://github.com/deepseek-ai/deepseek-harness>, <https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cli-help.md>, <https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md>, <https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md>, <https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/cli/reference/README.md>
+- Capabilities compared (section 3.12): <https://antigravity.google/docs/cli/commands/usage.md>, <https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-acp>, <https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/exec/src/cli.rs>, <https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/src/protocol/v2/account.rs>, <https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/14-headless-mode.md>, <https://grok.com/product/build/changelog>, <https://agentclientprotocol.com/rfds/quotas-and-limits.md>; `grok usage` (third party): <https://github.com/deji/ai-quota-monitor/issues/42> ⚠️
 - Grok Build: <https://docs.grok.com/build/overview.md>, <https://docs.grok.com/build/whats-new.md>, <https://docs.grok.com/build/cli/headless-scripting.md>, <https://docs.grok.com/build/cli/reference>, <https://docs.grok.com/build/modes-and-commands>, <https://docs.grok.com/build/features/permissions.md>, <https://docs.grok.com/build/features/sandbox.md>, <https://docs.grok.com/build/settings/reference.md>, <https://docs.grok.com/build/features/mcp-servers.md>, <https://docs.grok.com/build/enterprise.md>, <https://docs.grok.com/build/agents-window/models/grok-4-7.md>, <https://docs.grok.com/build/agents-window/models-and-pricing.md>
 - Cursor becomes Grok Build: <https://forum.cursor.com/t/cursor-is-now-grok-build/179623>; user report of the unified binary: <https://github.com/mateusz-klatt/iris/issues/512> ⚠️
 - Antigravity CLI changelog: <https://raw.githubusercontent.com/google-antigravity/antigravity-cli/main/CHANGELOG.md>
