@@ -244,6 +244,19 @@ $ hufu setup --agent generic --print
 
 The `command` is the full path of the installed program, so the host finds it whatever its `PATH`.
 
+**The Hufu skill for the other hosts.** The skill teaches an agent when to hand work off, how to write
+the task and how to judge the result. `hufu setup` writes it for Claude Code only. Codex, Grok Build,
+Kimi Code and the Antigravity CLI all read `~/.agents/skills`, so one copy serves them. Offer it, and
+write it when the user agrees:
+
+```bash
+mkdir -p ~/.agents/skills/hufu
+curl -fsSL https://raw.githubusercontent.com/kverona-ai/hufu/main/src/integrations/claude-code/SKILL.md \
+    -o ~/.agents/skills/hufu/SKILL.md
+```
+
+The Windows command and other hosts are in the [user guide](user-guide.md#the-hufu-skill).
+
 **A restart is needed.** A host reads its MCP servers when a session starts. You will not see the
 `hufu_*` tools in the session that ran the installer. Tell the user to restart their agent, or to
 open a new session. Until then, do the rest of the configuration with the `hufu` command line,
@@ -378,7 +391,10 @@ End with a short report that covers:
 - whether the daemon is running;
 - what is left for the user: logins, variables to export, the `PATH` line if one was printed, and
   **restarting their agent** so that the `hufu_*` tools appear;
-- how to undo it: see [section 10](#10-upgrade-and-uninstall).
+- how to undo it: see [section 10](#10-upgrade-and-uninstall);
+- one or two things to try after the restart, with the names of agents that are logged in, for
+  example "Have Codex review src/auth and tell me what it finds" or "How much of my Codex plan is
+  left?". More are in the [user guide](user-guide.md#what-to-say-and-the-call-it-becomes).
 
 ## 9. Environment variables
 
@@ -410,7 +426,7 @@ needs under `env`, and Hufu passes those through from the shell that runs it.
 |---|---|
 | See whether a newer release exists | `hufu --json update --check`: read `current`, `latest` and `update_available`. Nothing is changed |
 | Upgrade | `hufu --json update`. Running jobs keep the program they started with |
-| Uninstall | `hufu setup --remove`, `hufu daemon stop`, delete the `hufu` program, then delete `~/.hufu` |
+| Uninstall | `hufu setup --remove`, `hufu daemon stop`, delete the `hufu` program, then delete `~/.hufu`. A skill copied to `~/.agents/skills/hufu` is deleted by hand |
 
 `hufu update` downloads the newest release, checks its SHA-256 sum, makes sure the new program
 starts, replaces the old one, restarts the daemon if one was running and runs `hufu doctor`. It
@@ -423,7 +439,8 @@ there is no release to download. Then:
 - tell the user to **restart their agent**: its MCP server is still the old program until then;
 - where Claude Code has Hufu connected, run `hufu --json setup --agent claude` (add `--project`
   for a skill installed in a project): `hufu update` does not rewrite the Hufu skill, and this
-  brings it up to date;
+  brings it up to date. A copy in `~/.agents/skills/hufu` is brought up to date by copying it again
+  ([section 5](#5-connect-the-host-agents));
 - if the command is not there (`unrecognized subcommand 'update'`), the installed Hufu is older
   than this command: run the install command from [section 3](#3-install-and-set-up) again, then
   `hufu doctor`.

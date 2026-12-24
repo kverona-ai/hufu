@@ -166,9 +166,11 @@ other servers stay, and the original is copied once to `<file>.hufu-bak`. Each a
 configuration variable (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `CURSOR_CONFIG_DIR`, `KIMI_CODE_HOME`)
 is honoured.
 
-The Claude Code skill and a snippet for `CLAUDE.md` are in `src/integrations/claude-code/`. Both
+The Hufu skill and a snippet for an instructions file are in `src/integrations/claude-code/`. Both
 tell the host to submit in the background, keep working, and fetch compact results, so the host's
-context stays small.
+context stays small. `hufu setup` installs the skill for Claude Code; Codex, Grok Build, Kimi Code and
+the Antigravity CLI load it from `~/.agents/skills/hufu/`, see
+[the Hufu skill](../guide/user-guide.md#the-hufu-skill).
 
 ### Scripts and CI
 

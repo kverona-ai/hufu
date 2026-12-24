@@ -1132,4 +1132,40 @@ mod tests {
         assert_eq!(names(true), ["computer_use"]);
         assert!(names(false).contains(&"hufu_submit") && !names(false).contains(&"computer_use"));
     }
+
+    /// The skill tells agents what to call, so it may name nothing that is not there.
+    #[test]
+    fn the_skill_names_only_tools_and_arguments_that_exist() {
+        let skill = setup::CLAUDE_SKILL;
+        let known = names(false);
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let named: Vec<&str> = skill.split(|c| !word(c)).filter(|w| w.starts_with("hufu_") && *w != "hufu_").collect();
+        assert!(named.len() > 20, "the skill should lead with the MCP tools");
+        for tool in named {
+            assert!(known.contains(&tool), "the skill names `{tool}`, which is no tool");
+        }
+        let submit = submit_schema();
+        for argument in [
+            "agent",
+            "cwd",
+            "prompt",
+            "permission",
+            "isolation",
+            "acceptance",
+            "model",
+            "effort",
+            "images",
+            "add_dirs",
+            "approvals",
+            "own_mcp",
+            "output_schema",
+            "timeout",
+            "dry_run",
+            "depends_on",
+            "computer_use_apps",
+        ] {
+            assert!(skill.contains(argument), "the skill does not explain `{argument}`");
+            assert!(submit["properties"].get(argument).is_some(), "hufu_submit has no `{argument}`");
+        }
+    }
 }

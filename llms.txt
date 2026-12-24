@@ -34,7 +34,7 @@ with `approvals: ask` can wait for a yes or no: `hufu_wait` returns with the que
 
 - [User guide](https://raw.githubusercontent.com/kverona-ai/hufu/main/doc/guide/user-guide.md): every command, the configuration reference, the MCP tools, exit codes
 - [Sample configuration](https://raw.githubusercontent.com/kverona-ai/hufu/main/doc/examples/config.yaml): a complete, commented `config.yaml`
-- [Claude Code skill](https://raw.githubusercontent.com/kverona-ai/hufu/main/src/integrations/claude-code/SKILL.md): when and how a host agent delegates through Hufu
+- [Hufu skill](https://raw.githubusercontent.com/kverona-ai/hufu/main/src/integrations/claude-code/SKILL.md): for any agent that hands work off through Hufu: when to dispatch, how to write the task, how to follow, correct, check and collect it, what to do when it fails
 
 ## Optional
 

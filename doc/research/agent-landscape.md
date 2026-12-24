@@ -718,6 +718,24 @@ all. The last column says what Hufu does since then. ✅ unless marked; ❓ mean
   most real jobs have run. The streamed way was tried with 1.6.4 on 2026-12-24: it answers a prompt of
   130,000 characters, as long as `-p` is not given as well 🖥.
 
+### 3.13 Where agents load skills from
+
+A skill is a directory with a `SKILL.md`. Read in the vendors' documentation on 2026-12-24, not tried:
+
+| Agent | User-wide | In a project |
+|---|---|---|
+| Claude Code | `~/.claude/skills` | `.claude/skills` |
+| Codex | `~/.agents/skills` | `.agents/skills` |
+| Grok Build | `~/.grok/skills`, `~/.agents/skills` | `.grok/skills` |
+| Kimi Code | `~/.kimi-code/skills`, `~/.agents/skills` | `.kimi-code/skills`, `.agents/skills` |
+| Antigravity CLI | `~/.gemini/config/skills`, `~/.agents/skills` | `.agents/skills` |
+
+So one copy of Hufu's skill in `~/.agents/skills/hufu` reaches every host but Claude Code, for which
+`hufu setup` writes its own. Sources: [Codex](https://learn.chatgpt.com/docs/build-skills.md),
+[Grok Build](https://docs.grok.com/build/features/skills-plugins-marketplaces.md),
+[Kimi Code](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/skills.html),
+[Antigravity](https://antigravity.google/docs/skills.md).
+
 ## 4. Corrections to the earlier analysis
 
 The project was scoped from an earlier conversation. Checking it against primary sources changed
