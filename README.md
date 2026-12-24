@@ -9,7 +9,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-d9931f"></a>
   <a href="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="Release: 1.4.0" src="https://img.shields.io/badge/release-1.4.0-2e7d32"></a>
+  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="Release: 1.5.0" src="https://img.shields.io/badge/release-1.5.0-2e7d32"></a>
   <a href="doc/deployment/deployment.md"><img alt="Linux, macOS, Windows" src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-4b6bfb"></a>
   <a href="doc/adr/0007-implement-in-rust.md"><img alt="Written in Rust" src="https://img.shields.io/badge/built%20with-Rust-b7410e"></a>
   <a href="https://github.com/kverona-ai/hufu/issues"><img alt="Issues welcome" src="https://img.shields.io/badge/issues-welcome-8e44ad"></a>
@@ -22,7 +22,7 @@ act as the advisor that plans and reviews, and so can the agent you are talking 
 cannot start itself, such as Claude Desktop. Any other agent can be dispatched to do the work. One
 task spec, one set of commands and one result format, whichever agents are on either side.
 
-Hufu 1.4 drives Codex, Claude Code, Antigravity, Grok Build (which Cursor became on 30 November
+Hufu 1.5 drives Codex, Claude Code, Antigravity, Grok Build (which Cursor became on 30 November
 2026), Kimi Code, pi (and through it OpenRouter, DeepSeek, Z.ai and other model APIs) and any agent that speaks the Agent Client Protocol. It runs on Linux, macOS and Windows as
 one self-contained program, every release comes with prebuilt binaries for six platforms, and it is
 in use on the maintainer's own Mac, dispatching to real, logged-in agents.
@@ -266,7 +266,7 @@ The changes of that day were tried on real tasks with the installed Codex and An
 Claude Code and Grok Build 1.x only the flags and the login check were tried, and Kimi Code, pi and
 Grok Build 2.x were read, not run. Before these changes every adapter had been verified
 against the real, logged-in agent on the maintainer's own Mac.
-What came after 1.4.0 (usage limits, images, forks, approvals) follows their documentation and public
+What is new in 1.5.0 (usage limits, images, forks, approvals) follows their documentation and public
 source as of 24 December 2026 and is tested against fakes of the agents. Of it, Codex (usage limits, an
 image, a fork, a refused approval) and Antigravity (usage limits) were also tried for real that day.
 What each agent supports, and the evidence for it, is recorded in the [agent
@@ -781,6 +781,7 @@ and when it goes: [storage](doc/technical/storage.md).
 | **1.2.0** | Talk to a running job (`hufu send`, `hufu_send`), with input into the running agent for Claude Code, pi, Codex's app server and ACP; a set lifetime for every job and every file Hufu writes | ✅ Released |
 | **1.3.0** | Outcomes reach your agent: a wait returns with the first job that ends and the end of its answer, long answers keep their conclusion, and Claude Code runs waits as background tasks | ✅ Released |
 | **1.4.0** | Codex loads Hufu's MCP server again, a `cursor` profile runs Grok Build once Cursor's old CLI is gone, every adapter on its agent's current release; jobs below `full-access` get further on their own, and MCP tool calls run side by side | ✅ Released |
+| **1.5.0** | What is left of each account (`hufu usage`), a job that asks before it goes beyond its tier (`approvals: ask`), images with a task, follow-ups in a copy of the session; failed tool calls say why, waiting jobs start in order, and an idle daemon uses far less CPU | ✅ Released |
 
 Details: [doc/roadmap.md](doc/roadmap.md).
 

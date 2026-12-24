@@ -9,7 +9,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="许可证：Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-d9931f"></a>
   <a href="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/kverona-ai/hufu/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="版本：1.4.0" src="https://img.shields.io/badge/release-1.4.0-2e7d32"></a>
+  <a href="https://github.com/kverona-ai/hufu/releases/latest"><img alt="版本：1.5.0" src="https://img.shields.io/badge/release-1.5.0-2e7d32"></a>
   <a href="doc/deployment/deployment.md"><img alt="Linux、macOS、Windows" src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-4b6bfb"></a>
   <a href="doc/adr/0007-implement-in-rust.md"><img alt="使用 Rust 编写" src="https://img.shields.io/badge/built%20with-Rust-b7410e"></a>
   <a href="https://github.com/kverona-ai/hufu/issues"><img alt="欢迎提 issue" src="https://img.shields.io/badge/issues-welcome-8e44ad"></a>
@@ -21,7 +21,7 @@
 advisor，正在和你对话的 Agent 也可以，哪怕虎符自己启动不了它，比如 Claude Desktop。任意其他 Agent
 都可以被派去执行任务。无论两端是哪些 Agent，用的都是同一份任务规格、同一组命令和同一种结果格式。
 
-虎符 1.4 可以驱动 Codex、Claude Code、Antigravity、Grok Build（Cursor 已于 2026 年
+虎符 1.5 可以驱动 Codex、Claude Code、Antigravity、Grok Build（Cursor 已于 2026 年
 11 月 30 日并入）、Kimi Code、pi（以及通过 pi 接入的 OpenRouter、DeepSeek、Z.ai 等模型 API），以及任何
 支持 Agent Client Protocol 的 Agent。它在 Linux、macOS、Windows 上都是一个自包含的程序，每个版本都
 带有六个平台的预编译程序。维护者已经在自己的 Mac 上实际使用虎符，调度真实登录的 Agent。
@@ -255,7 +255,7 @@ capabilities:
 Antigravity 上用真实任务试过；Claude Code 和 Grok Build 1.x 只试了参数和登录检查；Kimi Code、pi 和
 Grok Build 2.x 只读了资料，没有实际运行。在这些改动之前，维护者在自己的 Mac 上用真实登录的 Agent
 把每个适配器都验证过。
-1.4.0 之后新增的部分（剩余额度、图片、会话分叉、审批）以 2026 年 12 月 24 日各 Agent 的文档和公开源码为准，用模拟的 Agent 测试；
+1.5.0 新增的部分（剩余额度、图片、会话分叉、审批）以 2026 年 12 月 24 日各 Agent 的文档和公开源码为准，用模拟的 Agent 测试；
 其中 Codex 的剩余额度、图片、会话分叉和审批（拒绝），以及 Antigravity 的剩余额度，当天也在真实 Agent 上试过。
 每个 Agent 支持什么、依据是什么，记录在[Agent 调研](doc/research/agent-landscape.md)里。
 
@@ -721,6 +721,7 @@ $ hufu prune --raw-older-than 0s          # 立即删除已结束作业的 Agent
 | **1.2.0** | 作业运行中插话（`hufu send`、`hufu_send`），Claude Code、pi、Codex app server 和 ACP 直接把消息送进运行中的 Agent；每个作业、虎符写下的每个文件都有明确的寿命 | ✅ 已发布 |
 | **1.3.0** | 结果及时送到你的 Agent：等待在第一个作业结束时就带着它回复的结尾返回，长回复保住结论，Claude Code 把等待当作后台任务运行 | ✅ 已发布 |
 | **1.4.0** | Codex 又能加载虎符的 MCP 服务，Cursor 旧版 CLI 不在时 `cursor` profile 改用 Grok Build 运行，适配器全部跟上各 Agent 的当前版本；`full-access` 以下的作业能自己走得更远，MCP 工具调用并行处理 | ✅ 已发布 |
+| **1.5.0** | 查看各账号剩余额度（`hufu usage`），作业做权限之外的事之前先问你（`approvals: ask`），任务可以带图片，在会话副本里继续；工具调用失败会说明原因，排队的作业按顺序启动，空闲的守护进程占用的 CPU 大幅减少 | ✅ 已发布 |
 
 详见 [doc/roadmap.md](doc/roadmap.md)。
 
