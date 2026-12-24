@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Describes Hufu 1.5 as implemented. Releases are published with prebuilt binaries; 1.0.0 was the first stable one, after the pre-release `v0.1.0-alpha.1`, and 1.5.0 is the current one. The install scripts and `hufu update` download the latest release and build from source only when no binary fits |
+| **Status** | Describes Hufu 1.5 as implemented. Releases are published with prebuilt binaries; 1.0.0 was the first stable one, after the pre-release `v0.1.0-alpha.1`, and 1.5.1 is the current one. The install scripts and `hufu update` download the latest release and build from source only when no binary fits |
 | **Last updated** | 2026-12-09 (1.3.0: a wait brings the first job that ends with the end of its answer, waits run as background tasks for Claude Code, `hufu setup` brings the Claude Code skill up to date after an update; 2026-12-08, 1.2.1: fixes from running Antigravity with messages, ACP usage, earlier release texts kept in step; 1.2.0: talking to a running job, a set lifetime for every file Hufu writes; 1.1.3: the caller can be a mission's advisor; 1.1.2: old worktrees are cleaned up on their own, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed) |
 | **Related** | [Agent install guide](../guide/agent-install.md), [User guide](../guide/user-guide.md), [Architecture](../architecture/architecture.md), [Cloud environment](cloud-environment.md), [Roadmap](../roadmap.md) |
 
@@ -168,9 +168,9 @@ is honoured.
 
 The Hufu skill and a snippet for an instructions file are in `src/integrations/claude-code/`. Both
 tell the host to submit in the background, keep working, and fetch compact results, so the host's
-context stays small. `hufu setup` installs the skill for Claude Code; Codex, Grok Build, Kimi Code and
-the Antigravity CLI load it from `~/.agents/skills/hufu/`, see
-[the Hufu skill](../guide/user-guide.md#the-hufu-skill).
+context stays small. `hufu setup` installs the skill for Claude Code in its own directory, and for Codex,
+Grok Build, Kimi Code and Antigravity once in `~/.agents/skills/hufu/` (`.agents/skills/hufu/` with
+`--project`), see [the Hufu skill](../guide/user-guide.md#the-hufu-skill).
 
 ### Scripts and CI
 
@@ -238,8 +238,8 @@ Hufu does not install these units itself.
   installed Hufu. It never asks for more rights.
 - Agents that have Hufu connected keep their old MCP server until they are restarted. Such a
   server still starts jobs, and those jobs run with the new program.
-- It does not rewrite the Claude Code skill that `hufu setup` installed. `hufu setup --agent claude`
-  (with `--project` for a project's copy) brings it up to date.
+- It does not rewrite the Hufu skill that `hufu setup` installed. `hufu setup` (with `--project` for a
+  project's copy) brings it up to date, and `hufu doctor`, which ends every update, says when that is due.
 - A mirror for `HUFU_DOWNLOAD_BASE` holds the files of one release side by side:
   `hufu-manifest.json`, the six archives and, for the install scripts, their `.sha256` files.
   `hufu update` also accepts a local directory there.

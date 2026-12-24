@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | M0 to M5 are implemented, the adapters follow each agent's documentation as of 2026-12-24, and Hufu 1.5.0 is the current stable release (1.0.0 was the first). Before the changes of 1.4.0 every adapter had been verified by the maintainer against the real, logged-in agents on their own Mac; of those changes, Codex and Antigravity were run on real tasks, and section 1.4.0 says what was tried of the others; section 1.5.0 says the same of its own changes |
-| **Last updated** | 2026-12-24 (1.5.0: usage limits, `approvals: ask`, images, forks, jobs without the agent's own MCP servers, failed tool calls that say why, submission order without the daemon, raw output kept for 7 days); 2026-12-16 (1.4.0: Codex 0.173 and later load the MCP server again, a plain `cursor` profile runs Grok Build, every adapter on its agent's current release, headless runs below `full-access`, more directories per job, MCP tool calls side by side, an agent's own rules in `hufu doctor`); 2026-12-09 (1.3.0: outcomes reach the caller: a wait returns with the first job that ends and the end of its answer, results keep the end of long answers, waits run as background tasks for Claude Code; 2026-12-08, 1.2.1: fixes for messages to a running job after a check against every agent's newest documentation and a run with the real Antigravity; 1.2.0: talking to a running job, `codex-app`, a set lifetime for every file; 1.1.3: the caller as advisor, for hosts such as Claude Desktop; 2026-12-07, 1.1: Grok Build adapter after Cursor's merge into it, Codex approvals pinned, Fable 5.2, ACP speed option; every adapter verified against the real agents) |
+| **Status** | M0 to M5 are implemented, the adapters follow each agent's documentation as of 2026-12-24, and Hufu 1.5.1 is the current stable release (1.0.0 was the first). Before the changes of 1.4.0 every adapter had been verified by the maintainer against the real, logged-in agents on their own Mac; of those changes, Codex and Antigravity were run on real tasks, and section 1.4.0 says what was tried of the others; section 1.5.0 says the same of its own changes |
+| **Last updated** | 2026-12-24 (1.5.1: the Hufu skill rewritten and installed for every host that loads skills); 2026-12-24 (1.5.0: usage limits, `approvals: ask`, images, forks, jobs without the agent's own MCP servers, failed tool calls that say why, submission order without the daemon, raw output kept for 7 days); 2026-12-16 (1.4.0: Codex 0.173 and later load the MCP server again, a plain `cursor` profile runs Grok Build, every adapter on its agent's current release, headless runs below `full-access`, more directories per job, MCP tool calls side by side, an agent's own rules in `hufu doctor`); 2026-12-09 (1.3.0: outcomes reach the caller: a wait returns with the first job that ends and the end of its answer, results keep the end of long answers, waits run as background tasks for Claude Code; 2026-12-08, 1.2.1: fixes for messages to a running job after a check against every agent's newest documentation and a run with the real Antigravity; 1.2.0: talking to a running job, `codex-app`, a set lifetime for every file; 1.1.3: the caller as advisor, for hosts such as Claude Desktop; 2026-12-07, 1.1: Grok Build adapter after Cursor's merge into it, Codex approvals pinned, Fable 5.2, ACP speed option; every adapter verified against the real agents) |
 | **Related** | [Requirements](requirements/requirements.md), [Architecture](architecture/architecture.md), [User guide](guide/user-guide.md) |
 
 The milestones were planned so that each would be useful on its own. The project owner then asked
@@ -267,6 +267,17 @@ in the [agent landscape, section 3.12](research/agent-landscape.md#312-capabilit
 written from the agents' documentation and public source and are tested against fake agents. On
 2026-12-24 Codex was also run for real with an image, a fork, a refused approval and its usage limits,
 and Antigravity with its usage limits.
+
+## 1.5.1. The Hufu skill for every host
+
+**State: released.**
+
+| Delivered | Notes |
+|---|---|
+| The skill that teaches agents to use Hufu, rewritten as a workflow: choose who, submit, follow, collect and judge | How to write the task, what a worktree leaves out, what to do for each failure `reason`. A test checks that it names only tools and arguments that exist |
+| `hufu setup` installs it for Codex, Grok Build, Kimi Code and Antigravity too, once in `~/.agents/skills` | FR-64. Before, only Claude Code got it. The directories come from the agents' documentation, see the [agent landscape](research/agent-landscape.md#313-where-agents-load-skills-from) |
+| `hufu doctor`, and so the end of `hufu update`, names the agents whose copy is missing or from another version | |
+| READMEs and guides: what to say to your agent, how to read a result, how to bring worktree work back | |
 
 ## Later
 

@@ -376,7 +376,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "hufu_setup",
         title: "Register Hufu with agents",
-        description: "Registers this MCP server with other agents (claude, codex, grok, cursor, kimi, agy) so that they can dispatch through Hufu too. Without `agents`, every agent found on this machine. `print` shows what would be written.",
+        description: "Registers this MCP server with other agents (claude, codex, grok, cursor, kimi, agy) so that they can dispatch through Hufu too, and installs the Hufu skill for all of them but cursor. Run it again after an update to bring the skill up to date. Without `agents`, every agent found on this machine. `print` shows what would be written.",
         schema: || {
             obj(
                 json!({"agents": {"type": "array", "items": {"type": "string"}}, "remove": {"type": "boolean"}, "print": {"type": "boolean"}}),
@@ -1136,7 +1136,7 @@ mod tests {
     /// The skill tells agents what to call, so it may name nothing that is not there.
     #[test]
     fn the_skill_names_only_tools_and_arguments_that_exist() {
-        let skill = setup::CLAUDE_SKILL;
+        let skill = setup::SKILL;
         let known = names(false);
         let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
         let named: Vec<&str> = skill.split(|c| !word(c)).filter(|w| w.starts_with("hufu_") && *w != "hufu_").collect();

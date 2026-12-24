@@ -726,13 +726,15 @@ A skill is a directory with a `SKILL.md`. Read in the vendors' documentation on 
 |---|---|---|
 | Claude Code | `~/.claude/skills` | `.claude/skills` |
 | Codex | `~/.agents/skills` | `.agents/skills` |
-| Grok Build | `~/.grok/skills`, `~/.agents/skills` | `.grok/skills` |
+| Grok Build | `~/.grok/skills`, `~/.agents/skills`, `~/.claude/skills` | `.grok/skills`, `.agents/skills`, `.claude/skills` |
 | Kimi Code | `~/.kimi-code/skills`, `~/.agents/skills` | `.kimi-code/skills`, `.agents/skills` |
 | Antigravity CLI | `~/.gemini/config/skills`, `~/.agents/skills` | `.agents/skills` |
 
-So one copy of Hufu's skill in `~/.agents/skills/hufu` reaches every host but Claude Code, for which
-`hufu setup` writes its own. Sources: [Codex](https://learn.chatgpt.com/docs/build-skills.md),
-[Grok Build](https://docs.grok.com/build/features/skills-plugins-marketplaces.md),
+So one copy of Hufu's skill in `~/.agents/skills/hufu` reaches every host but Claude Code, and
+`hufu setup` writes these two. Where both exist Grok Build finds the same text twice; its documentation
+does not say how it treats that. Sources: [Codex](https://learn.chatgpt.com/docs/build-skills.md),
+[Grok Build](https://docs.grok.com/build/features/skills-plugins-marketplaces.md) (its project and
+Claude Code directories from a [description of its source](https://deepwiki.com/xai-org/grok-build/4.2-skills-and-plugins)),
 [Kimi Code](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/skills.html),
 [Antigravity](https://antigravity.google/docs/skills.md).
 

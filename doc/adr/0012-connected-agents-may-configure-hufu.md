@@ -21,7 +21,8 @@ Letting an agent edit it is a real grant of power, so it needed a decision rathe
    It is safe to repeat.
 2. **`hufu setup` writes into other agents' settings**, but only the one entry that registers the
    `hufu` MCP server: in place, leaving everything else alone, with a one-time backup, a preview
-   (`--print`) and a way back (`--remove`). Where an agent has its own command for this, Hufu uses
+   (`--print`) and a way back (`--remove`). Beside that it writes one file of Hufu's own, the skill
+   that teaches the agent to use it, where the agent looks for skills. Where an agent has its own command for this, Hufu uses
    that command instead of editing the file.
 3. **The MCP server exposes configuration tools** next to the dispatch tools: read and set any
    key, add and remove profiles and pools, write the first configuration, register with hosts.

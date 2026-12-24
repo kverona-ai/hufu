@@ -266,8 +266,121 @@ fn mcp_toml(host: &str, path: &Path, opts: &SetupOptions) -> SetupAction {
     }
 }
 
-/// The skill that teaches Claude Code when and how to delegate through Hufu.
-pub const CLAUDE_SKILL: &str = include_str!("../../../integrations/claude-code/SKILL.md");
+/// The skill that teaches an agent when and how to delegate through Hufu.
+pub const SKILL: &str = include_str!("../../../integrations/claude-code/SKILL.md");
+
+/// Hosts that load skills from `.agents/skills`, in the user's home directory and in a project:
+/// one copy serves all of them. Claude Code has a directory of its own.
+const SHARED_SKILL_HOSTS: &[&str] = &["codex", "grok", "kimi", "agy"];
+
+/// `skills/hufu/SKILL.md` under a directory that holds an agent's skills.
+fn skill_path(dir: &Path) -> PathBuf {
+    dir.join("skills").join("hufu").join("SKILL.md")
+}
+
+fn is_current_skill(path: &Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|text| text == SKILL)
+}
+
+/// Writes or removes one copy of the skill.
+fn skill_file(host: String, path: &Path, opts: &SetupOptions) -> SetupAction {
+    let (action, detail) = if opts.print {
+        (
+            "manual",
+            if opts.remove { "the Hufu skill here would be removed" } else { "the Hufu skill would be written here" },
+        )
+    } else if opts.remove {
+        let removed = std::fs::remove_file(path);
+        if let Some(dir) = path.parent() {
+            // Only when it is empty: what else is in there is not Hufu's.
+            let _ = std::fs::remove_dir(dir);
+        }
+        match removed {
+            Ok(()) => ("removed", "the Hufu skill"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => ("absent", "the Hufu skill"),
+            Err(_) => ("failed", "the Hufu skill could not be removed"),
+        }
+    } else if is_current_skill(path) {
+        ("unchanged", "the Hufu skill is up to date")
+    } else {
+        let written = path.parent().map(std::fs::create_dir_all).transpose().is_ok()
+            && store::write_user_file(path, SKILL.as_bytes()).is_ok();
+        (
+            if written { "registered" } else { "failed" },
+            "the Hufu skill, which tells the agent when and how to delegate",
+        )
+    };
+    SetupAction { host, action, path: Some(path.display().to_string()), detail: detail.into() }
+}
+
+/// Whether Hufu's MCP server is in a host's user-wide settings.
+fn is_registered(host: &str) -> bool {
+    let read = |file: &str| host_dir(host).and_then(|dir| std::fs::read_to_string(dir.join(file)).ok());
+    match host {
+        "codex" | "grok" => {
+            read("config.toml").is_some_and(|text| text.lines().any(|l| l.trim().starts_with("[mcp_servers.hufu]")))
+        }
+        _ => read(mcp_json_name(host))
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .is_some_and(|doc| doc.pointer("/mcpServers/hufu").is_some()),
+    }
+}
+
+fn mcp_json_name(host: &str) -> &'static str {
+    if host == "agy" { "mcp_config.json" } else { "mcp.json" }
+}
+
+/// The one copy of the skill for the hosts in `hosts` that read `.agents/skills`. It is removed
+/// once no other host that reads it has Hufu registered.
+fn shared_skill(hosts: &[String], opts: &SetupOptions) -> Option<SetupAction> {
+    let named = |h: &&str| hosts.iter().any(|x| x == *h);
+    let users: Vec<&str> = SHARED_SKILL_HOSTS.iter().copied().filter(|h| named(h)).collect();
+    if users.is_empty() {
+        return None;
+    }
+    let host = users.join(", ");
+    let Some(root) = opts.project.clone().or_else(proc::home_dir) else {
+        return Some(SetupAction {
+            host,
+            action: "failed",
+            path: None,
+            detail: "cannot find the home directory".into(),
+        });
+    };
+    let path = skill_path(&root.join(".agents"));
+    // A project has no registration of its own for these hosts to look at, so there it just goes.
+    if opts.remove && opts.project.is_none() && path.exists() {
+        let others: Vec<&str> = SHARED_SKILL_HOSTS.iter().copied().filter(|h| !named(h) && is_registered(h)).collect();
+        if !others.is_empty() {
+            return Some(SetupAction {
+                host,
+                action: "unchanged",
+                path: Some(path.display().to_string()),
+                detail: format!("the Hufu skill stays: {} still uses it", others.join(", ")),
+            });
+        }
+    }
+    Some(skill_file(host, &path, opts))
+}
+
+/// Hosts that have Hufu registered but not this version's skill, for `hufu doctor`. Only this
+/// user's own copies are looked at, not those in projects. Claude Code's registration is in a file
+/// of its own that Hufu does not read, so a copy of the skill stands for it.
+pub fn hosts_without_current_skill() -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if let Some(path) = host_dir("claude").map(|d| skill_path(&d))
+        && path.exists()
+        && !is_current_skill(&path)
+    {
+        out.push("claude");
+    }
+    if let Some(home) = proc::home_dir()
+        && !is_current_skill(&skill_path(&home.join(".agents")))
+    {
+        out.extend(SHARED_SKILL_HOSTS.iter().copied().filter(|h| is_registered(h)));
+    }
+    out
+}
 
 fn claude(opts: &SetupOptions) -> Vec<SetupAction> {
     let host = "claude".to_string();
@@ -348,47 +461,13 @@ fn claude(opts: &SetupOptions) -> Vec<SetupAction> {
         None => host_dir("claude"),
     };
     if let Some(dir) = dir {
-        let path = dir.join("skills").join("hufu").join("SKILL.md");
-        let shown = Some(path.display().to_string());
-        if opts.print {
-            out.push(SetupAction {
-                host,
-                action: "manual",
-                path: shown,
-                detail: "the Hufu skill would be written here".into(),
-            });
-        } else if opts.remove {
-            let existed = path.exists();
-            let _ = std::fs::remove_file(&path);
-            let _ = std::fs::remove_dir(path.parent().unwrap_or(&dir));
-            out.push(SetupAction {
-                host,
-                action: if existed { "removed" } else { "absent" },
-                path: shown,
-                detail: "the Hufu skill".into(),
-            });
-        } else if std::fs::read_to_string(&path).map(|t| t == CLAUDE_SKILL).unwrap_or(false) {
-            out.push(SetupAction {
-                host,
-                action: "unchanged",
-                path: shown,
-                detail: "the Hufu skill is up to date".into(),
-            });
-        } else {
-            let written = path.parent().map(std::fs::create_dir_all).transpose().is_ok()
-                && store::write_atomic(&path, CLAUDE_SKILL.as_bytes()).is_ok();
-            out.push(SetupAction {
-                host,
-                action: if written { "registered" } else { "failed" },
-                path: shown,
-                detail: "the Hufu skill, which tells Claude Code when to delegate".into(),
-            });
-        }
+        out.push(skill_file(host, &skill_path(&dir), opts));
     }
     out
 }
 
-/// Registers (or removes) Hufu's MCP server with the named hosts.
+/// Registers (or removes) Hufu's MCP server with the named hosts, and installs the Hufu skill for
+/// those that load skills.
 pub fn setup(hosts: &[String], opts: &SetupOptions) -> Vec<SetupAction> {
     let mut out = Vec::new();
     for host in hosts {
@@ -408,7 +487,7 @@ pub fn setup(hosts: &[String], opts: &SetupOptions) -> Vec<SetupAction> {
                 },
             },
             "cursor" | "kimi" | "agy" => {
-                let file = if host == "agy" { "mcp_config.json" } else { "mcp.json" };
+                let file = mcp_json_name(host);
                 let path = match (&opts.project, host.as_str()) {
                     (Some(project), "cursor") => Some(project.join(".cursor").join(file)),
                     _ => host_dir(host).map(|d| d.join(file)),
@@ -437,6 +516,8 @@ pub fn setup(hosts: &[String], opts: &SetupOptions) -> Vec<SetupAction> {
             }),
         }
     }
+    // After the loop: a removal looks at which hosts are still registered.
+    out.extend(shared_skill(hosts, opts));
     out
 }
 

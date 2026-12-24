@@ -57,7 +57,7 @@ $ hufu up
 | Step | Command | What it does |
 |---|---|---|
 | 1 | `hufu init` | Looks for agents on your `PATH` and writes `~/.hufu/config.yaml` naming them, with a default advisor and default executors. An existing file is kept. With no agent found, no file is written |
-| 2 | `hufu setup` | Registers Hufu's MCP server with the agents it found, so that each of them can dispatch through Hufu. Skip with `--no-setup` |
+| 2 | `hufu setup` | Registers Hufu's MCP server with the agents it found, so that each of them can dispatch through Hufu, and installs [the Hufu skill](#the-hufu-skill). Skip with `--no-setup` |
 | 3 | `hufu daemon start` | Starts the optional daemon. Skip with `--no-daemon` |
 | 4 | `hufu doctor` | Checks installation, logins and configuration, and lists what to do next |
 
@@ -123,8 +123,8 @@ What an update leaves alone:
 - **Agents that have Hufu connected.** Each keeps its old MCP server until that agent is
   restarted. Jobs it submits in the meantime already run with the new program. Restart the agent
   to get new tools.
-- **The Claude Code skill.** `hufu setup` wrote it, and `hufu update` does not rewrite it. Run
-  `hufu setup --agent claude` (with `--project` for a project's copy) to bring it up to date.
+- **The Hufu skill.** `hufu setup` wrote it, and `hufu update` does not rewrite it. Run `hufu setup`
+  (with `--project` for a project's copy) to bring it up to date; `hufu doctor` says when that is due.
 
 When there is no release to download (none is published where Hufu looks, or it has no binary for
 this platform), `hufu update` builds from source with cargo instead and says that it does.
@@ -1141,7 +1141,8 @@ $ hufu setup --remove            # take the registration out again
 | Any other | `--agent generic --print` prints the snippet: command `hufu`, argument `mcp` |
 
 Existing files are edited in place, other entries are left alone, and a backup of the original is
-kept next to it.
+kept next to it. Codex, Grok Build, Kimi Code and Antigravity also get the skill, see
+[The Hufu skill](#the-hufu-skill).
 
 The connected agent gets these tools:
 
@@ -1172,28 +1173,24 @@ something off and to whom, what a prompt must contain, which tier and checks to 
 and correct a job, what to read before it trusts a result, and what to do when a job fails. It is one
 file, [`src/integrations/claude-code/SKILL.md`](../../src/integrations/claude-code/SKILL.md).
 
-| Agent | Where the skill goes | How it gets there |
+| Agent | Where `hufu setup` puts it | With `--project` |
 |---|---|---|
-| Claude Code | `~/.claude/skills/hufu/SKILL.md`; for one project `.claude/skills/hufu/SKILL.md` | `hufu setup` writes it. After an update, `hufu setup --agent claude` brings it up to date |
-| Codex, Grok Build, Kimi Code, Antigravity CLI | `~/.agents/skills/hufu/SKILL.md`, a directory all four read | Copy it once, as below |
-| Any other agent | Its own skills directory, or its instructions file | Copy the file, or paste the short [snippet](../../src/integrations/claude-code/CLAUDE.snippet.md) into the instructions |
+| Claude Code | `~/.claude/skills/hufu/SKILL.md` | `.claude/skills/hufu/SKILL.md` |
+| Codex, Grok Build, Kimi Code, Antigravity | `~/.agents/skills/hufu/SKILL.md`, one copy that all four read | `.agents/skills/hufu/SKILL.md` |
+| Any other agent, Cursor included | Not installed. Copy [the file](https://raw.githubusercontent.com/kverona-ai/hufu/main/src/integrations/claude-code/SKILL.md) to the agent's own skills directory, or paste the short [snippet](../../src/integrations/claude-code/CLAUDE.snippet.md) into its instructions | |
 
-```bash
-# macOS and Linux
-mkdir -p ~/.agents/skills/hufu
-curl -fsSL https://raw.githubusercontent.com/kverona-ai/hufu/main/src/integrations/claude-code/SKILL.md \
-    -o ~/.agents/skills/hufu/SKILL.md
-```
+The skill is part of the program, so it always fits the installed version:
 
-```powershell
-# Windows
-New-Item -ItemType Directory -Force "$HOME\.agents\skills\hufu" | Out-Null
-irm https://raw.githubusercontent.com/kverona-ai/hufu/main/src/integrations/claude-code/SKILL.md -OutFile "$HOME\.agents\skills\hufu\SKILL.md"
-```
+- **After `hufu update`, run `hufu setup`.** The update leaves the skill alone. `hufu doctor` lists the
+  agents whose copy is missing or from another version, with the command that mends it.
+- `hufu setup` overwrites its copies. To change what an agent does with Hufu, write that into the
+  agent's own instructions, not into this file.
+- `hufu setup --remove` takes the skill out. With `--agent codex --remove`, the shared copy stays as long
+  as another agent that reads it has Hufu registered.
 
-Start a new session afterwards. The agent loads the skill by itself when a request fits it. You can
-also call it by name: `/hufu` in Claude Code and Grok Build, `$hufu` in Codex, `/skill:hufu` in
-Kimi Code. `hufu setup` and `hufu setup --remove` do not touch a copy you made yourself.
+Start a new session after the setup. The agent loads the skill by itself when a request fits it. You
+can also call it by name: `/hufu` in Claude Code and Grok Build, `$hufu` in Codex, `/skill:hufu` in Kimi
+Code.
 
 ### What to say, and the call it becomes
 
@@ -1653,7 +1650,8 @@ private.
 | `hufu update` says `cannot write next to ...` | The program was installed by another user or by a package manager. Run the update as that user, or run the install script again |
 | `hufu update` says `checksum mismatch` | The download is damaged or is not what the release published. Nothing was changed. Try again; if it repeats, do not install the file |
 | `hufu update` builds from source, or says `building from source needs Rust` | There is no release with a binary for this platform where Hufu looked. Install Rust from <https://rustup.rs>, or check `HUFU_DOWNLOAD_BASE` |
-| After `hufu update`, an agent still shows the old tools | Its MCP server was started before the update. Restart that agent. For Claude Code, `hufu setup --agent claude` also brings its Hufu skill up to date |
+| After `hufu update`, an agent still shows the old tools | Its MCP server was started before the update. Restart that agent. `hufu setup` brings the Hufu skill up to date |
+| `hufu doctor` says the Hufu skill is missing or from another version | Run the `hufu setup` command it names, then start a new session of that agent |
 | Nothing works | `hufu doctor`, then `hufu doctor --self-test` |
 
 ## 16. Known limits

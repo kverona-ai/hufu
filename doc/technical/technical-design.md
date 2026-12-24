@@ -959,7 +959,8 @@ more.
   [deployment guide](../deployment/deployment.md#5-connect-host-agents)). JSON and TOML files of
   other tools are edited in place under a marker or a single key, with a one-time backup; for
   Claude Code the host's own `claude mcp add` is used, because its settings file is not a stable
-  interface.
+  interface. The skill is compiled in from `src/integrations/claude-code/SKILL.md` and written to
+  Claude Code's skills directory and, once for the other hosts that load skills, to `.agents/skills`.
 - **`hufu up`** is `init`, `setup`, `daemon start` and `doctor` in one, and safe to repeat. It
   never asks a question, because agents run it. It probes first: when no profile's agent is
   installed it stops before `setup` and `daemon start`, prints each supported agent's install and

@@ -42,7 +42,7 @@ src/
 │       └── tests/e2e/      end-to-end tests that drive the built binary
 ├── install/                install.sh (macOS, Linux) and install.ps1 (Windows)
 └── integrations/
-    └── claude-code/        the skill and the CLAUDE.md snippet that `hufu setup` installs
+    └── claude-code/        the skill that `hufu setup` installs for every host, and a snippet
 ```
 
 ## Rules for this directory
