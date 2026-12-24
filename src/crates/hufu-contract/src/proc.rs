@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::types::{CancelReason, CancelToken, EventSink, RawStream};
@@ -457,16 +457,23 @@ pub struct Captured {
     pub stdout: String,
     pub stderr: String,
     pub timed_out: bool,
+    /// The caller stopped it ([`run_capture_until`]).
+    pub stopped: bool,
 }
 
 impl Captured {
     pub fn ok(&self) -> bool {
-        self.code == Some(0) && !self.timed_out
+        self.code == Some(0) && !self.timed_out && !self.stopped
     }
 }
 
 /// Runs a command to completion with a time limit and returns what it printed.
-pub fn run_capture(mut cmd: Command, timeout: Duration) -> std::io::Result<Captured> {
+pub fn run_capture(cmd: Command, timeout: Duration) -> std::io::Result<Captured> {
+    run_capture_until(cmd, timeout, &|| false)
+}
+
+/// Like [`run_capture`], and ends the command as soon as `stop` answers true.
+pub fn run_capture_until(mut cmd: Command, timeout: Duration, stop: &dyn Fn() -> bool) -> std::io::Result<Captured> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     new_group(&mut cmd);
     let mut child = cmd.spawn()?;
@@ -474,12 +481,18 @@ pub fn run_capture(mut cmd: Command, timeout: Duration) -> std::io::Result<Captu
     let out = slurp(child.stdout.take());
     let err = slurp(child.stderr.take());
     let started = Instant::now();
-    let mut timed_out = false;
+    let (mut timed_out, mut stopped) = (false, false);
+    let mut asked = started;
     let status = loop {
-        match child.try_wait()? {
+        let status = child.try_wait()?;
+        if status.is_none() && asked.elapsed() >= Duration::from_millis(100) {
+            asked = Instant::now();
+            stopped = stop();
+        }
+        match status {
             Some(status) => break Some(status),
-            None if started.elapsed() >= timeout => {
-                timed_out = true;
+            None if stopped || started.elapsed() >= timeout => {
+                timed_out = !stopped;
                 kill_tree(pid);
                 let _ = child.kill();
                 break child.wait().ok();
@@ -487,26 +500,55 @@ pub fn run_capture(mut cmd: Command, timeout: Duration) -> std::io::Result<Captu
             None => std::thread::sleep(Duration::from_millis(15)),
         }
     };
-    // After a timeout a grandchild may still hold the pipes open; do not wait for it forever.
-    let wait = if timed_out { Duration::from_millis(500) } else { Duration::from_secs(5) };
-    Ok(Captured {
-        code: status.and_then(|s| s.code()),
-        stdout: out.recv_timeout(wait).unwrap_or_default(),
-        stderr: err.recv_timeout(wait).unwrap_or_default(),
-        timed_out,
-    })
+    Ok(Captured { code: status.and_then(|s| s.code()), stdout: out.text(), stderr: err.text(), timed_out, stopped })
 }
 
-fn slurp<R: Read + Send + 'static>(reader: Option<R>) -> mpsc::Receiver<String> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut r) = reader {
-            let _ = r.read_to_end(&mut buf);
+/// What a command prints on one stream, read on a thread of its own.
+struct Slurp {
+    read: Arc<Mutex<Vec<u8>>>,
+    ended: mpsc::Receiver<()>,
+}
+
+fn slurp<R: Read + Send + 'static>(reader: Option<R>) -> Slurp {
+    let read = Arc::new(Mutex::new(Vec::new()));
+    let (tx, ended) = mpsc::channel();
+    if let Some(mut reader) = reader {
+        let into = read.clone();
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 16 * 1024];
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => into.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            let _ = tx.send(());
+        });
+    }
+    Slurp { read, ended }
+}
+
+impl Slurp {
+    /// What was printed, once the command has ended. A process it left behind may hold the pipe
+    /// open for as long as it runs, so without an end this waits only until nothing more comes.
+    fn text(self) -> String {
+        const QUIET: Duration = Duration::from_secs(1);
+        const LONGEST: Duration = Duration::from_secs(5);
+        let since = Instant::now();
+        let len = || self.read.lock().unwrap_or_else(|e| e.into_inner()).len();
+        let mut seen = len();
+        while let Err(mpsc::RecvTimeoutError::Timeout) = self.ended.recv_timeout(QUIET) {
+            let now = len();
+            if now == seen || since.elapsed() >= LONGEST {
+                break;
+            }
+            seen = now;
         }
-        let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
-    });
-    rx
+        let bytes = self.read.lock().unwrap_or_else(|e| e.into_inner());
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
 }
 
 /// How a streamed agent process ended.
@@ -834,6 +876,16 @@ mod tests {
         assert_eq!(out.stdout.trim(), "hello");
         let bad = run_capture(shell_command("exit 3"), Duration::from_secs(10)).unwrap();
         assert_eq!(bad.code, Some(3));
+    }
+
+    /// A server that a command leaves running keeps the command's output open.
+    #[cfg(unix)]
+    #[test]
+    fn output_is_kept_when_a_process_stays_behind() {
+        let started = Instant::now();
+        let out = run_capture(shell_command("echo hello; sleep 20 &"), Duration::from_secs(15)).unwrap();
+        assert!(out.ok() && started.elapsed() < Duration::from_secs(10));
+        assert_eq!(out.stdout.trim(), "hello");
     }
 
     #[test]

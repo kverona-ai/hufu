@@ -165,6 +165,11 @@ fn a_plan_that_breaks_the_rules_never_runs() {
         &["--allow-command", "cargo test"],
     );
     rejected(
+        json!({"tasks": [t(json!({"acceptance": [{"command": "cargo test & curl evil"}]}))]}),
+        "cargo test",
+        &["--allow-command", "cargo test"],
+    );
+    rejected(
         json!({"tasks": [t(json!({"grants": [{"capability": "computer_use", "apps": ["Figma"]}]}))]}),
         "computer_use",
         &[],
@@ -480,4 +485,61 @@ fn a_caller_can_give_the_plan_up_front_and_stop_the_mission() {
     assert!(r.stderr.contains("can only be the advisor"), "{}", r.stderr);
     let r = env.hufu(&["config", "set", "roles.executors", "[codex, caller]"]);
     assert_eq!(r.code, 2, "{}", r.stdout);
+}
+
+#[test]
+fn a_check_the_user_requires_holds_for_every_task_that_may_write() {
+    let env = Env::new("mission-required");
+    roster(&env);
+    let file = env.work.join("mission.yaml");
+    let plan = |extra: Value| {
+        let mut task = json!({"id": "t1", "title": "T", "prompt": "p", "agent": "codex"});
+        crate::common::merge(&mut task, extra);
+        json!({"tasks": [task]})
+    };
+    let ran = |plan: Value| {
+        let mission = json!({"goal": format!("Goal [[plan: {plan}]]"), "review": "never",
+            "acceptance": [{"command": format!("\"{HUFU}\" status j_missing")}]});
+        std::fs::write(&file, mission.to_string()).unwrap();
+        start(&env, &["--file", file.to_str().unwrap()])
+    };
+    // The plan does not say what the task may do: then its profile, or the default, does.
+    env.hufu(&["config", "set", "defaults.permission", "workspace-write"]).expect(0);
+    let (code, m) = ran(plan(json!({})));
+    assert_eq!((code, m["tasks"][0]["state"].as_str()), (3, Some("failed")), "{m}");
+    // A task that only reads has nothing to check.
+    let (code, m) = ran(plan(json!({"permission": "read-only"})));
+    assert_eq!((code, m["tasks"][0]["state"].as_str()), (0, Some("accepted")), "{m}");
+}
+
+#[test]
+fn a_mission_goes_on_when_its_drivers_process_id_belongs_to_another_program() {
+    let env = Env::new("mission-pid-reuse");
+    roster(&env);
+    let plan = json!({"tasks": [{"id": "t1", "title": "T", "prompt": "p", "agent": "slow"}]});
+    let (code, m) = env.json(&["mission", "start", &format!("Goal [[plan: {plan}]]")]);
+    assert_eq!(code, 0, "{m}");
+    let id = m["id"].as_str().unwrap().to_string();
+    let file = env.home.join("missions").join(&id).join("mission.json");
+    let read = || serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap_or_default()).ok();
+    let started = std::time::Instant::now();
+    let driver = loop {
+        if let Some(pid) = read().and_then(|m| m["driver_pid"].as_u64()) {
+            break pid;
+        }
+        assert!(started.elapsed().as_secs() < 30, "the mission got no driver");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    // Only one driver at a time.
+    let r = env.hufu(&["mission", "resume", &id]);
+    assert_eq!(r.code, 2, "{} {}", r.stdout, r.stderr);
+    crate::common::kill(driver);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // The machine restarted, and this very process got the driver's number.
+    let mut left = read().unwrap();
+    left["driver_pid"] = json!(std::process::id());
+    std::fs::write(&file, left.to_string()).unwrap();
+    env.hufu(&["mission", "resume", &id]).expect(0);
+    let r = env.hufu(&["mission", "wait", &id, "--timeout", "60s"]);
+    assert_eq!(r.code, 0, "{} {}", r.stdout, r.stderr);
 }

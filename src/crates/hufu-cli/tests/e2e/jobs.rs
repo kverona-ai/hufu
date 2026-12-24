@@ -105,6 +105,11 @@ fn a_write_job_is_told_when_another_one_wrote_to_its_workspace_at_the_same_time(
 fn worktree_isolation_keeps_the_checkout_untouched() {
     let env = Env::new("worktree");
     env.git_init();
+    // A user who signs commits, with a key that nobody is there to unlock.
+    for (key, value) in [("commit.gpgsign", "true"), ("gpg.program", "hufu-no-such-gpg")] {
+        let set = std::process::Command::new("git").args(["config", key, value]).current_dir(&env.work).status();
+        assert!(set.unwrap().success());
+    }
     let (code, r) =
         env.run(&["-a", "codex", "-p", "workspace-write", "--isolation", "worktree", "[[fake:write=isolated.txt]]"]);
     assert_eq!(code, 0, "{r}");
@@ -114,6 +119,12 @@ fn worktree_isolation_keeps_the_checkout_untouched() {
     assert!(std::path::Path::new(worktree).join("isolated.txt").exists());
     assert!(!env.work.join("isolated.txt").exists(), "the user's checkout was changed");
     assert_eq!(files(&r), vec!["isolated.txt".to_string()]);
+    let kept = std::process::Command::new("git")
+        .args(["show", "--name-only", "--format=", &format!("hufu/{job}")])
+        .current_dir(&env.work)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&kept.stdout).trim(), "isolated.txt", "the work is committed to its branch");
 
     // Outside a repository the request is refused instead of silently running unisolated.
     let plain = Env::new("worktree-plain");
@@ -593,8 +604,13 @@ fn round_robin_pools_spread_jobs_over_accounts() {
         },
         "pools": {"both": {"members": ["a1", "a2"], "strategy": "round-robin"}},
     }));
-    let used: Vec<String> =
-        (0..4).map(|_| env.run(&["-a", "both", "x"]).1["agent"]["profile"].as_str().unwrap().to_string()).collect();
+    let used: Vec<String> = (0..4)
+        .map(|_| {
+            // Looking whether a task could run takes nobody's turn.
+            env.hufu(&["run", "--dry-run", "-a", "both", "x"]).expect(0);
+            env.run(&["-a", "both", "x"]).1["agent"]["profile"].as_str().unwrap().to_string()
+        })
+        .collect();
     assert_eq!(used.iter().filter(|p| *p == "a1").count(), 2, "{used:?}");
     assert_eq!(used.iter().filter(|p| *p == "a2").count(), 2, "{used:?}");
 }
@@ -950,4 +966,31 @@ fn old_jobs_are_pruned_and_active_ones_are_kept() {
     assert!(env.job_file(&active, "state.json").exists(), "an active job was pruned");
     env.hufu(&["cancel", &active, "--force"]).expect(0);
     env.hufu(&["wait", &active]).expect(4);
+}
+
+#[test]
+fn cancelling_stops_the_acceptance_checks_too() {
+    let env = Env::new("cancel-checks");
+    let slow = if cfg!(windows) { "ping -n 60 127.0.0.1 > NUL" } else { "sleep 60" };
+    let job = env.start(&["-a", "codex", "--accept", slow, "work"]);
+    env.until(&job, "its checks run", |s| s["last_activity"] == "running acceptance checks");
+    let started = std::time::Instant::now();
+    env.hufu(&["cancel", &job]).expect(0);
+    env.hufu(&["wait", &job, "--timeout", "30s"]).expect(4);
+    assert!(started.elapsed().as_secs() < 25, "the check ran on after the job was cancelled");
+}
+
+/// Whoever removes the directory of a running job can no longer cancel it.
+#[cfg(unix)]
+#[test]
+fn a_job_whose_directory_is_removed_stops_its_agent() {
+    let env = Env::new("job-removed");
+    let job = env.start(&["-a", "codex", "[[fake:hang]]"]);
+    let agent = env.until_agent_runs(&job)["agent_pid"].as_u64().unwrap() as u32;
+    let _ = std::fs::remove_dir_all(env.home.join("jobs").join(&job));
+    let started = std::time::Instant::now();
+    while hufu_contract::proc::pid_alive(agent) {
+        assert!(started.elapsed().as_secs() < 30, "the agent runs on without its job");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }

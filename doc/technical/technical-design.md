@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.4 as implemented |
-| **Last updated** | 2026-12-24 (failed tool calls with their reason and `tool_failures`, section 7; waiting jobs start in submission order without the daemon, section 8; heartbeats that do not wait for the disk, section 6; the daemon reads only jobs that have not ended, and `retention.raw_max_age`, section 14); 2026-12-16 (a profile whose agent became another one, `Adapter::successor`, section 15); 2026-12-15 (which adapters take `add_dirs` and `allow_execute`, `session_usage` in the result, section 7.2); 2026-12-15 (a mission's report is written before its final state is saved, and an answered question is not returned again, sections 9.5 and 9.7); 2026-12-14 (an interrupt stays an interrupt when a tool call ends first, section 8.1; taking and withdrawing a message take turns under a lock, section 8.1; `add_dirs` in the task spec; runs below `full-access` the same for every agent: the run request's allowed commands, a note for agents that stop at approvals, unfinished turns continued by the runner, section 8.1, and `allow` on denied actions; `allow_execute` for every adapter with command rules; change lists read the repositories inside a plain directory; shared-workspace warning; daemon log lines; `hufu logs -f` reads only what was added; MCP: every call on its own thread with a gate of eight, a lock for configuration writes, slow calls as tasks, `pollIntervalMs: 1000`); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
+| **Last updated** | 2026-12-24 (locks that say whether a runner or a driver lives, sections 8, 9.7 and 14; steps of computer use skip the queue; cancelling reaches the tally checks); 2026-12-24 (failed tool calls with their reason and `tool_failures`, section 7; waiting jobs start in submission order without the daemon, section 8; heartbeats that do not wait for the disk, section 6; the daemon reads only jobs that have not ended, and `retention.raw_max_age`, section 14); 2026-12-16 (a profile whose agent became another one, `Adapter::successor`, section 15); 2026-12-15 (which adapters take `add_dirs` and `allow_execute`, `session_usage` in the result, section 7.2); 2026-12-15 (a mission's report is written before its final state is saved, and an answered question is not returned again, sections 9.5 and 9.7); 2026-12-14 (an interrupt stays an interrupt when a tool call ends first, section 8.1; taking and withdrawing a message take turns under a lock, section 8.1; `add_dirs` in the task spec; runs below `full-access` the same for every agent: the run request's allowed commands, a note for agents that stop at approvals, unfinished turns continued by the runner, section 8.1, and `allow` on denied actions; `allow_execute` for every adapter with command rules; change lists read the repositories inside a plain directory; shared-workspace warning; daemon log lines; `hufu logs -f` reads only what was added; MCP: every call on its own thread with a gate of eight, a lock for configuration writes, slow calls as tasks, `pollIntervalMs: 1000`); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
 | **Related** | [Architecture](../architecture/architecture.md), [Adapter contract](adapter-contract.md), [Requirements](../requirements/requirements.md), [User guide](../guide/user-guide.md) |
 
 This document turns the [architecture](../architecture/architecture.md) into concrete formats and
@@ -382,8 +382,9 @@ can be in its list.
    those it lets start: one held back by its own profile's limit holds up nobody else. The job's
    `last_activity` names the limit in the way and how many jobs are ahead. A ticket counts while
    its process lives and renews it (every three seconds; ignored after fifteen). Files of dead
-   processes are removed by whoever reads them. With the daemon running, jobs are left for it to
-   start (section 14).
+   processes, and of jobs that have ended, are removed by whoever reads them. With the daemon
+   running, jobs are left for it to start (section 14). A computer-use step takes no slot and is not
+   left to the daemon: the job that asked for it holds a slot until the step is done.
 4. **Launch.** The runner resolves the workspace (creating the worktree if asked), takes a snapshot
    of it, builds the run request and calls the adapter. Below `full-access` the request carries
    the commands the run may use without approval, for an adapter with command rules, and for an
@@ -395,7 +396,7 @@ can be in its list.
    the attempt with `auth_required`, naming the variable.
 5. **Pool members and retries.** A member that fails with `agent_unavailable`, `auth_required` or
    `rate_limited` is followed by the next member. A failure whose reason is in the retry policy is
-   retried after the backoff, up to `max_attempts`.
+   retried after the backoff, up to `max_attempts`. The attempts of a runner that died count.
 6. **Heartbeat.** Every five seconds, or a second after something happened, a watchdog thread
    rewrites `state.json` with a fresh timestamp (section 6, durability).
 7. **Timeouts.** The watchdog also holds a wall-clock timer per attempt and an inactivity timer.
@@ -406,13 +407,16 @@ can be in its list.
    grace period). After the grace period (ten seconds) the whole tree is killed: the process group and, found through
    the process table, descendants that left it. On Windows there is no polite signal for a hidden
    console process, so the tree is ended at once with `taskkill /T /F`. `--force` kills from the
-   outside without waiting.
+   outside without waiting. A cancel during the tally checks ends the command that runs. A job
+   whose directory was removed counts as cancelled, since nobody could stop it any more.
 9. **Finish.** The runner computes changes, enforces the tier (`tier_violated` for a read-only job
    that changed files), validates structured output, runs the tally checks, writes `result.json`,
    then the terminal state, and releases its slot.
 10. **Lost jobs.** Any command that reads a non-terminal job whose heartbeat is older than thirty
     seconds and whose runner process is gone rewrites it as `lost` with reason `runner_died`. A
-    zombie process counts as gone. The agent of a lost job is not killed automatically: its
+    zombie process counts as gone, and so does a process that does not hold `runner.lock`: the
+    runner holds that lock to its end, while its process id may belong to another program after a
+    restart of the machine. The lock also keeps a job to one runner. The agent of a lost job is not killed automatically: its
     process id may have been reused, and a wrong kill is worse than a leftover.
 11. **Bugs.** A panic in the runner is caught and ends the job as `failed` with `internal_error`,
     so that a bug in Hufu does not look like a crash of the machine.
@@ -591,7 +595,9 @@ is not also in `mission.json` and `ledger.ndjson`. That is what makes `pause`, `
 recovery after a restart the same operation: a new driver reads the files and continues, and
 finished tasks are not repeated. `pause` lets running jobs finish; `abort` cancels them. With
 `isolation: worktree` the whole mission works in one worktree on branch `hufu/<mission>`. When the
-mission ends, the driver writes `report.md`, and only then saves the final state.
+mission ends, the driver writes `report.md`, and only then saves the final state. While it runs it
+holds `driver.lock`, which keeps a mission to one driver and tells a live one from a process that
+got its number later.
 
 ## 10. Tally checks
 
@@ -826,13 +832,15 @@ The daemon is optional and stateless: everything it knows is in the job store.
   covers a daemon that died without cleaning up.
 - **Queue.** While a daemon is running, `hufu run` records the job as queued for the daemon instead
   of starting a runner. The daemon starts runners oldest first while there is room. If the daemon
-  disappears, any `status` or `wait` on such a job starts its runner directly.
+  disappears, any command that looks at such a job starts its runner directly, and so does the
+  runner of a job that depends on it or continues it, whenever the daemon went away.
 - **Cost.** The daemon looks for work every 400 ms. It reads the jobs that have not ended
   (`store::OpenJobs`) and leaves out every finished one it has seen, so its cost follows the live
   work, not the size of the store: with 2,000 finished jobs an idle daemon takes under 1% of a core
   instead of about 9%.
 - **Lost jobs.** A job that became `lost` with `runner_died` after the daemon started, and whose
-  retry policy has attempts left, is put back in the queue.
+  retry policy has attempts left, is put back in the queue. With `isolation: worktree` it goes on in
+  the worktree it had.
 - **Cleanup** runs once an hour according to `retention`, see [Cleanup](#cleanup) below.
 - **Stopping** uses a marker file, so it works the same on every platform; running jobs are not
   touched.

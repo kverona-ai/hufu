@@ -78,7 +78,32 @@ pub fn command_from_plan(
     cmd.envs(&req.env);
     cmd.envs(&plan.env);
     cmd.current_dir(&req.cwd);
+    fits(&plan.args)?;
     Ok(cmd)
+}
+
+/// The longest single argument, and all of them together, that this system takes, in bytes.
+const ARG_LIMITS: (usize, usize) = if cfg!(windows) {
+    (32_000, 32_000)
+} else if cfg!(target_os = "linux") {
+    (128 * 1024 - 1, 2 * 1024 * 1024 - 64 * 1024)
+} else {
+    (1024 * 1024 - 64 * 1024, 1024 * 1024 - 64 * 1024)
+};
+
+/// Some agents take the prompt only as an argument, where the system limits its length. Its own
+/// error ("Argument list too long") names neither the cause nor a way out.
+fn fits(args: &[String]) -> Result<(), String> {
+    let (one, all) = ARG_LIMITS;
+    let longest = args.iter().map(String::len).max().unwrap_or(0);
+    if longest <= one && args.iter().map(|a| a.len() + 1).sum::<usize>() <= all {
+        return Ok(());
+    }
+    Err(format!(
+        "the prompt is too long for this agent: it takes the prompt as a command-line argument, and {longest} bytes \
+         are over this system's limit of {one}. Put the long part in a file in the workspace and name the file in the \
+         prompt, or use an agent that reads its prompt from standard input"
+    ))
 }
 
 /// Starts a launch plan's argument list with the profile's prefix arguments.
@@ -494,7 +519,12 @@ pub fn looks_like_rate_limit(text: &str) -> bool {
         "status 429",
         "http 429",
         "429 too many",
-        "529",
+        // Anthropic's "overloaded". The number alone also turns up in times and line numbers.
+        "status 529",
+        "http 529",
+        "error 529",
+        "error: 529",
+        "(529)",
     ]
     .iter()
     .any(|needle| t.contains(needle))
@@ -1042,6 +1072,20 @@ mod tests {
         assert_eq!(dir(&p).as_deref(), Some("/vars"));
         p.home = Some("~/mine".into());
         assert_eq!(dir(&p).as_deref(), Some("~/mine"));
+    }
+
+    #[test]
+    fn a_529_is_an_overload_only_where_it_is_a_status() {
+        assert!(looks_like_rate_limit("API Error: 529 {\"type\":\"error\"}"));
+        assert!(looks_like_rate_limit("request failed with status 529"));
+        assert!(!looks_like_rate_limit("2026-12-24T03:19:05.529123Z ERROR could not open src/main.rs:529"));
+    }
+
+    #[test]
+    fn a_prompt_too_long_for_the_command_line_is_named_as_the_cause() {
+        assert!(fits(&["-p".into(), "short".into()]).is_ok());
+        let e = fits(&["-p".into(), "x".repeat(ARG_LIMITS.0 + 1)]).unwrap_err();
+        assert!(e.contains("too long") && e.contains("in a file"), "{e}");
     }
 
     #[test]

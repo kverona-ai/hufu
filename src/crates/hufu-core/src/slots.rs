@@ -11,6 +11,7 @@ use hufu_contract::proc;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Home;
+use crate::store;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SlotInfo {
@@ -154,6 +155,13 @@ fn lock(dir: &Path) -> Option<DirLock> {
     None
 }
 
+/// Whether the job that took a slot may still use it. A process id alone does not say: after a
+/// restart of the machine another program can have it.
+fn in_use(home: &Home, slot: &SlotInfo) -> bool {
+    // No record of the job: the process is all there is to go by.
+    proc::pid_alive(slot.pid) && store::load_state(home, &slot.job).map(|s| !s.state.is_terminal()).unwrap_or(true)
+}
+
 /// The slots of live runners. Files left behind by dead processes are removed on the way.
 pub fn live(home: &Home) -> Vec<SlotInfo> {
     let mut out = Vec::new();
@@ -163,7 +171,7 @@ pub fn live(home: &Home) -> Vec<SlotInfo> {
             continue;
         }
         match std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<SlotInfo>(&b).ok()) {
-            Some(info) if proc::pid_alive(info.pid) => out.push(info),
+            Some(info) if in_use(home, &info) => out.push(info),
             Some(_) => {
                 let _ = std::fs::remove_file(&path);
             }

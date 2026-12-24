@@ -245,3 +245,22 @@ fn a_mission_may_only_grant_what_the_user_allowed() {
     assert_eq!(code, 3, "{m}");
     assert!(m["detail"].as_str().unwrap().contains("Notes"), "{m}");
 }
+
+#[test]
+fn a_desktop_step_does_not_wait_behind_the_job_that_asked_for_it() {
+    let env = Env::new("cu-queue");
+    setup(&env, json!({"limits": {"max_concurrent_jobs": 1}}));
+    env.hufu(&["daemon", "start"]).expect(0);
+    let job = env.start(&["-a", "codex", "--computer-use", "Figma", "Export it [[fake:hang]]"]);
+    env.until(&job, "running", |s| s["state"] == "running");
+    // The one slot is taken by the job that now waits for this step.
+    let mut host = Host::start(&env, &["--child-of", &job]);
+    host.handshake();
+    let seen = host.call("computer_use", json!({"instruction": "Open the Cover frame"}));
+    let ok = seen.as_str().is_some_and(|s| s.contains("fake claude ok"));
+    drop(host);
+    env.hufu(&["cancel", &job]).expect(0);
+    env.hufu(&["wait", &job, "--timeout", "30s"]).expect(4);
+    env.hufu(&["daemon", "stop"]).expect(0);
+    assert!(ok, "{seen}");
+}

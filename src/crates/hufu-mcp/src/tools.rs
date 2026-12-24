@@ -576,7 +576,7 @@ pub fn call(server: &Server, name: &str, args: &Value, ctl: &Ctl) -> Result<Valu
                 task.computer_use = Some(ComputerUseOverride { route, agent: cu_agent });
             }
             let ctx = Context { home, config: &loaded.config, adapters };
-            let opts = Options { base_dir: server.cwd.clone(), ..Options::default() };
+            let opts = Options { base_dir: server.cwd.clone(), check_only: dry_run, ..Options::default() };
             if dry_run {
                 let spec = submit::prepare(&ctx, &task, &opts)?;
                 let plan = submit::launch_plan(&ctx, &spec)?;
@@ -602,7 +602,9 @@ pub fn call(server: &Server, name: &str, args: &Value, ctl: &Ctl) -> Result<Valu
             let jobs: Vec<JobState> = store::list_jobs(home)
                 .into_iter()
                 .filter(|j| {
-                    mission.map(|m| j.mission.as_deref().map(|x| x.starts_with(m)).unwrap_or(false)).unwrap_or(true)
+                    mission.is_none_or(|m| {
+                        j.mission.as_deref().is_some_and(|x| x.starts_with(m) || x.starts_with(&format!("m_{m}")))
+                    })
                 })
                 .collect();
             let active: Vec<Value> = jobs.iter().filter(|j| !j.state.is_terminal()).map(job_view).collect();
@@ -806,7 +808,7 @@ pub fn call(server: &Server, name: &str, args: &Value, ctl: &Ctl) -> Result<Valu
                 )?
             };
             let mut v = json!({"mission": id, "answered": true, "next": "call hufu_mission_wait with this id"});
-            if let Some(note) = mission::answer_note(&m) {
+            if let Some(note) = mission::answer_note(home, &m) {
                 v["note"] = json!(note);
             }
             Ok(v)
