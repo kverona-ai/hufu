@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.4 as implemented. The examples in it are checked by the test suite where they are files under `doc/examples/` |
-| **Last updated** | 2026-12-16 (Cursor is Grok Build now: a `cursor` profile without settings of its own runs `grok` where Cursor's old CLI is gone); 2026-12-15 (the agents' current releases: Antigravity and Codex run builds and tests at `workspace-write` without `allow_execute`, allowed commands may be joined with `&&`, effort for every Kimi model, `--add-dir` for `codex-app`, Kimi Code and ACP agents, allowed commands for Grok Build, refusals and logins over ACP, what pi may use at `read-only`, how `hufu doctor` checks logins); 2026-12-15 (`hufu doctor` lists what your own rules allow beyond the lower tiers for every agent whose settings it can read, Codex, Grok Build, Cursor and verified ACP agents included, and what to do about it; what to check before `--verified`); 2026-12-14 (runs below `full-access`, the same for every agent: agents that take per-run rules may use a few read-only shell commands, an agent that stops at approvals is told what it may do and its unfinished turns are continued up to three times, a refused action says what would allow it in Hufu's terms; `--add-dir` and `add_dirs` for more directories beside the workspace; exact change lists in a directory of repositories, a warning for jobs sharing a workspace, the daemon logs what it does; MCP calls run side by side, a slow one becomes a background task, tasks are checked every second; a message to a one-prompt-per-process agent restarts it; `hufu doctor` lists grants in an agent's own settings that can change things); 2026-12-09 (1.3.0: `hufu_wait` returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits as background tasks for Claude Code, `hufu logs -f` under Claude Code's Monitor tool, `hufu setup` after an update; 2026-12-08, 1.2.1: one-shot agents are stopped for a message the way Ctrl-C stops them; 1.2.0: talking to a running job with `hufu send` and `hufu_send`, the `codex-app` profile, `live_input`, a set lifetime for every job and file; 1.1.3: the caller as advisor, `hufu mission answer`, `hufu_mission_wait`, `hufu_mission_answer`; 1.1.2: automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
+| **Last updated** | 2026-12-24 (waiting jobs start in submission order without the daemon and say what they wait for; `tool_failures`; `retention.raw_max_age` and `hufu prune --raw-older-than`); 2026-12-16 (Cursor is Grok Build now: a `cursor` profile without settings of its own runs `grok` where Cursor's old CLI is gone); 2026-12-15 (the agents' current releases: Antigravity and Codex run builds and tests at `workspace-write` without `allow_execute`, allowed commands may be joined with `&&`, effort for every Kimi model, `--add-dir` for `codex-app`, Kimi Code and ACP agents, allowed commands for Grok Build, refusals and logins over ACP, what pi may use at `read-only`, how `hufu doctor` checks logins); 2026-12-15 (`hufu doctor` lists what your own rules allow beyond the lower tiers for every agent whose settings it can read, Codex, Grok Build, Cursor and verified ACP agents included, and what to do about it; what to check before `--verified`); 2026-12-14 (runs below `full-access`, the same for every agent: agents that take per-run rules may use a few read-only shell commands, an agent that stops at approvals is told what it may do and its unfinished turns are continued up to three times, a refused action says what would allow it in Hufu's terms; `--add-dir` and `add_dirs` for more directories beside the workspace; exact change lists in a directory of repositories, a warning for jobs sharing a workspace, the daemon logs what it does; MCP calls run side by side, a slow one becomes a background task, tasks are checked every second; a message to a one-prompt-per-process agent restarts it; `hufu doctor` lists grants in an agent's own settings that can change things); 2026-12-09 (1.3.0: `hufu_wait` returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits as background tasks for Claude Code, `hufu logs -f` under Claude Code's Monitor tool, `hufu setup` after an update; 2026-12-08, 1.2.1: one-shot agents are stopped for a message the way Ctrl-C stops them; 1.2.0: talking to a running job with `hufu send` and `hufu_send`, the `codex-app` profile, `live_input`, a set lifetime for every job and file; 1.1.3: the caller as advisor, `hufu mission answer`, `hufu_mission_wait`, `hufu_mission_answer`; 1.1.2: automatic cleanup of old worktrees, `hufu_prune`; 1.1.1: Antigravity turns that end at a denied action are resumed; 1.1: Grok Build adapter and host, Cursor's move to Grok Build, Fable 5.2, Codex approvals pinned, ACP speed option) |
 | **Related** | [Agent install guide](agent-install.md), [Deployment](../deployment/deployment.md), [Technical design](../technical/technical-design.md), [Adapter contract](../technical/adapter-contract.md) |
 
 Everything you can do with Hufu, from the first command to missions and computer use.
@@ -177,7 +177,7 @@ j_7k2m9x4qpd
 | `hufu cancel <job>...` | Stop the agent and everything it started. `--force` skips the grace period |
 | `hufu send <job> "<message>"` | Tell a job something while it works, the way you type into Claude Code while it works. `--interrupt` stops the agent first (Esc), `--queue` waits for its turn to end, `-w` waits for the result. See [Talking to a running job](#talking-to-a-running-job) |
 | `hufu resume <job> "<prompt>"` | A follow-up in the same agent session, as a new job. It keeps the workspace, the tier and the checks of the first job |
-| `hufu prune` | Free disk space: old worktrees and records of finished work, see [Freeing disk space](#freeing-disk-space). `--worktrees-older-than 7d`, `--older-than 30d`, `--keep 100`, `--worktrees`, `--dry-run` |
+| `hufu prune` | Free disk space: old worktrees and records of finished work, see [Freeing disk space](#freeing-disk-space). `--worktrees-older-than 7d`, `--raw-older-than 1d`, `--older-than 30d`, `--keep 100`, `--worktrees`, `--dry-run` |
 
 The most used options of `hufu run`:
 
@@ -304,7 +304,7 @@ week."
 ```
 
 The answer lists the worktrees, jobs and missions removed (or that would be), `freed_bytes`, and
-`disk`: what Hufu uses now, split into worktrees, jobs, missions and the rest. `last_automatic`
+`disk`: what Hufu uses now, split into worktrees, jobs (with `raw_bytes`, the agents' raw output, within them), missions and the rest. `last_automatic`
 says when the automatic cleanup last ran, how long it took and what it removed. `"worktrees_older_than": "0s"`
 takes every worktree of finished work.
 
@@ -314,12 +314,15 @@ takes every worktree of finished work.
 $ hufu prune --dry-run                        # what would go, and what Hufu uses on disk
 $ hufu prune                                  # apply retention now
 $ hufu prune --worktrees-older-than 0s        # every worktree of finished work, now
+$ hufu prune --raw-older-than 0s              # the agents' raw output of finished jobs, now
 $ hufu prune --older-than 7d --worktrees      # records older than a week, with their worktrees
 ```
 
 **On its own.** Once an hour Hufu applies `retention`: worktrees no job has used for
 `retention.worktree_max_age` (30 days) are removed, and so are records of finished jobs and
-missions older than `retention.max_age` (30 days), beyond `retention.max_jobs` (2000). The daemon
+missions older than `retention.max_age` (30 days), beyond `retention.max_jobs` (2000). An agent's
+untouched output, which is most of what a job takes on disk, goes after `retention.raw_max_age` (7
+days); the job's events and result stay. The daemon
 does this; without a daemon, the runner of a job does it when its job ends.
 
 What is safe:
@@ -347,12 +350,14 @@ cleanup with how long it took and what it removed. That is where to look when a 
 start late. Hufu's own files are capped too: `run/daemon.log` is moved to `run/daemon.log.1` when the daemon
 starts and the log is over 5 MiB, and a job keeps at most 64 MiB of an agent's raw output in
 `raw/` (set `HUFU_RAW_LOG_LIMIT` in bytes to change it); `events.ndjson` keeps every event.
-Leftovers of `hufu doctor --self-test` and of `hufu update` older than a day, and round-robin state
-of pools that no longer exist, are removed by the same cleanup. The full list of what Hufu writes
+Leftovers of `hufu doctor --self-test` and of `hufu update` older than a day, round-robin state
+of pools that no longer exist, and what a killed daemon or runner left in `run/` are removed by the
+same cleanup. The full list of what Hufu writes
 and when each file goes is in [storage](../technical/storage.md).
 
 `hufu config set retention.worktree_max_age off` keeps worktrees until you remove them;
-`retention.worktree_max_age 7d` removes them sooner.
+`retention.worktree_max_age 7d` removes them sooner. `retention.raw_max_age off` keeps raw output as
+long as the job's record.
 
 ## 4. Agents, accounts and pools
 
@@ -476,7 +481,10 @@ names one profile or one pool, and who writes that name depends on who is in com
 
 In every case the limits hold: at most `limits.max_concurrent_jobs` jobs run at once (default 4),
 and `limits.per_profile.<name>` caps one profile. A job over a limit stays `queued` until a slot
-is free; it is not moved to another executor.
+is free; it is not moved to another executor. Jobs start in the order they were submitted, except
+that one held back by its own profile's limit lets the next one go first. `hufu status` shows what a
+waiting job waits for, for example `waiting for a free slot (limits.max_concurrent_jobs is 4, 2 job(s)
+ahead)`.
 
 ## 5. Permissions and effort
 
@@ -1180,9 +1188,9 @@ extension.
 ## 10. The daemon
 
 Hufu works without a daemon: every job has its own background runner, and the limits on concurrent
-jobs hold either way. The daemon adds three things:
+jobs hold either way, as does the order: waiting jobs start in the order they were submitted. The
+daemon adds two things:
 
-- queued jobs start strictly in the order they were submitted,
 - a job whose runner died is started again when its retry policy has attempts left,
 - once an hour, old worktrees and records are cleaned up according to `retention` (without a
   daemon, the runner of a job does this when its job ends; see
@@ -1234,6 +1242,7 @@ Values are read as YAML: `4`, `true`, `[a, b]`, `{k: v}`.
 | `missions.budgets` | `{max_tasks: 12, max_rounds_per_task: 3, max_wall_clock: 3h}` | Plus `max_tokens`, `max_cost` |
 | `retention.max_age` | `30d` | Records of finished jobs and missions older than this are removed |
 | `retention.max_jobs` | `2000` | At most this many finished jobs are kept |
+| `retention.raw_max_age` | `7d` | The untouched output of agents (`hufu logs --raw`) goes this long after a job ended; its events and result stay for `retention.max_age`. `off` keeps it as long as the record |
 | `retention.worktree_max_age` | `30d` | Worktrees of finished work that no job has used this long are removed, branches stay; `off` keeps them. See [Freeing disk space](#freeing-disk-space) |
 
 A profile:
@@ -1341,6 +1350,7 @@ private.
 | Exit 10, `auth_required` | Log the agent in, or export the variable named in the message and list it in the profile's `env`. `codex-app` does not read `CODEX_API_KEY`: save the key once with `codex login --with-api-key` |
 | `cannot enforce permission ...` | That agent has no such tier. Pick another tier or another profile; `hufu agents` lists them |
 | `effort ... has no mapping` | Use a level `hufu agents` lists for that profile, or `hufu profile set <name> --effort-fallback nearest` |
+| A result warns that calls to MCP tools failed | `tool_failures` (in `hufu result`: "MCP tools that failed for the agent") names each server and tool with what it said. The server is the agent's own: mend its entry in that agent's MCP configuration. A server that starts in your terminal but not here often needs the full path of its program, or a variable the profile does not pass on (`env`) |
 | The agent rejects a model id, or a level for that model | `hufu models <profile>` lists the ids the agent offers and each model's levels |
 | A job's warnings say `Cursor became Grok Build` | The `cursor` profile ran `grok`, because Cursor's old CLI is gone. Nothing is wrong; name `grok` in your configuration to lose the warning |
 | A `cursor` profile reports that its program is Grok | The program behind `cursor-agent` or `agent` is Grok, and the profile sets something of Cursor's own (`home`, `model`, `command`, `args`, variables), so Hufu does not turn it over. Use a `grok` profile with Grok's settings, or run `cursor-agent update --channel cursor` to get Cursor's old CLI back |

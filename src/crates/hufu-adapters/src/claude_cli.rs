@@ -19,23 +19,25 @@ use crate::own_rules::{self, Settings};
 const DEFAULT: &[&str] = &["claude"];
 const MODEL_PAGE: &str = "https://code.claude.com/docs/en/model-config";
 /// Claude Code's model aliases and current model ids, with their default effort, from the model
-/// configuration page as of 2026-12-15. Claude Code has no command that lists models.
+/// configuration page as of 2026-12-24. Claude Code has no command that lists models.
 const MODELS: &[(&str, &str, Option<&str>)] = &[
     (
         "default",
-        "the account's default model (Opus 5.5 on most plans and providers, Sonnet 5.5 on Microsoft Foundry)",
+        "the account's default model (Opus 5.6 on most plans and providers, Opus 5.5 on Enterprise, Sonnet 5.6 on Microsoft Foundry)",
         None,
     ),
     ("best", "the same model as `opus`", Some("medium")),
     ("fable", "Fable 5.2, unless ANTHROPIC_DEFAULT_FABLE_MODEL says otherwise; needs Fable access", Some("medium")),
-    ("opus", "Opus 5.5 on the Anthropic API", Some("medium")),
-    ("sonnet", "Sonnet 5.5 on the Anthropic API", Some("medium")),
+    ("opus", "Opus 5.6 on the Anthropic API", Some("medium")),
+    ("sonnet", "Sonnet 5.6 on the Anthropic API", Some("medium")),
     ("haiku", "Haiku 5.5 on the Anthropic API", Some("medium")),
     ("opus[1m]", "`opus` with a one-million-token context", Some("medium")),
     ("sonnet[1m]", "`sonnet` with a one-million-token context", Some("medium")),
     ("opusplan", "`opus` while planning, `sonnet` while carrying out the plan", None),
     ("claude-fable-5-2", "Fable 5.2", Some("medium")),
     ("claude-fable-5-1", "Fable 5.1", Some("high")),
+    ("claude-opus-5-6", "Opus 5.6", Some("medium")),
+    ("claude-sonnet-5-6", "Sonnet 5.6", Some("medium")),
     ("claude-opus-5-5", "Opus 5.5", Some("medium")),
     ("claude-sonnet-5-5", "Sonnet 5.5", Some("medium")),
     ("claude-haiku-5-5", "Haiku 5.5", Some("medium")),
@@ -123,7 +125,7 @@ impl Adapter for ClaudeCli {
                 "messages sent with `hufu send` go to the running Claude Code process as streamed input (`--input-format stream-json`): a steer message reaches Claude when its current tool calls finish, an interrupt stops the turn the way Esc does, and the session goes on in the same process".into(),
                 "read-only is plan mode; workspace-write is acceptEdits (file edits allowed, other tools need Claude Code's own allow rules; since 2.1.340 `mv` is one of them); every tier passes `--permission-prompts none`, which needs Claude Code 2.1.259 or later".into(),
                 "below full-access the run's allowed commands (Hufu's read-only commands, and at workspace-write the profile's `allow_execute`) become `--allowedTools` rules: `Bash(ls)` and `Bash(ls *)` for `ls`; a refused call does not end the turn".into(),
-                "models: an alias (best, fable, opus, sonnet, haiku, opus[1m], sonnet[1m], opusplan) or a full id such as claude-opus-5-5 or claude-fable-5-2".into(),
+                "models: an alias (best, fable, opus, sonnet, haiku, opus[1m], sonnet[1m], opusplan) or a full id such as claude-opus-5-6 or claude-fable-5-2".into(),
                 "a model without a level falls back to the highest level it has below it (Opus 4.6 and Sonnet 4.6 have no xhigh); `native:ultracode` is xhigh with ultracode on".into(),
             ],
         }
@@ -203,7 +205,7 @@ impl Adapter for ClaudeCli {
         let efforts: Vec<String> = Effort::LOW_TO_MAX.iter().map(|e| e.to_string()).collect();
         Ok(ModelList {
             source: "documentation".into(),
-            from: format!("{MODEL_PAGE} (checked 2026-12-15)"),
+            from: format!("{MODEL_PAGE} (checked 2026-12-24)"),
             models: MODELS
                 .iter()
                 .map(|(id, about, effort)| ModelInfo {
@@ -217,7 +219,7 @@ impl Adapter for ClaudeCli {
             efforts,
             notes: vec![
                 "Claude Code has no command that lists models; newer models may exist, see the page above".into(),
-                "on Amazon Bedrock and Claude Platform on AWS `sonnet` resolves to an older model, and `haiku` does on every cloud platform (`opus` is Opus 5.5 everywhere)".into(),
+                "on cloud platforms `haiku` resolves to an older model, and in some regions `sonnet` does".into(),
                 "Opus 4.6 and Sonnet 4.6 have no xhigh; a missing level falls back to the next lower one".into(),
             ],
         })
@@ -582,7 +584,12 @@ pub(crate) fn parse_line(c: &mut Collected, sink: &dyn EventSink, line: &str) {
                 if block.get("type").and_then(Value::as_str) == Some("tool_result") {
                     let failed = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
                     let id = block.get("tool_use_id").and_then(Value::as_str).unwrap_or("tool");
-                    c.tool(sink, id, "other", "", if failed { "failed" } else { "completed" });
+                    if failed {
+                        let said = common::text_of(block.get("content").unwrap_or(&Value::Null));
+                        c.tool_failed(sink, id, "other", "", &said);
+                    } else {
+                        c.tool(sink, id, "other", "", "completed");
+                    }
                 }
             }
         }

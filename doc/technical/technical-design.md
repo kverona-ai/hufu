@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Describes Hufu 1.4 as implemented |
-| **Last updated** | 2026-12-16 (a profile whose agent became another one, `Adapter::successor`, section 15); 2026-12-15 (which adapters take `add_dirs` and `allow_execute`, `session_usage` in the result, section 7.2); 2026-12-15 (a mission's report is written before its final state is saved, and an answered question is not returned again, sections 9.5 and 9.7); 2026-12-14 (an interrupt stays an interrupt when a tool call ends first, section 8.1; taking and withdrawing a message take turns under a lock, section 8.1; `add_dirs` in the task spec; runs below `full-access` the same for every agent: the run request's allowed commands, a note for agents that stop at approvals, unfinished turns continued by the runner, section 8.1, and `allow` on denied actions; `allow_execute` for every adapter with command rules; change lists read the repositories inside a plain directory; shared-workspace warning; daemon log lines; `hufu logs -f` reads only what was added; MCP: every call on its own thread with a gate of eight, a lock for configuration writes, slow calls as tasks, `pollIntervalMs: 1000`); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
+| **Last updated** | 2026-12-24 (failed tool calls with their reason and `tool_failures`, section 7; waiting jobs start in submission order without the daemon, section 8; heartbeats that do not wait for the disk, section 6; the daemon reads only jobs that have not ended, and `retention.raw_max_age`, section 14); 2026-12-16 (a profile whose agent became another one, `Adapter::successor`, section 15); 2026-12-15 (which adapters take `add_dirs` and `allow_execute`, `session_usage` in the result, section 7.2); 2026-12-15 (a mission's report is written before its final state is saved, and an answered question is not returned again, sections 9.5 and 9.7); 2026-12-14 (an interrupt stays an interrupt when a tool call ends first, section 8.1; taking and withdrawing a message take turns under a lock, section 8.1; `add_dirs` in the task spec; runs below `full-access` the same for every agent: the run request's allowed commands, a note for agents that stop at approvals, unfinished turns continued by the runner, section 8.1, and `allow` on denied actions; `allow_execute` for every adapter with command rules; change lists read the repositories inside a plain directory; shared-workspace warning; daemon log lines; `hufu logs -f` reads only what was added; MCP: every call on its own thread with a gate of eight, a lock for configuration writes, slow calls as tasks, `pollIntervalMs: 1000`); 2026-12-09 (1.3.0: a wait returns with the first job that ends and the end of its final message, a long final message keeps its start and its end, waits on threads of their own and as background tasks, section 11; 2026-12-08, 1.2.0: talking to a running job, section 8.1, and a set lifetime for every file, section 14; 1.1.3: the caller as advisor, section 9.5; 1.1.2: cleanup of old worktrees, `hufu_prune`; Grok Build adapter and setup host; earlier: rewritten after implementation, with a synchronous core, own protocol clients, accounts and pools, setup, daemon, three platforms) |
 | **Related** | [Architecture](../architecture/architecture.md), [Adapter contract](adapter-contract.md), [Requirements](../requirements/requirements.md), [User guide](../guide/user-guide.md) |
 
 This document turns the [architecture](../architecture/architecture.md) into concrete formats and
@@ -255,7 +255,7 @@ generated from the same definitions. What matters to callers that are agents or 
 │       └── pause.request, abort.request
 ├── worktrees/                 # git worktrees of isolated jobs and missions
 └── run/
-    ├── slots/                 # one file per live runner
+    ├── slots/                 # one file per live runner, and one per waiting one
     ├── rr-<pool>              # round-robin counters
     ├── prune.json             # when the automatic cleanup last ran, and what it removed
     └── daemon.json, daemon.log (daemon.log.1), daemon.stop
@@ -267,6 +267,11 @@ What writes each file and when it goes: [storage](storage.md).
 - **Atomicity.** JSON files are written to a temporary sibling and renamed over the target.
   `events.ndjson` is appended one complete line at a time. Reads retry briefly, because on Windows
   a rename can collide with a reader for a moment.
+- **Durability.** A spec, a change of a job's final state and a result are on the disk itself before
+  the write returns. The heartbeat of a running job, once a second at most, is only kept in order:
+  on macOS with a write barrier (`F_BARRIERFSYNC`) instead of a flush of the drive's whole cache,
+  which would hold up every program that writes. A power cut can cost the last heartbeat, not the
+  file.
 - **`state.json`** holds the state, verdict, reason, the profile that is running, runner and agent
   process ids, times, heartbeat, attempt number, last activity and the resolved agent version.
 - **Ordering.** `result.json` is written before `state.json` turns terminal, so a waiter that sees
@@ -290,7 +295,7 @@ Every adapter emits the same event types. Each line of `events.ndjson` is one ev
 | `job.state` | The job entered a new state |
 | `agent.message` | Text from the agent; `final: true` marks the final answer |
 | `agent.thought` | Reasoning text, when the agent exposes it |
-| `tool.call` | A tool call started or changed status. `kind` uses ACP's vocabulary: `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `other` |
+| `tool.call` | A tool call started or changed status. `kind` uses ACP's vocabulary: `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `other`. A tool of an MCP server is titled `mcp: server/tool` for every agent. A failed call says why in `detail.error`, as far as the agent tells |
 | `permission.request` | The agent asked for permission; includes Hufu's decision |
 | `permission.denied` | An action was skipped for lack of permission, whether Hufu denied it or the agent denied itself; `allow` says what would let it through next time, where Hufu can say |
 | `plan` | The agent published or updated a plan |
@@ -319,6 +324,7 @@ Every adapter emits the same event types. Each line of `events.ndjson` is one ev
     "branch": "hufu/j_7k2m9x4qpd", "base": "4c1e9a2"
   },
   "denied_actions": [],
+  "tool_failures": [{"tool": "db/run_query", "error": "server failed to load: npx: not found", "count": 2}],
   "warnings": [],
   "tally": [{"check": "command", "description": "npm test -- auth", "passed": true, "duration_ms": 8412}],
   "usage": {"input_tokens": 48211, "output_tokens": 3907},
@@ -330,7 +336,12 @@ Every adapter emits the same event types. Each line of `events.ndjson` is one ev
 
 A failed job also has `reason` (one of the reason codes in the
 [adapter contract](adapter-contract.md#21-failure-reasons)) and `detail`. A job that handed over
-computer-use steps lists them under `children`; a mission's job carries `mission`. `usage` is what
+computer-use steps lists them under `children`; a mission's job carries `mission`. `tool_failures`
+lists the tools of MCP servers that failed for the agent, each different error once with how often
+it came (at most 20), and is left out when there are none: the agent often works around a server that did not
+start, and only whoever gave the task can mend it. Other failed calls, such as a test run that
+fails, are part of the work and stay in the events. The adapters report all of it through
+`Collected::tool_failed`. `usage` is what
 the job itself used. When the agent counts for its whole session, the result also has
 `session_usage`, its running totals at the end of the job, which a follow-up job takes off its own
 figures.
@@ -365,8 +376,14 @@ can be in its list.
    failed or was rejected ends this job with `dependency_failed`.
 3. **Slot.** The runner takes a slot file under a short-lived lock, subject to the global limit,
    the per-profile limit and, for computer use, the display limit. Until there is room the job
-   stays `queued`. Slot files of dead processes are removed by whoever reads them. With the daemon
-   running, jobs are left for it to start, in submission order (section 14).
+   stays `queued` and keeps a ticket beside the slots, with the time it was submitted and the limits
+   it is under. A runner that asks for a slot first gives every earlier ticket its slot in mind and
+   takes one only if there is still room, so a freed slot goes to the job submitted first among
+   those it lets start: one held back by its own profile's limit holds up nobody else. The job's
+   `last_activity` names the limit in the way and how many jobs are ahead. A ticket counts while
+   its process lives and renews it (every three seconds; ignored after fifteen). Files of dead
+   processes are removed by whoever reads them. With the daemon running, jobs are left for it to
+   start (section 14).
 4. **Launch.** The runner resolves the workspace (creating the worktree if asked), takes a snapshot
    of it, builds the run request and calls the adapter. Below `full-access` the request carries
    the commands the run may use without approval, for an adapter with command rules, and for an
@@ -379,8 +396,8 @@ can be in its list.
 5. **Pool members and retries.** A member that fails with `agent_unavailable`, `auth_required` or
    `rate_limited` is followed by the next member. A failure whose reason is in the retry policy is
    retried after the backoff, up to `max_attempts`.
-6. **Heartbeat.** Every five seconds a watchdog thread rewrites `state.json` with a fresh
-   timestamp.
+6. **Heartbeat.** Every five seconds, or a second after something happened, a watchdog thread
+   rewrites `state.json` with a fresh timestamp (section 6, durability).
 7. **Timeouts.** The watchdog also holds a wall-clock timer per attempt and an inactivity timer.
    Either one firing cancels the agent and ends the job as `timed_out`.
 8. **Cancel.** `hufu cancel` writes `cancel.request`; the watchdog sees it within a second. The
@@ -810,6 +827,10 @@ The daemon is optional and stateless: everything it knows is in the job store.
 - **Queue.** While a daemon is running, `hufu run` records the job as queued for the daemon instead
   of starting a runner. The daemon starts runners oldest first while there is room. If the daemon
   disappears, any `status` or `wait` on such a job starts its runner directly.
+- **Cost.** The daemon looks for work every 400 ms. It reads the jobs that have not ended
+  (`store::OpenJobs`) and leaves out every finished one it has seen, so its cost follows the live
+  work, not the size of the store: with 2,000 finished jobs an idle daemon takes under 1% of a core
+  instead of about 9%.
 - **Lost jobs.** A job that became `lost` with `runner_died` after the daemon started, and whose
   retry policy has attempts left, is put back in the queue.
 - **Cleanup** runs once an hour according to `retention`, see [Cleanup](#cleanup) below.
@@ -843,7 +864,12 @@ more.
   `abandoned` (a mission's running jobs are cancelled first). Its record then ages from that
   moment like any other.
 - **Leftovers.** Temporary directories of `hufu doctor --self-test` and `hufu update` older than a
-  day, and `run/rr-<pool>` files of pools no longer configured, are removed.
+  day, `run/rr-<pool>` files of pools no longer configured, `run/daemon.json` of a daemon gone for
+  a day, slots and tickets of dead runners, and half-written `.tmp` files older than a day are
+  removed.
+- **Raw output.** `raw/` of a job that finished more than `retention.raw_max_age` ago goes, while its
+  events and result stay (`removed_raw`; `hufu prune --raw-older-than`). `hufu logs --raw` then says
+  so. An unreadable value counts as `off`.
 - **Logs.** The daemon writes one dated line to its standard error, which is `run/daemon.log`, for
   each thing it does: start and stop, each queued job it starts with its time in the queue and how
   many were running, a job it could not start, each lost job it queues again, and each cleanup

@@ -317,7 +317,11 @@ pub(crate) fn parse_line(c: &mut Collected, sink: &dyn EventSink, line: &str) {
             };
             let kind = common::tool_kind(&tool);
             let target = args.get("path").or_else(|| args.get("command")).map(common::title_of);
+            let arg = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or("");
             let title = match &target {
+                _ if tool == "mcp" && !arg("toolName").is_empty() => {
+                    common::mcp_title(arg("providerIdentifier"), arg("toolName"))
+                }
                 Some(t) if !t.is_empty() => format!("{tool}: {t}"),
                 _ => tool.clone(),
             };
@@ -327,7 +331,14 @@ pub(crate) fn parse_line(c: &mut Collected, sink: &dyn EventSink, line: &str) {
             }
             let result = body.get("result").cloned().unwrap_or(Value::Null);
             let ok = result.get("success").is_some();
-            c.tool(sink, id, kind, &title, if ok { "completed" } else { "failed" });
+            if ok {
+                c.tool(sink, id, kind, &title, "completed");
+            } else {
+                // One key says how it went wrong: `{"error": {"errorMessage": ...}}`.
+                let how = result.as_object().and_then(|o| o.values().next()).unwrap_or(&result);
+                let said = how.get("errorMessage").or_else(|| how.get("error")).unwrap_or(how);
+                c.tool_failed(sink, id, kind, &title, &common::error_text(said));
+            }
             if ok {
                 if kind == "edit"
                     && let Some(p) = args.get("path").and_then(Value::as_str)
@@ -396,6 +407,16 @@ mod tests {
         let mut req = request(Tier::ReadOnly);
         req.effort = Effort::High;
         assert!(CursorCli.plan(&p, &req).is_err());
+    }
+
+    #[test]
+    fn a_failed_mcp_tool_is_named_and_says_why() {
+        let sink = Memory::default();
+        let mut c = Collected::default();
+        let line = r#"{"type":"tool_call","subtype":"completed","call_id":"t","tool_call":{"mcpToolCall":{"args":{"name":"db-query","providerIdentifier":"db","toolName":"query"},"result":{"error":{"errorMessage":"connection lost"}}}}}"#;
+        parse_line(&mut c, &sink, line);
+        let said = sink.events.lock().unwrap()[0].summary();
+        assert_eq!(said, "other mcp: db/query [failed]: connection lost");
     }
 
     #[test]

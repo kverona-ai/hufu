@@ -313,11 +313,14 @@ pub struct Retention {
     /// Worktrees of finished jobs and missions that no job has used for this long are removed;
     /// their branches stay. `off` keeps them until they are removed by hand.
     pub worktree_max_age: String,
+    /// The untouched output of agents (`raw/` in a finished job's directory) older than this is
+    /// removed; the job's events and result stay. `off` keeps it as long as the record.
+    pub raw_max_age: String,
 }
 
 impl Default for Retention {
     fn default() -> Self {
-        Retention { max_age: "30d".into(), max_jobs: 2000, worktree_max_age: "30d".into() }
+        Retention { max_age: "30d".into(), max_jobs: 2000, worktree_max_age: "30d".into(), raw_max_age: "7d".into() }
     }
 }
 
@@ -326,6 +329,11 @@ impl Retention {
     /// value that cannot be read, since a mistake should not remove anything.
     pub fn worktree_limit(&self) -> Option<Duration> {
         parse_limit(&self.worktree_max_age).unwrap_or(None)
+    }
+
+    /// The same for the untouched output of agents.
+    pub fn raw_limit(&self) -> Option<Duration> {
+        parse_limit(&self.raw_max_age).unwrap_or(None)
     }
 }
 
@@ -439,6 +447,9 @@ impl Config {
         }
         if let Err(e) = parse_limit(&self.retention.worktree_max_age) {
             out.push(format!("retention.worktree_max_age: {e}"));
+        }
+        if let Err(e) = parse_limit(&self.retention.raw_max_age) {
+            out.push(format!("retention.raw_max_age: {e}"));
         }
         if self.defaults.permission == Tier::FullAccess {
             out.push("defaults.permission: `full-access` cannot be the global default; ask for it per task, or on a profile with `allow_full_access: true`".into());

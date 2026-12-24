@@ -487,7 +487,12 @@ impl Stream {
             .unwrap_or_else(|| if name.is_empty() { kind.clone() } else { name.to_string() });
         self.tools.insert(id.to_string(), (kind.clone(), title.clone()));
         let status = text("status").unwrap_or(if started { "pending" } else { "in_progress" });
-        c.tool(sink, id, &kind, &title, status);
+        let said = if status == "failed" { common::content_text(v) } else { String::new() };
+        if status == "failed" {
+            c.tool_failed(sink, id, &kind, &title, &said);
+        } else {
+            c.tool(sink, id, &kind, &title, status);
+        }
         let path = matches!(kind.as_str(), "edit" | "delete" | "move");
         if status == "completed" && path {
             v.get("locations").and_then(Value::as_array).into_iter().flatten().for_each(|l| {
@@ -495,12 +500,9 @@ impl Stream {
             });
         }
         // A call `dontAsk` refuses fails with "Tool `...` was not executed: denied by ...".
-        if status == "failed" {
-            let said = content_text(v);
-            if said.contains("was not executed") || said.contains("denied by") {
-                let allow = c.hint(&kind, &title);
-                c.deny_with(sink, if name.is_empty() { &kind } else { name }, &kind, &title, allow);
-            }
+        if said.contains("was not executed") || said.contains("denied by") {
+            let allow = c.hint(&kind, &title);
+            c.deny_with(sink, if name.is_empty() { &kind } else { name }, &kind, &title, allow);
         }
     }
 
@@ -525,12 +527,6 @@ impl Stream {
         // Left out when Grok does not know the whole cost, as for most subscription logins.
         c.usage.cost_usd = v.get("total_cost_usd").and_then(Value::as_f64);
     }
-}
-
-/// The text of a tool update's `content`: a list of `{"type": "content", "content": {"text": ...}}`.
-fn content_text(v: &Value) -> String {
-    let items = v.get("content").and_then(Value::as_array).into_iter().flatten();
-    items.filter_map(|i| i.pointer("/content/text").or_else(|| i.get("text"))?.as_str()).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]

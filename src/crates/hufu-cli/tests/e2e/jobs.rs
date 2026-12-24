@@ -460,6 +460,23 @@ fn retryable_failures_are_retried_with_backoff() {
 }
 
 #[test]
+fn a_failing_mcp_tool_reaches_the_result_with_its_reason() {
+    let env = Env::new("mcp-fail");
+    for agent in ["codex", "agy", "claude"] {
+        let (code, r) = env.run(&["-a", agent, "[[fake:mcp-fail=npx: no such file]]"]);
+        assert_eq!((code, r["state"].as_str()), (0, Some("succeeded")), "{r}");
+        let failed = json!([{"tool": "db/run_query", "error": "npx: no such file", "count": 2}]);
+        assert_eq!(r["tool_failures"], failed, "{agent}: {r}");
+        assert!(r["warnings"].to_string().contains("2 call(s) to MCP tools failed"), "{agent}: {r}");
+        let job = r["job"].as_str().unwrap();
+        let log = env.hufu(&["logs", job]).expect(0).stdout;
+        assert!(log.contains("mcp: db/run_query [failed]: npx: no such file"), "{agent}: {log}");
+        let shown = env.hufu(&["result", job]).expect(0).stdout;
+        assert!(shown.contains("db/run_query (2 times): npx: no such file"), "{agent}: {shown}");
+    }
+}
+
+#[test]
 fn cancelling_stops_the_job_and_its_agent() {
     let env = Env::new("cancel");
     let job = env.start(&["-a", "codex", "[[fake:hang]]"]);

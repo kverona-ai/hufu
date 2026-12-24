@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use hufu_contract::{
     Adapter, AdapterError, CancelToken, Capabilities, Effort, EventBody, EventSink, LaunchPlan, ModelInfo, ModelList,
-    ProbeResult, Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier,
+    ProbeResult, Profile, RawStream, RunOutcome, RunRequest, StructuredOutput, Tier, proc,
 };
 use serde_json::Value;
 
@@ -25,18 +25,27 @@ pub(crate) const FORBIDDEN: &[&str] = &[
     "--yolo",
     "--full-auto",
     "--approve-for-me",
+    "--approvals-reviewer",
     "--not-so-yolo",
     "--ask-for-approval",
     "-a",
     "--add-dir",
     "--dangerously-bypass-hook-trust",
-    // These run the job somewhere Hufu does not look: in a worktree of Codex's own, or in the cloud.
+    // These run the job somewhere Hufu does not look: in a worktree of Codex's own, in the cloud,
+    // or on another machine's app server.
     "--worktree",
     "--cloud",
+    "--remote",
 ];
 /// Configuration keys that decide what a run may do. A profile may not set them with `-c`.
 const FORBIDDEN_KEYS: &[&str] =
     &["approval_policy", "approvals_reviewer", "sandbox_mode", "sandbox_workspace_write", "default_permissions"];
+
+/// The overrides that keep a run inside its sandbox: nothing is asked, and no automatic reviewer
+/// stands ready to answer.
+pub(crate) fn no_approvals() -> [String; 4] {
+    ["-c".into(), "approval_policy=\"never\"".into(), "-c".into(), "approvals_reviewer=\"user\"".into()]
+}
 
 /// Rejects `-c key=value` overrides in a profile's `args` that would change the tier.
 pub(crate) fn check_config_overrides(profile: &Profile) -> Result<(), AdapterError> {
@@ -244,17 +253,14 @@ impl Adapter for CodexCli {
         // Since 0.174 `codex exec` honours the approval policy and reviewer of the user's
         // config.toml, and an `auto_review` reviewer could approve a step outside the sandbox. The
         // lower tiers pin `never`, Codex's setting for non-interactive runs: nothing escalates.
+        // Since 0.180 the automatic reviewer is on unless a reviewer is set, so that is pinned too.
         match req.permission {
-            Tier::ReadOnly => {
-                a.extend(["--sandbox".into(), "read-only".into(), "-c".into(), "approval_policy=\"never\"".into()])
-            }
-            Tier::WorkspaceWrite => a.extend([
-                "--sandbox".into(),
-                "workspace-write".into(),
-                "-c".into(),
-                "approval_policy=\"never\"".into(),
-            ]),
+            Tier::ReadOnly => a.extend(["--sandbox".into(), "read-only".into()]),
+            Tier::WorkspaceWrite => a.extend(["--sandbox".into(), "workspace-write".into()]),
             Tier::FullAccess => a.push("--dangerously-bypass-approvals-and-sandbox".into()),
+        }
+        if req.permission != Tier::FullAccess {
+            a.extend(no_approvals());
         }
         if let Some(level) = effort_value(&req.effort)? {
             a.extend(["-c".into(), format!("model_reasoning_effort={}", toml_string(&level))]);
@@ -448,16 +454,19 @@ pub(crate) fn parse_item(c: &mut Collected, sink: &dyn EventSink, item: &Value, 
         }
         "command_execution" => {
             let command = text("command");
-            c.tool(sink, id, "execute", command, status);
             let output = text("aggregated_output");
+            if status == "failed" {
+                let code = item.get("exit_code").or_else(|| item.get("exitCode")).and_then(Value::as_i64);
+                let code = code.map(|c| format!("exit code {c}: ")).unwrap_or_default();
+                c.tool_failed(sink, id, "execute", command, &format!("{code}{}", proc::tail(output, 300)));
+            } else {
+                c.tool(sink, id, "execute", command, status);
+            }
             let declined = text("status") == "declined";
             let blocked = text("status") == "failed" && common::looks_like_denial(output);
             if declined || blocked {
-                let detail = if declined {
-                    "declined by the approval policy".to_string()
-                } else {
-                    hufu_contract::proc::tail(output, 300)
-                };
+                let detail =
+                    if declined { "declined by the approval policy".to_string() } else { proc::tail(output, 300) };
                 let allow = c.hint("execute", command);
                 c.deny_with(sink, command, "execute", &detail, allow);
             }
@@ -479,10 +488,14 @@ pub(crate) fn parse_item(c: &mut Collected, sink: &dyn EventSink, item: &Value, 
             }
         }
         "mcp_tool_call" => {
-            let title = format!("{}.{}", text("server"), text("tool"));
-            c.tool(sink, id, "other", &title, status);
+            let title = common::mcp_title(text("server"), text("tool"));
             // "MCP tool call requires approval, but approval policy is never".
-            let error = item.get("error").map(common::title_of).unwrap_or_default();
+            let error = item.get("error").map(common::error_text).unwrap_or_default();
+            if status == "failed" {
+                c.tool_failed(sink, id, "other", &title, &error);
+            } else {
+                c.tool(sink, id, "other", &title, status);
+            }
             if status == "failed" && error.contains("requires approval") {
                 let allow = format!(
                     "approve the tool in Codex's config.toml (`[mcp_servers.{}]`, `default_tools_approval_mode = \"approve\"`), or run at full-access",
@@ -613,6 +626,29 @@ mod tests {
         assert!(CodexCli.plan(&p, &req).unwrap().args.contains(&"model_reasoning_effort=\"xhigh\"".to_string()));
         req.effort = Effort::Off;
         assert!(CodexCli.plan(&p, &req).is_err());
+    }
+
+    #[test]
+    fn no_reviewer_can_let_a_sandboxed_run_out() {
+        for (tier, pinned) in [(Tier::ReadOnly, true), (Tier::WorkspaceWrite, true), (Tier::FullAccess, false)] {
+            let plan = CodexCli.plan(&profile("codex-cli"), &request(tier)).unwrap();
+            let has = |v: &str| plan.args.windows(2).any(|w| w[0] == "-c" && w[1] == v);
+            assert_eq!(has("approvals_reviewer=\"user\""), pinned, "{tier}");
+            assert_eq!(has("approval_policy=\"never\""), pinned, "{tier}");
+        }
+        for flag in ["--approvals-reviewer=auto_review", "--remote=wss://elsewhere"] {
+            let own = Profile { args: vec![flag.into()], ..profile("codex-cli") };
+            assert!(CodexCli.plan(&own, &request(Tier::ReadOnly)).is_err(), "{flag}");
+        }
+    }
+
+    #[test]
+    fn a_failed_command_says_how_it_ended() {
+        let sink = Memory::default();
+        let mut c = Collected::default();
+        let line = r#"{"type":"item.completed","item":{"id":"i","type":"command_execution","command":"npm test","aggregated_output":"2 failing\n","exit_code":1,"status":"failed"}}"#;
+        parse_line(&mut c, &sink, line);
+        assert_eq!(sink.events.lock().unwrap()[0].summary(), "execute npm test [failed]: exit code 1: 2 failing");
     }
 
     #[test]

@@ -182,7 +182,7 @@ echo "exit: $?"            # 0 accepted, 3 failed, 5 timed out, 8 rejected by a 
 | Mode | How | Use when |
 |---|---|---|
 | **On demand** | Nothing to start. Each `hufu run` starts its own detached runner. Limits on concurrent jobs hold | Normal use |
-| **Daemon** | `hufu daemon start`, or `hufu daemon run` under a service manager | Strict start order for queued jobs, automatic restart of lost jobs that may be retried, hourly pruning |
+| **Daemon** | `hufu daemon start`, or `hufu daemon run` under a service manager | Automatic restart of lost jobs that may be retried, hourly pruning |
 
 The daemon keeps no state of its own; it can be stopped and started at any time, and stopping it
 does not touch running jobs. It is not needed for the MCP server.
@@ -246,7 +246,7 @@ Hufu does not install these units itself.
 **Disk use.** Most of it is worktrees: a job or mission with `isolation: worktree` leaves a full
 checkout of the repository under `~/.hufu/worktrees`. A job directory holds the raw agent output,
 which can reach tens of megabytes for long runs. `retention` in the configuration bounds both:
-worktrees unused for 30 days, records older than 30 days and beyond 2000 jobs are removed once an
+raw output older than 7 days, worktrees unused for 30 days, records older than 30 days and beyond 2000 jobs are removed once an
 hour, by the daemon or, without one, by the runner of a job that ends. Branches stay, and
 uncommitted changes in a worktree are committed to its branch first. `hufu prune` (or `hufu_prune`
 from an agent) does it on demand; see

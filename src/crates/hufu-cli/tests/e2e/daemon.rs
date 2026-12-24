@@ -57,6 +57,33 @@ fn the_limit_on_concurrent_jobs_holds_without_a_daemon() {
 }
 
 #[test]
+fn jobs_start_in_the_order_they_were_submitted_without_a_daemon() {
+    let env = Env::new("fifo");
+    env.config(json!({"limits": {"max_concurrent_jobs": 1}}));
+    let first = env.start(&["-a", "codex", "[[fake:slow=2500]]"]);
+    env.until(&first, "running", |s| s["state"] == "running");
+    let queued: Vec<String> = (0..4)
+        .map(|i| {
+            let job = env.start(&["-a", "codex", &format!("[[fake:slow=100]] {i}")]);
+            // In the queue before the next one is submitted, and it says what it waits for.
+            let ahead = if i == 0 { ")".to_string() } else { format!(", {i} job(s) ahead)") };
+            let wanted = format!("waiting for a free slot (limits.max_concurrent_jobs is 1{ahead}");
+            env.until(&job, &wanted, |s| s["last_activity"].as_str() == Some(wanted.as_str()));
+            job
+        })
+        .collect();
+    let mut wait = vec!["wait", "--timeout", "60s"];
+    wait.extend(queued.iter().map(String::as_str));
+    env.hufu(&wait).expect(0);
+    let starts: Vec<String> =
+        queued.iter().map(|id| env.state(id)["started_at"].as_str().unwrap().to_string()).collect();
+    assert!(starts.is_sorted(), "{starts:?}");
+    let left: Vec<_> =
+        std::fs::read_dir(env.home.join("run").join("slots")).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(left.iter().all(|n| !n.to_string_lossy().ends_with(".wait")), "{left:?}");
+}
+
+#[test]
 fn the_daemon_starts_queued_jobs_in_order() {
     let env = Env::new("daemon");
     env.config(json!({"limits": {"max_concurrent_jobs": 1}}));

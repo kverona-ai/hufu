@@ -9,7 +9,8 @@
 //! `[[fake:<scenario>=<argument>]]`, or by the `HUFU_FAKE_SCENARIO` variable. Scenarios:
 //! `ok` (default), `write[=file]`, `deny`, `json[=text]`, `reply=text`, `env=VAR`, `args`,
 //! `slow[=ms]`, `work[=<calls>x<ms>]` (tool calls spaced in time), `hang`, `silent`, `crash`,
-//! `empty`, `malformed`, `auth`, `rate-limit`,
+//! `empty`, `malformed`, `auth`, `rate-limit`, `mcp-fail[=error]` (codex, agy and claude: a tool of an
+//! MCP server fails twice, the turn goes on),
 //! `permission` and `refuse` (ACP only), `deny-stop` (agy only: the turn ends at a denied
 //! command without an answer, as `agy` 1.5.25 does) and `subagent-stop` (agy only: the turn starts
 //! a subagent and ends with a progress note, as `agy` 1.5.30 does). The agy fake leaves out the
@@ -160,6 +161,8 @@ impl Script {
 trait Voice {
     fn start(&mut self, session: &str);
     fn tool(&mut self, id: &str, kind: &str, title: &str, denied: bool);
+    /// A tool of an MCP server fails.
+    fn mcp_failed(&mut self, _id: &str, _server: &str, _tool: &str, _error: &str) {}
     fn say(&mut self, text: &str);
     /// Ends a successful turn.
     fn finish(&mut self, text: Option<&str>);
@@ -224,6 +227,11 @@ fn perform(script: &Script, voice: &mut dyn Voice) -> i32 {
     if script.scenario == "deny" {
         voice.tool("t3", "execute", "npm test", true);
     }
+    if script.scenario == "mcp-fail" {
+        let error = script.arg.as_deref().unwrap_or("server failed to load");
+        voice.mcp_failed("m1", "db", "run_query", error);
+        voice.mcp_failed("m2", "db", "run_query", error);
+    }
     let text = script.answer();
     voice.say(&text);
     voice.finish(Some(&text));
@@ -255,6 +263,11 @@ impl Voice for Codex {
                 json!({"type": "item.completed", "item": {"id": id, "type": "command_execution", "command": title, "aggregated_output": "", "exit_code": if denied { Value::Null } else { json!(0) }, "status": status}}),
             );
         }
+    }
+    fn mcp_failed(&mut self, id: &str, server: &str, tool: &str, error: &str) {
+        emit(
+            json!({"type": "item.completed", "item": {"id": id, "type": "mcp_tool_call", "server": server, "tool": tool, "arguments": {}, "status": "failed", "error": {"message": error}}}),
+        );
     }
     fn say(&mut self, text: &str) {
         emit(json!({"type": "item.completed", "item": {"id": "msg", "type": "agent_message", "text": text}}));
@@ -323,6 +336,13 @@ impl Voice for Agy {
         }
         emit(
             json!({"event": "step_update", "step_update": {"step_index": self.step, "state": state, "step_type": "tool", "tool_name": name, "tool_info": info}}),
+        );
+    }
+    fn mcp_failed(&mut self, _id: &str, server: &str, tool: &str, error: &str) {
+        self.step += 1;
+        emit(
+            json!({"event": "step_update", "step_update": {"step_index": self.step, "state": "ERROR", "step_type": "tool", "tool_name": "call_mcp_tool", "tool_info": {
+                "name": "call_mcp_tool", "parameters": {"ServerName": server, "ToolName": tool, "Arguments": {}}, "error": {"type": "TOOL_ERROR", "message": error}}}}),
         );
     }
     fn say(&mut self, text: &str) {
@@ -631,6 +651,14 @@ impl Voice for Claude {
         if denied {
             self.denied.push(json!({"tool_name": name, "tool_use_id": id, "tool_input": input}));
         }
+    }
+    fn mcp_failed(&mut self, id: &str, server: &str, tool: &str, error: &str) {
+        emit(
+            json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": format!("mcp__{server}__{tool}"), "input": {}}]}, "session_id": self.session}),
+        );
+        emit(
+            json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "is_error": true, "content": [{"type": "text", "text": error}]}]}, "session_id": self.session}),
+        );
     }
     fn say(&mut self, text: &str) {
         emit(

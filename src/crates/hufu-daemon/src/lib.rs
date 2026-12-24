@@ -15,7 +15,7 @@ use hufu_core::config::{self, Config, Home};
 use hufu_core::error::{HufuError, Result};
 use hufu_core::prune;
 use hufu_core::slots;
-use hufu_core::store::{self, State};
+use hufu_core::store::{self, JobState, OpenJobs, State};
 use hufu_core::submit::{self, DaemonInfo};
 
 /// One line of the daemon's log: what it did, with when.
@@ -33,18 +33,25 @@ pub fn status(home: &Home) -> Option<DaemonInfo> {
 }
 
 /// Starts queued jobs while there is room, oldest first. Returns how many were started.
-pub fn start_queued(home: &Home, config: &Config, launched: &mut BTreeMap<String, Instant>) -> usize {
-    let jobs = store::list_jobs(home);
+/// `jobs` are the jobs that have not ended.
+pub fn start_queued(
+    home: &Home,
+    config: &Config,
+    jobs: &[JobState],
+    launched: &mut BTreeMap<String, Instant>,
+) -> usize {
     launched.retain(|id, at| {
         jobs.iter().any(|j| &j.id == id && j.state == State::Queued && j.runner_pid.is_none())
             && at.elapsed() < Duration::from_secs(30)
     });
+    let waits =
+        |j: &&JobState| j.state == State::Queued && j.runner_pid.is_none() && j.queue.as_deref() == Some("daemon");
+    if !jobs.iter().any(|j| waits(&j)) {
+        return 0;
+    }
     let mut busy = slots::live(home).iter().filter(|s| s.counted).count() + launched.len();
     let mut started = 0;
-    for job in jobs
-        .iter()
-        .filter(|j| j.state == State::Queued && j.runner_pid.is_none() && j.queue.as_deref() == Some("daemon"))
-    {
+    for job in jobs.iter().filter(waits) {
         if launched.contains_key(&job.id) {
             continue;
         }
@@ -71,41 +78,52 @@ pub fn start_queued(home: &Home, config: &Config, launched: &mut BTreeMap<String
     started
 }
 
-/// Puts jobs whose runner died back in the queue, when their retry policy has attempts left.
-pub fn requeue_lost(home: &Home, since_ms: u64) -> usize {
-    let mut count = 0;
-    for mut job in store::list_jobs(home) {
-        if job.state != State::Lost || job.reason.as_deref() != Some(reason::RUNNER_DIED) {
-            continue;
+/// The jobs that have not ended. One whose runner died goes back in the queue first, when its retry
+/// policy has attempts left; every other finished one is not read again.
+pub fn open_jobs(home: &Home, open: &mut OpenJobs, since_ms: u64) -> Vec<JobState> {
+    let mut jobs = open.load(home);
+    jobs.retain_mut(|job| {
+        let goes_on = !job.state.is_terminal() || requeue_lost(home, job, since_ms);
+        if !goes_on {
+            open.settle(&job.id);
         }
-        if job.finished_at.as_deref().and_then(parse_rfc3339).unwrap_or(0) < since_ms {
-            continue;
-        }
-        let Ok(spec) = store::load_spec(home, &job.id) else {
-            continue;
-        };
-        if job.attempt >= spec.retry.max_attempts || store::cancel_requested(home, &job.id) {
-            continue;
-        }
-        job.state = State::Queued;
-        job.reason = None;
-        job.detail = None;
-        job.finished_at = None;
-        job.runner_pid = None;
-        job.agent_pid = None;
-        job.heartbeat_at = None;
-        job.queue = Some("daemon".into());
-        if store::save_state(home, &job).is_ok() {
-            // The job takes messages again: its restart carries every one it got.
-            store::reopen_inbox(home, &job.id);
-            log(format_args!(
-                "queued {} again: its runner died (attempt {} of {})",
-                job.id, job.attempt, spec.retry.max_attempts
-            ));
-            count += 1;
-        }
+        goes_on
+    });
+    jobs
+}
+
+/// Puts a job whose runner died back in the queue, when its retry policy has attempts left.
+fn requeue_lost(home: &Home, job: &mut JobState, since_ms: u64) -> bool {
+    if job.state != State::Lost
+        || job.reason.as_deref() != Some(reason::RUNNER_DIED)
+        || job.finished_at.as_deref().and_then(parse_rfc3339).unwrap_or(0) < since_ms
+    {
+        return false;
     }
-    count
+    let Ok(spec) = store::load_spec(home, &job.id) else {
+        return false;
+    };
+    if job.attempt >= spec.retry.max_attempts || store::cancel_requested(home, &job.id) {
+        return false;
+    }
+    job.state = State::Queued;
+    job.reason = None;
+    job.detail = None;
+    job.finished_at = None;
+    job.runner_pid = None;
+    job.agent_pid = None;
+    job.heartbeat_at = None;
+    job.queue = Some("daemon".into());
+    if store::save_state(home, job).is_err() {
+        return false;
+    }
+    // The job takes messages again: its restart carries every one it got.
+    store::reopen_inbox(home, &job.id);
+    log(format_args!(
+        "queued {} again: its runner died (attempt {} of {})",
+        job.id, job.attempt, spec.retry.max_attempts
+    ));
+    true
 }
 
 /// Runs the daemon in the foreground until it is asked to stop.
@@ -128,6 +146,7 @@ pub fn run(home: &Home, version: &str) -> Result<()> {
     let mut beat = Instant::now();
     let started_ms = hufu_contract::time::now_ms();
     let mut launched = BTreeMap::new();
+    let mut open = OpenJobs::default();
     let first = config::load(home, &home.root).map(|l| l.config);
     // Nothing is cleaned up on the strength of a configuration that could not be read: the
     // defaults might remove what the user's own file keeps.
@@ -159,17 +178,18 @@ pub fn run(home: &Home, version: &str) -> Result<()> {
             }
             config_read = Instant::now();
         }
-        requeue_lost(home, started_ms);
-        start_queued(home, &config, &mut launched);
+        let jobs = open_jobs(home, &mut open, started_ms);
+        start_queued(home, &config, &jobs, &mut launched);
         if config_ok && pruned.map(|t| t.elapsed() > prune::AUTO_EVERY).unwrap_or(true) {
             let began = Instant::now();
             match prune::auto(home, &config) {
                 Ok(r) => log(format_args!(
-                    "cleaned up in {:.1}s: {} worktree(s), {} job(s), {} mission(s), {} byte(s) freed{}",
+                    "cleaned up in {:.1}s: {} worktree(s), {} job(s), {} mission(s), raw output of {} job(s), {} byte(s) freed{}",
                     began.elapsed().as_secs_f64(),
                     r.removed_worktrees.len(),
                     r.removed_jobs.len(),
                     r.removed_missions.len(),
+                    r.removed_raw.len(),
                     r.freed_bytes,
                     if r.errors.is_empty() { String::new() } else { format!("; not removed: {}", r.errors.join("; ")) }
                 )),

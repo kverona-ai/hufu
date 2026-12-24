@@ -119,6 +119,63 @@ fn worktrees_can_be_cleaned_up_by_hand_and_branches_stay() {
 }
 
 #[test]
+fn raw_output_goes_before_the_record_and_leftovers_go_too() {
+    let env = Env::new("prune-raw");
+    quiet_automatic_cleanup(&env);
+    let (_, r) = env.run(&["-a", "codex", "hello"]);
+    let job = r["job"].as_str().unwrap();
+    let raw = env.job_file(job, "raw");
+    let active = env.start(&["-a", "codex", "[[fake:hang]]"]);
+    env.until_agent_runs(&active);
+    let (_, defaults) = env.json(&["prune", "--dry-run"]);
+    assert_eq!(
+        (defaults["limits"]["raw"].as_str(), &defaults["removed_raw"]),
+        (Some("7d"), &Value::Null),
+        "{defaults}"
+    );
+    assert!(defaults["disk"]["raw_bytes"].as_u64().unwrap() > 0, "{defaults}");
+    let (_, off) = env.json(&["prune", "--raw-older-than", "off", "--dry-run"]);
+    assert_eq!(off["limits"]["raw"], "off");
+
+    // A runner that died in the queue, and a daemon killed long ago.
+    let old = std::time::SystemTime::now() - Duration::from_secs(3 * 86400);
+    let age = |path: &Path| std::fs::File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
+    std::fs::create_dir_all(env.home.join("run").join("slots")).unwrap();
+    let ticket = env.home.join("run").join("slots").join("j_gone.slot");
+    std::fs::write(&ticket, json!({"job": "j_gone", "pid": 0, "profile": "codex"}).to_string()).unwrap();
+    let daemon = env.home.join("run").join("daemon.json");
+    std::fs::write(
+        &daemon,
+        json!({"pid": 1, "started_at": "2026-01-01T00:00:00.000Z", "version": "1.0.0"}).to_string(),
+    )
+    .unwrap();
+    let half = env.home.join("run").join(".prune.json.1.2.3.tmp");
+    std::fs::write(&half, "{").unwrap();
+    let fresh = env.home.join("run").join(".prune.json.1.2.4.tmp");
+    std::fs::write(&fresh, "{").unwrap();
+    age(&daemon);
+    age(&half);
+
+    std::thread::sleep(Duration::from_millis(20));
+    let (_, dry) = env.json(&["prune", "--raw-older-than", "0s", "--dry-run"]);
+    assert_eq!(strings(&dry["removed_raw"]), [job], "{dry}");
+    assert!(raw.is_dir() && daemon.exists() && half.exists() && ticket.exists(), "a dry run removed something");
+    let (_, done) = env.json(&["prune", "--raw-older-than", "0s"]);
+    assert_eq!(strings(&done["removed_raw"]), [job], "a running job keeps its output: {done}");
+    assert!(!raw.exists() && !daemon.exists() && !half.exists() && !ticket.exists(), "{done}");
+    assert!(fresh.exists() && env.job_file(&active, "raw").is_dir());
+
+    // The record, its events and its result stay; the raw log says where it went.
+    assert!(env.hufu(&["logs", job]).expect(0).stdout.contains("answer"));
+    env.hufu(&["result", job]).expect(0);
+    let gone = env.hufu(&["logs", job, "--raw"]);
+    assert!(gone.code == 2 && gone.stderr.contains("retention.raw_max_age"), "{}", gone.stderr);
+    assert_eq!(env.hufu(&["config", "set", "retention.raw_max_age", "soon"]).code, 2);
+    env.hufu(&["cancel", &active]).expect(0);
+    env.hufu(&["wait", &active, "--timeout", "30s"]).expect(4);
+}
+
+#[test]
 fn a_finished_job_cleans_up_old_worktrees_without_a_daemon() {
     let env = Env::new("prune-runner");
     env.git_init();

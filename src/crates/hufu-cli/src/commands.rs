@@ -452,9 +452,15 @@ fn cmd_result(app: &App, partial: &str, full: bool) -> Result<i32> {
 fn follow(app: &App, id: &str, mut after: u64, as_json: bool, limit: Option<Duration>) -> Result<JobState> {
     let started = Instant::now();
     submit::kick(&app.home, id);
+    let mut offset = 0u64;
     loop {
         let state = store::load_state(&app.home, id)?;
-        for event in store::read_events(&app.home, id, after) {
+        let (events, next) = store::read_events_from(&app.home, id, offset);
+        offset = next;
+        for event in events {
+            if event.seq <= after {
+                continue;
+            }
             after = event.seq;
             if as_json {
                 println!("{}", serde_json::to_string(&event).unwrap_or_default());
@@ -473,7 +479,13 @@ fn follow(app: &App, id: &str, mut after: u64, as_json: bool, limit: Option<Dura
 fn cmd_logs(app: &App, a: LogsArgs) -> Result<i32> {
     let id = store::resolve_job(&app.home, &a.job)?;
     if a.raw {
-        let path = app.home.job(&id).join("raw").join(if a.stderr { "stderr.log" } else { "stdout.log" });
+        let raw = app.home.job(&id).join("raw");
+        if !raw.exists() {
+            return Err(HufuError::usage(format!(
+                "the untouched output of `{id}` was cleaned up (retention.raw_max_age); `hufu logs {id}` and `hufu result {id}` still have its events and result"
+            )));
+        }
+        let path = raw.join(if a.stderr { "stderr.log" } else { "stdout.log" });
         let mut offset = 0u64;
         loop {
             // Whether the job had ended is read first, so that what it wrote before is still shown.
@@ -646,16 +658,14 @@ fn cmd_doctor(app: &App, a: DoctorArgs) -> Result<i32> {
 
 fn cmd_prune(app: &App, a: PruneArgs) -> Result<i32> {
     let loaded = app.load()?;
-    let worktrees_older_than = match a.worktrees_older_than.as_deref() {
-        Some(text) => {
-            Some(config::parse_limit(text).map_err(|e| HufuError::usage(format!("--worktrees-older-than: {e}")))?)
-        }
-        None => None,
+    let limit = |flag: &str, text: Option<&str>| {
+        text.map(|t| config::parse_limit(t).map_err(|e| HufuError::usage(format!("{flag}: {e}")))).transpose()
     };
     let opts = PruneOptions {
         older_than: a.older_than.as_deref().map(|t| duration("--older-than", t)).transpose()?,
         keep: a.keep,
-        worktrees_older_than,
+        worktrees_older_than: limit("--worktrees-older-than", a.worktrees_older_than.as_deref())?,
+        raw_older_than: limit("--raw-older-than", a.raw_older_than.as_deref())?,
         worktrees: a.worktrees,
         measure: true,
         dry_run: a.dry_run,

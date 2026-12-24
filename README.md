@@ -292,6 +292,10 @@ them, so `hufu doctor` lists the ones that go beyond `read-only` and `workspace-
 Antigravity, Claude Code, Grok Build and Cursor's old CLI. It does the same for Antigravity, Grok Build and
 Kimi Code as verified ACP agents, because an action that their own rules allow never reaches Hufu.
 
+When a tool of an MCP server fails for the agent, because the server did not start or does not offer
+the tool, the result names it under `tool_failures` with what it said, so you mend the server instead
+of sending the job again.
+
 **More directories beside the workspace.** `--add-dir <dir>` (`add_dirs` in a task file or on
 `hufu_submit`) lets the agent use another directory under the job's tier, for example a sibling
 repository it has to read. Antigravity, Claude Code, Codex, Kimi Code, ACP agents that support it
@@ -587,7 +591,8 @@ On the command line: `hufu mission start --advisor caller --plan plan.yaml "<goa
 
 **Limits apply in every case.** At most `limits.max_concurrent_jobs` jobs run at once (default 4),
 and `limits.per_profile.<name>` caps one profile. A job over a limit waits as `queued`; it is not
-moved to another executor.
+moved to another executor. Waiting jobs start in the order they were submitted, and `hufu status`
+says which limit holds one back and how many are ahead of it.
 
 More in the user guide: [pools](doc/guide/user-guide.md#pools),
 [model and effort](doc/guide/user-guide.md#model-and-effort) and
@@ -645,7 +650,8 @@ Details: [Talking to a running job](doc/guide/user-guide.md#talking-to-a-running
 
 A job or mission with `isolation: worktree` works in a git worktree of its own, a full checkout of
 the repository under `~/.hufu/worktrees`. Hufu removes these on its own once no job has used them
-for 30 days, together with job records older than 30 days. You can clean up at any time, or let
+for 30 days, together with job records older than 30 days. An agent's raw output, most of what a job
+takes on disk, goes after 7 days; the job's events and result stay. You can clean up at any time, or let
 your agent do it:
 
 > How much disk is Hufu using? Clean up the worktrees nobody has touched for a week.
@@ -661,6 +667,7 @@ command line:
 ```console
 $ hufu prune --dry-run                    # what would go, and what Hufu uses on disk
 $ hufu prune --worktrees-older-than 7d
+$ hufu prune --raw-older-than 0s          # the agents' raw output of finished jobs, now
 ```
 
 - Nothing that is still running is touched: no running or queued job, no mission that has not
@@ -677,6 +684,7 @@ $ hufu prune --worktrees-older-than 7d
   how long it waited in the queue) and each cleanup (with how long it took).
 - The cleanup runs once an hour, in the daemon or, without one, after a job ends.
   `retention.worktree_max_age` sets the 30 days, and `off` keeps worktrees until you remove them.
+  `retention.raw_max_age` sets the 7 days for raw output.
 
 Details: [Freeing disk space](doc/guide/user-guide.md#freeing-disk-space). Every file Hufu writes,
 and when it goes: [storage](doc/technical/storage.md).

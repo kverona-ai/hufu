@@ -1,5 +1,5 @@
 //! Cleaning up what Hufu keeps on disk: the git worktrees of isolated jobs and missions, the
-//! records of finished jobs and missions, and leftovers.
+//! records of finished jobs and missions, the untouched agent output inside them, and leftovers.
 //!
 //! It runs on demand (`hufu prune`, the `hufu_prune` tool) and on its own: the daemon runs it once
 //! an hour, and without a daemon a job's runner runs it when its job ends, at most once an hour.
@@ -20,7 +20,7 @@ use crate::config::{Config, Home};
 use crate::error::Result;
 use crate::mission::{self, Mission};
 use crate::store::{self, JobState};
-use crate::workspace;
+use crate::{slots, submit, workspace};
 
 /// How often the automatic cleanup runs.
 pub const AUTO_EVERY: Duration = Duration::from_secs(3600);
@@ -37,6 +37,9 @@ pub struct PruneOptions {
     /// Remove worktrees that no job has used for this long; `Some(None)` keeps every worktree.
     /// Default: `retention.worktree_max_age`.
     pub worktrees_older_than: Option<Option<Duration>>,
+    /// Remove the untouched agent output of jobs that finished longer ago than this; `Some(None)`
+    /// keeps it. Default: `retention.raw_max_age`.
+    pub raw_older_than: Option<Option<Duration>>,
     /// Also remove the worktree of every record this run removes, however recently it was used.
     pub worktrees: bool,
     /// Measure what Hufu keeps on disk. This walks every directory under the home.
@@ -51,6 +54,9 @@ pub struct DiskUsage {
     pub total_bytes: u64,
     pub worktrees_bytes: u64,
     pub jobs_bytes: u64,
+    /// The untouched agent output (`raw/`) within `jobs_bytes`.
+    #[serde(default)]
+    pub raw_bytes: u64,
     pub missions_bytes: u64,
     /// The configuration, the daemon's files and log, slots.
     pub other_bytes: u64,
@@ -64,6 +70,9 @@ pub struct PruneLimits {
     pub keep_jobs: usize,
     /// Worktrees unused this long go; `off` keeps them.
     pub worktrees: String,
+    /// Untouched agent output of jobs that finished longer ago goes; `off` keeps it.
+    #[serde(default)]
+    pub raw: String,
 }
 
 /// When the automatic cleanup last ran, and what it did.
@@ -76,6 +85,9 @@ pub struct LastRun {
     pub removed_jobs: usize,
     pub removed_missions: usize,
     pub removed_worktrees: usize,
+    /// Jobs whose untouched agent output went. Absent in records of older versions.
+    #[serde(default)]
+    pub removed_raw: usize,
     pub freed_bytes: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
@@ -96,8 +108,12 @@ pub struct PruneReport {
     /// the job changed nothing, or its work is already on another branch.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub removed_branches: Vec<String>,
+    /// Jobs that keep their record but whose untouched agent output (`raw/`) was removed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub removed_raw: Vec<String>,
     /// Files and directories left by interrupted runs: a self-test or update in the temporary
-    /// directory, the rotation counter of a pool that no longer exists.
+    /// directory, the rotation counter of a pool that no longer exists, a half-written file, and
+    /// what a daemon or runner that died without ending left in `run/`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub removed_leftovers: Vec<String>,
     /// Worktrees whose uncommitted changes were committed to their branch before they went.
@@ -139,6 +155,7 @@ pub fn prune(home: &Home, config: &Config, opts: &PruneOptions) -> Result<PruneR
     let record_limit = opts.older_than.unwrap_or_else(|| parse_duration(&config.retention.max_age).unwrap_or(days(30)));
     let keep = opts.keep.unwrap_or(config.retention.max_jobs);
     let tree_limit = opts.worktrees_older_than.unwrap_or_else(|| config.retention.worktree_limit());
+    let raw_limit = opts.raw_older_than.unwrap_or_else(|| config.retention.raw_limit());
     let now = now_ms();
     let older = |at: u64, limit: Duration| now.saturating_sub(at) > limit.as_millis() as u64;
     let ended = |at: Option<&str>| at.and_then(parse_rfc3339).unwrap_or(now);
@@ -148,17 +165,18 @@ pub fn prune(home: &Home, config: &Config, opts: &PruneOptions) -> Result<PruneR
             records: spell(record_limit),
             keep_jobs: keep,
             worktrees: tree_limit.map(spell).unwrap_or_else(|| "off".into()),
+            raw: raw_limit.map(spell).unwrap_or_else(|| "off".into()),
         },
         last_automatic: if opts.measure { last_auto(home) } else { None },
         ..PruneReport::default()
     };
 
     // 0. Work that cannot end by itself and that nobody touched for longer than records are kept.
-    report.abandoned = abandon(home, record_limit, opts.dry_run);
+    let mut jobs = store::list_jobs(home);
+    report.abandoned = abandon(home, &mut jobs, record_limit, opts.dry_run);
 
     let missions = mission::list(home);
     let live: BTreeSet<&str> = missions.iter().filter(|m| !m.state.is_terminal()).map(|m| m.id.as_str()).collect();
-    let jobs = store::list_jobs(home);
     // A job of a mission that has not ended is still part of live work.
     let done = |j: &JobState| j.state.is_terminal() && !j.mission.as_deref().is_some_and(|m| live.contains(m));
 
@@ -258,7 +276,26 @@ pub fn prune(home: &Home, config: &Config, opts: &PruneOptions) -> Result<PruneR
         report.removed_missions.push(m.id.clone());
     }
 
-    // 4. Directories without a readable record, left by a crash or by a mission that could not
+    // 4. The untouched output of agents, in the records that stay. It is most of a record's size,
+    //    and only of use while someone still looks into how the run went.
+    let removed: BTreeSet<&str> = report.removed_jobs.iter().map(String::as_str).collect();
+    if let Some(limit) = raw_limit {
+        for job in finished.iter().filter(|j| older(ended(j.finished_at.as_deref()), limit)) {
+            let raw = home.job(&job.id).join("raw");
+            if !raw.is_dir() || removed.contains(job.id.as_str()) {
+                continue;
+            }
+            let bytes = dir_size(&raw);
+            if !opts.dry_run && !remove_dir(&raw) {
+                report.errors.push(format!("{}: could not be removed", raw.display()));
+                continue;
+            }
+            report.freed_bytes += bytes;
+            report.removed_raw.push(job.id.clone());
+        }
+    }
+
+    // 5. Directories without a readable record, left by a crash or by a mission that could not
     //    start. They go once they are as old as a record would be.
     for (root, file, removed) in [
         (home.jobs(), "state.json", &mut report.removed_jobs),
@@ -284,8 +321,8 @@ pub fn prune(home: &Home, config: &Config, opts: &PruneOptions) -> Result<PruneR
         }
     }
 
-    // 5. Leftovers of interrupted runs.
-    report.removed_leftovers = leftovers(home, config, opts.dry_run, now);
+    // 6. Leftovers of interrupted runs.
+    report.removed_leftovers = leftovers(home, config, &jobs, opts.dry_run, now);
 
     report.remaining_jobs = jobs.len().saturating_sub(removed_jobs);
     if opts.measure {
@@ -297,7 +334,7 @@ pub fn prune(home: &Home, config: &Config, opts: &PruneOptions) -> Result<PruneR
 /// Ends what cannot end by itself and that nobody touched for longer than `limit`: a job still
 /// queued without a runner (held, or left for a daemon that is gone), and a mission that is
 /// paused or whose driver is gone. Returns their ids.
-fn abandon(home: &Home, limit: Duration, dry_run: bool) -> Vec<String> {
+fn abandon(home: &Home, jobs: &mut [JobState], limit: Duration, dry_run: bool) -> Vec<String> {
     let now = now_ms();
     let idle = |at: Option<&str>, created: &str| {
         let last = at.or(Some(created)).and_then(parse_rfc3339).unwrap_or(now);
@@ -305,7 +342,7 @@ fn abandon(home: &Home, limit: Duration, dry_run: bool) -> Vec<String> {
     };
     let spelled = spell(limit);
     let mut out = Vec::new();
-    for job in store::list_jobs(home) {
+    for job in jobs {
         if job.state != store::State::Queued
             || job.runner_pid.is_some()
             || !idle(job.heartbeat_at.as_deref(), &job.created_at)
@@ -324,8 +361,9 @@ fn abandon(home: &Home, limit: Duration, dry_run: bool) -> Vec<String> {
                 continue;
             }
             store::close_inbox(home, &job.id);
+            *job = state;
         }
-        out.push(job.id);
+        out.push(job.id.clone());
     }
     for m in mission::list(home) {
         if m.state.is_terminal() {
@@ -351,8 +389,9 @@ fn abandon(home: &Home, limit: Duration, dry_run: bool) -> Vec<String> {
 }
 
 /// Removes what interrupted runs left: a self-test or update scratch directory in the temporary
-/// directory older than a day, and the rotation counter of a pool that is no longer configured.
-fn leftovers(home: &Home, config: &Config, dry_run: bool, now: u64) -> Vec<String> {
+/// directory older than a day, the rotation counter of a pool that is no longer configured, the
+/// file of a daemon that is gone, slots and queue tickets of dead runners, and half-written files.
+fn leftovers(home: &Home, config: &Config, jobs: &[JobState], dry_run: bool, now: u64) -> Vec<String> {
     let mut out = Vec::new();
     let day = Duration::from_secs(24 * 3600).as_millis() as u64;
     for entry in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
@@ -371,6 +410,29 @@ fn leftovers(home: &Home, config: &Config, dry_run: bool, now: u64) -> Vec<Strin
         let name = entry.file_name().to_string_lossy().into_owned();
         if let Some(pool) = name.strip_prefix("rr-")
             && !config.pools.contains_key(pool)
+            && (dry_run || std::fs::remove_file(entry.path()).is_ok())
+        {
+            out.push(entry.path().display().to_string());
+        }
+    }
+    // A daemon that was killed leaves its file, and with it a process id somebody else may get.
+    let daemon = submit::daemon_file(home);
+    if daemon.exists()
+        && submit::daemon_info(home).is_none()
+        && modified(&daemon).is_some_and(|at| now.saturating_sub(at) > day)
+        && (dry_run || std::fs::remove_file(&daemon).is_ok())
+    {
+        out.push(daemon.display().to_string());
+    }
+    out.extend(slots::sweep(home, dry_run).iter().map(|p| p.display().to_string()));
+    // Written beside the file it was to replace, by a process that died before the rename.
+    let dirs = [home.root.clone(), home.run()].into_iter();
+    let dirs = dirs.chain(jobs.iter().map(|j| home.job(&j.id)));
+    for entry in dirs.flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten()) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.')
+            && name.ends_with(".tmp")
+            && modified(&entry.path()).is_some_and(|at| now.saturating_sub(at) > day)
             && (dry_run || std::fs::remove_file(entry.path()).is_ok())
         {
             out.push(entry.path().display().to_string());
@@ -497,6 +559,7 @@ pub fn auto(home: &Home, config: &Config) -> Result<PruneReport> {
             removed_jobs: report.removed_jobs.len(),
             removed_missions: report.removed_missions.len(),
             removed_worktrees: report.removed_worktrees.len(),
+            removed_raw: report.removed_raw.len(),
             freed_bytes: report.freed_bytes,
             errors: report.errors.clone(),
         },
@@ -543,6 +606,7 @@ pub fn usage(home: &Home) -> DiskUsage {
             _ => out.other_bytes += bytes,
         }
     }
+    out.raw_bytes = store::job_ids(home).iter().map(|id| dir_size(&home.job(id).join("raw"))).sum();
     out
 }
 

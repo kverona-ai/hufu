@@ -119,7 +119,7 @@ flowchart TB
 | **MCP server** | Expose the same operations as MCP tools, including missions and configuration; submit returns immediately; a wait returns with the first job that ends, runs on a thread of its own, and runs as a background task for hosts that take one | Hold a call open for as long as a job runs: a wait answers within its timeout, or at once with a task the host follows |
 | **Spec validator** | Normalize a task spec, apply profile defaults, check it against the profile's capabilities | Run anything |
 | **Profile and capability registry** | Load configuration, resolve profiles to adapters, cache what each adapter declares it can do | Decide scheduling |
-| **Scheduling** | Apply concurrency limits through slot files, order pool members, release jobs whose dependencies are met. Lives in each runner; the optional daemon adds strict ordering | Talk to agents |
+| **Scheduling** | Apply concurrency limits through slot files, order pool members, release jobs whose dependencies are met. Lives in each runner, which also keeps the order: a waiting job has a ticket, and a free slot goes to the earliest one it lets start | Talk to agents |
 | **Job runner** | Own one job from start to terminal state: launch the adapter, write events, enforce the timeout, handle cancel | Know anything about a specific agent |
 | **Workspace manager** | Resolve the working directory; create and clean up git worktrees | Merge branches |
 | **Adapter layer** | Translate a normalized run request into an agent invocation and translate the agent's output back into normalized events | Decide policy |
@@ -313,7 +313,7 @@ There is no process that must be running for Hufu to work.
 | | Without the daemon | With the daemon |
 |---|---|---|
 | Who starts a runner | `hufu run`, at once | The daemon, oldest queued job first |
-| Concurrency limits | Hold: each runner takes a slot file before it starts its agent | Hold, and waiting jobs start in submission order |
+| Concurrency limits | Hold: each runner takes a slot file before it starts its agent. Waiting jobs start in submission order | The same |
 | Survives the caller exiting | Yes | Yes |
 | A runner dies | The job becomes `lost` when next read | The same, and the daemon restarts it if its retry policy allows |
 | The daemon dies | | Jobs left in its queue start themselves the next time their status is read |
